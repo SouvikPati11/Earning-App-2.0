@@ -1,0 +1,196 @@
+package com.example.ui.viewmodel
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.core.unwrapFirestoreError
+import com.example.data.model.AccountStatus
+import com.example.data.model.AdMobSettingsPayload
+import com.example.data.model.AdminRole
+import com.example.data.model.AdminRoleType
+import com.example.data.model.AuditLog
+import com.example.data.model.BcpWallet
+import com.example.data.model.Campaign
+import com.example.data.model.EarningTask
+import com.example.data.model.LudoRoom
+import com.example.data.model.LudoSettingsPayload
+import com.example.data.model.RewardConfig
+import com.example.data.model.SupportRequest
+import com.example.data.model.SupportStatus
+import com.example.data.model.TaskSubmission
+import com.example.data.model.UserProfile
+import com.example.data.model.WithdrawalRequest
+import com.example.data.model.WithdrawalSettingsPayload
+import com.example.data.model.WithdrawalStatus
+import com.example.data.repository.AdminRepository
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.firestore.FirebaseFirestore
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+
+/**
+ * Dedicated ViewModel composed ONLY when the signed-in user is verified Admin.
+ * Prevents unprivileged clients from ever attaching admin-only Firestore listeners.
+ */
+class AdminViewModel(
+    db: FirebaseFirestore,
+    auth: FirebaseAuth
+) : ViewModel() {
+    private val repo = AdminRepository(db, auth)
+
+    private val _adminEvents = MutableSharedFlow<String>(extraBufferCapacity = 16)
+    val adminEvents: SharedFlow<String> = _adminEvents.asSharedFlow()
+
+    val users: StateFlow<List<UserProfile>> = repo.observeAllUsers()
+        .catch { unwrapFirestoreError(it); emit(emptyList()) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val wallets: StateFlow<Map<String, BcpWallet>> = repo.observeAllWallets()
+        .catch { unwrapFirestoreError(it); emit(emptyMap()) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyMap())
+
+    val tasks: StateFlow<List<EarningTask>> = repo.observeAllTasks()
+        .catch { unwrapFirestoreError(it); emit(emptyList()) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val submissions: StateFlow<List<TaskSubmission>> = repo.observePendingSubmissions()
+        .catch { unwrapFirestoreError(it); emit(emptyList()) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val withdrawals: StateFlow<List<WithdrawalRequest>> = repo.observeAllWithdrawals()
+        .catch { unwrapFirestoreError(it); emit(emptyList()) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val ludoRooms: StateFlow<List<LudoRoom>> = repo.observeAllLudoRooms()
+        .catch { unwrapFirestoreError(it); emit(emptyList()) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val supportRequests: StateFlow<List<SupportRequest>> = repo.observeAllSupportRequests()
+        .catch { unwrapFirestoreError(it); emit(emptyList()) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val adminRoles: StateFlow<List<AdminRole>> = repo.observeAdminRoles()
+        .catch { unwrapFirestoreError(it); emit(emptyList()) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val auditLogs: StateFlow<List<AuditLog>> = repo.observeAuditLogs()
+        .catch { unwrapFirestoreError(it); emit(emptyList()) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val adMobSettings: StateFlow<AdMobSettingsPayload> = repo.observeAdMobSettings()
+        .catch { unwrapFirestoreError(it); emit(AdMobSettingsPayload()) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), AdMobSettingsPayload())
+
+    val ludoSettings: StateFlow<LudoSettingsPayload> = repo.observeLudoSettings()
+        .catch { unwrapFirestoreError(it); emit(LudoSettingsPayload()) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), LudoSettingsPayload())
+
+    fun updateUserStatus(userId: String, status: AccountStatus, reason: String) = viewModelScope.launch {
+        repo.updateUserStatus(userId, status, reason)
+            .onSuccess { _adminEvents.tryEmit("User status updated to ${status.name}") }
+            .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Failed to update user") }
+    }
+
+    fun adjustWallet(userId: String, amount: Long, isCredit: Boolean, withdrawable: Boolean, reason: String) =
+        viewModelScope.launch {
+            repo.adjustUserWallet(userId, amount, isCredit, withdrawable, reason)
+                .onSuccess { _adminEvents.tryEmit("Wallet adjustment recorded & audited.") }
+                .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Adjustment failed.") }
+        }
+
+    fun saveTask(
+        existingId: String?,
+        title: String,
+        description: String,
+        instructions: String,
+        category: String,
+        rewardBcp: Long,
+        withdrawableEligible: Boolean,
+        requiresReference: Boolean,
+        requiresUrl: Boolean,
+        externalUrl: String,
+        active: Boolean
+    ) = viewModelScope.launch {
+        repo.createOrUpdateTask(
+            existingId, title, description, instructions, category,
+            rewardBcp, withdrawableEligible, requiresReference, requiresUrl, externalUrl, active
+        ).onSuccess { _adminEvents.tryEmit("Task saved.") }
+            .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Failed to save task.") }
+    }
+
+    fun reviewSubmission(sub: TaskSubmission, approve: Boolean, note: String) = viewModelScope.launch {
+        repo.reviewTaskSubmission(sub, approve, note)
+            .onSuccess { _adminEvents.tryEmit(if (approve) "Submission approved & BCP credited." else "Submission rejected.") }
+            .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Review failed.") }
+    }
+
+    fun advanceWithdrawal(req: WithdrawalRequest, status: WithdrawalStatus, ref: String, note: String) =
+        viewModelScope.launch {
+            repo.advanceWithdrawalStatus(req, status, ref, note)
+                .onSuccess { _adminEvents.tryEmit("Withdrawal moved to ${status.name}.") }
+                .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Withdrawal update failed.") }
+        }
+
+    fun saveRewardConfig(config: RewardConfig) = viewModelScope.launch {
+        repo.saveRewardConfig(config)
+            .onSuccess { _adminEvents.tryEmit("Saved ${config.featureKey} configuration.") }
+            .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Save failed.") }
+    }
+
+    fun saveWithdrawalSettings(settings: WithdrawalSettingsPayload) = viewModelScope.launch {
+        repo.saveWithdrawalSettings(settings)
+            .onSuccess { _adminEvents.tryEmit("Withdrawal settings & rails saved.") }
+            .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Save failed.") }
+    }
+
+    fun saveAdMobSettings(settings: AdMobSettingsPayload) = viewModelScope.launch {
+        repo.saveAdMobSettings(settings)
+            .onSuccess { _adminEvents.tryEmit("AdMob settings saved.") }
+            .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Save failed.") }
+    }
+
+    fun saveLudoSettings(settings: LudoSettingsPayload) = viewModelScope.launch {
+        repo.saveLudoSettings(settings)
+            .onSuccess { _adminEvents.tryEmit("Ludo rules & settings saved.") }
+            .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Save failed.") }
+    }
+
+    fun publishAnnouncement(title: String, body: String, priority: String) = viewModelScope.launch {
+        repo.publishAnnouncement(title, body, priority)
+            .onSuccess { _adminEvents.tryEmit("Announcement published to all users.") }
+            .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Publish failed.") }
+    }
+
+    fun replySupport(requestId: String, status: SupportStatus, reply: String) = viewModelScope.launch {
+        repo.replySupportRequest(requestId, status, reply)
+            .onSuccess { _adminEvents.tryEmit("Support ticket updated.") }
+            .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Update failed.") }
+    }
+
+    fun grantAdminRole(uid: String, email: String, role: AdminRoleType) = viewModelScope.launch {
+        repo.grantAdminRole(uid, email, role)
+            .onSuccess { _adminEvents.tryEmit("Admin role granted to $email.") }
+            .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Role grant failed.") }
+    }
+
+    fun createCampaign(title: String, sponsor: String, desc: String, budget: Long, reward: Long, eligible: Boolean) =
+        viewModelScope.launch {
+            repo.createCampaign(
+                Campaign(
+                    title = title,
+                    description = desc,
+                    sponsorName = sponsor,
+                    budgetBcp = budget,
+                    rewardPerUserBcp = reward,
+                    withdrawableEligible = eligible,
+                    active = true
+                )
+            ).onSuccess { _adminEvents.tryEmit("Campaign created.") }
+                .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Campaign error.") }
+        }
+}

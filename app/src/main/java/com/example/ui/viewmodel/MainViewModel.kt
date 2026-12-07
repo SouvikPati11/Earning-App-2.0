@@ -1,0 +1,621 @@
+package com.example.ui.viewmodel
+
+import android.util.Log
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.core.PreferencesManager
+import com.example.core.ThemePreference
+import com.example.core.UiState
+import com.example.core.UserPreferences
+import com.example.core.unwrapFirestoreError
+import com.example.data.model.AdMobSettingsPayload
+import com.example.data.model.AdRewardRecord
+import com.example.data.model.AdminRole
+import com.example.data.model.Announcement
+import com.example.data.model.AppSetting
+import com.example.data.model.BcpWallet
+import com.example.data.model.Campaign
+import com.example.data.model.DailyCheckinRecord
+import com.example.data.model.EarningTask
+import com.example.data.model.LeaderboardEntry
+import com.example.data.model.LudoMatchRecord
+import com.example.data.model.LudoMode
+import com.example.data.model.LudoRoom
+import com.example.data.model.LudoSettingsPayload
+import com.example.data.model.LudoVisibility
+import com.example.data.model.PaymentMethodRule
+import com.example.data.model.RewardConfig
+import com.example.data.model.ScratchSession
+import com.example.data.model.SpinSession
+import com.example.data.model.SupportRequest
+import com.example.data.model.TaskSubmission
+import com.example.data.model.UserNotification
+import com.example.data.model.UserProfile
+import com.example.data.model.WalletTransaction
+import com.example.data.model.WithdrawalRequest
+import com.example.data.model.WithdrawalSettingsPayload
+import com.example.data.repository.AuthRepository
+import com.example.data.repository.EarningRepository
+import com.example.data.repository.LudoRepository
+import com.example.data.repository.NotificationRepository
+import com.example.data.repository.WalletRepository
+import com.example.data.repository.WithdrawalRepository
+import com.example.ludo.LudoEngine
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.snapshots
+import com.google.firebase.messaging.FirebaseMessaging
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.tasks.await
+import kotlinx.serialization.json.Json
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+data class LocalLudoState(
+    val active: Boolean = false,
+    val mode: LudoMode = LudoMode.TWO_PLAYER,
+    val playerIds: List<String> = listOf("YOU", "BOT_1"),
+    val playerNames: Map<String, String> = mapOf("YOU" to "You", "BOT_1" to "Arena Bot"),
+    val tokens: Map<String, List<Int>> = LudoEngine.createInitialTokens(listOf("YOU", "BOT_1")),
+    val currentTurnIndex: Int = 0,
+    val lastDiceValue: Int = 0,
+    val awaitingMove: Boolean = false,
+    val consecutiveSixes: Int = 0,
+    val winnerId: String? = null,
+    val statusLog: String = "Local Free-Play Practice ready. Roll dice to start!"
+)
+
+class MainViewModel(
+    private val db: FirebaseFirestore,
+    private val auth: FirebaseAuth,
+    private val currentUserId: String,
+    private val preferencesManager: PreferencesManager
+) : ViewModel() {
+
+    private val json = Json { ignoreUnknownKeys = true }
+    private val authRepo = AuthRepository(db, auth)
+    private val walletRepo = WalletRepository(db, auth)
+    private val earningRepo = EarningRepository(db, auth, walletRepo)
+    private val withdrawalRepo = WithdrawalRepository(db, auth)
+    private val ludoRepo = LudoRepository(db, auth, walletRepo)
+    private val notificationRepo = NotificationRepository(db, auth)
+
+    private val _toastEvents = MutableSharedFlow<String>(extraBufferCapacity = 16)
+    val toastEvents: SharedFlow<String> = _toastEvents.asSharedFlow()
+
+    private val _localLudo = MutableStateFlow(LocalLudoState())
+    val localLudo: StateFlow<LocalLudoState> = _localLudo.asStateFlow()
+
+    val userPreferences: StateFlow<UserPreferences> = preferencesManager.preferencesFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_MS), UserPreferences())
+
+    val userProfile: StateFlow<UiState<UserProfile?>> =
+        authRepo.observeUserProfile(currentUserId).toUiState("profile")
+
+    val adminRole: StateFlow<AdminRole?> = authRepo.observeAdminRole(currentUserId)
+        .catch { error ->
+            unwrapFirestoreError(error)
+            emit(null)
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_MS), null)
+
+    val wallet: StateFlow<UiState<BcpWallet>> =
+        walletRepo.observeWallet(currentUserId).toUiState("wallet")
+
+    val transactions: StateFlow<UiState<List<WalletTransaction>>> =
+        walletRepo.observeTransactions(currentUserId).toUiState("transactions")
+
+    val rewardConfigs: StateFlow<Map<String, RewardConfig>> =
+        earningRepo.observeRewardConfigs()
+            .catch { unwrapFirestoreError(it); emit(emptyMap()) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_MS), emptyMap())
+
+    val checkins: StateFlow<List<DailyCheckinRecord>> =
+        earningRepo.observeCheckins(currentUserId)
+            .catch { unwrapFirestoreError(it); emit(emptyList()) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_MS), emptyList())
+
+    val scratchSessions: StateFlow<List<ScratchSession>> =
+        earningRepo.observeScratchSessions(currentUserId)
+            .catch { unwrapFirestoreError(it); emit(emptyList()) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_MS), emptyList())
+
+    val spinSessions: StateFlow<List<SpinSession>> =
+        earningRepo.observeSpinSessions(currentUserId)
+            .catch { unwrapFirestoreError(it); emit(emptyList()) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_MS), emptyList())
+
+    val adRewards: StateFlow<List<AdRewardRecord>> =
+        earningRepo.observeAdRewards(currentUserId)
+            .catch { unwrapFirestoreError(it); emit(emptyList()) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_MS), emptyList())
+
+    val activeTasks: StateFlow<UiState<List<EarningTask>>> =
+        earningRepo.observeActiveTasks().toUiState("tasks")
+
+    val mySubmissions: StateFlow<List<TaskSubmission>> =
+        earningRepo.observeUserSubmissions(currentUserId)
+            .catch { unwrapFirestoreError(it); emit(emptyList()) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_MS), emptyList())
+
+    val campaigns: StateFlow<List<Campaign>> =
+        earningRepo.observeCampaigns()
+            .catch { unwrapFirestoreError(it); emit(emptyList()) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_MS), emptyList())
+
+    val withdrawalSettings: StateFlow<WithdrawalSettingsPayload> =
+        withdrawalRepo.observeWithdrawalSettings()
+            .catch { unwrapFirestoreError(it); emit(WithdrawalSettingsPayload()) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_MS), WithdrawalSettingsPayload())
+
+    val withdrawals: StateFlow<List<WithdrawalRequest>> =
+        withdrawalRepo.observeUserWithdrawals(currentUserId)
+            .catch { unwrapFirestoreError(it); emit(emptyList()) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_MS), emptyList())
+
+    val adMobSettings: StateFlow<AdMobSettingsPayload> =
+        db.collection("app_settings").document("admob").snapshots()
+            .map { snap ->
+                val setting = snap.toObject(AppSetting::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                if (setting != null && setting.payloadJson.isNotBlank()) {
+                    try { json.decodeFromString<AdMobSettingsPayload>(setting.payloadJson) } catch (_: Exception) { AdMobSettingsPayload() }
+                } else AdMobSettingsPayload()
+            }
+            .catch { unwrapFirestoreError(it); emit(AdMobSettingsPayload()) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_MS), AdMobSettingsPayload())
+
+    val ludoSettings: StateFlow<LudoSettingsPayload> =
+        ludoRepo.observeLudoSettings()
+            .catch { unwrapFirestoreError(it); emit(LudoSettingsPayload()) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_MS), LudoSettingsPayload())
+
+    val publicRooms: StateFlow<List<LudoRoom>> =
+        ludoRepo.observePublicRooms()
+            .catch { unwrapFirestoreError(it); emit(emptyList()) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_MS), emptyList())
+
+    val myRooms: StateFlow<List<LudoRoom>> =
+        ludoRepo.observeMyRooms(currentUserId)
+            .catch { unwrapFirestoreError(it); emit(emptyList()) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_MS), emptyList())
+
+    val matchHistory: StateFlow<List<LudoMatchRecord>> =
+        ludoRepo.observeMatchHistory(currentUserId)
+            .catch { unwrapFirestoreError(it); emit(emptyList()) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_MS), emptyList())
+
+    val leaderboard: StateFlow<List<LeaderboardEntry>> =
+        ludoRepo.observeLeaderboard()
+            .catch { unwrapFirestoreError(it); emit(emptyList()) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_MS), emptyList())
+
+    val notifications: StateFlow<List<UserNotification>> =
+        notificationRepo.observeUserNotifications(currentUserId)
+            .catch { unwrapFirestoreError(it); emit(emptyList()) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_MS), emptyList())
+
+    val announcements: StateFlow<List<Announcement>> =
+        notificationRepo.observeAnnouncements()
+            .catch { unwrapFirestoreError(it); emit(emptyList()) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_MS), emptyList())
+
+    val supportRequests: StateFlow<List<SupportRequest>> =
+        notificationRepo.observeSupportRequests(currentUserId)
+            .catch { unwrapFirestoreError(it); emit(emptyList()) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_MS), emptyList())
+
+    init {
+        viewModelScope.launch {
+            authRepo.ensureUserInitialized()
+                .onFailure { _toastEvents.tryEmit("Profile sync warning: ${it.localizedMessage}") }
+            try {
+                val token = FirebaseMessaging.getInstance().token.await()
+                if (!token.isNullOrBlank()) authRepo.syncFcmToken(currentUserId, token)
+            } catch (e: Exception) {
+                Log.d(TAG, "FCM token registration deferred: ${e.message}")
+            }
+        }
+    }
+
+    private fun <T> Flow<T>.toUiState(label: String): StateFlow<UiState<T>> =
+        this.map<T, UiState<T>> { UiState.Success(it) }
+            .catch { error ->
+                val root = unwrapFirestoreError(error)
+                Log.w(TAG, "Error observing $label", root)
+                emit(UiState.Error(root.localizedMessage ?: "Failed to load $label"))
+            }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_MS), UiState.Loading)
+
+    fun todayKey(): String = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+
+    fun isBootstrapAdminEmail(): Boolean {
+        val user = auth.currentUser ?: return false
+        return user.isEmailVerified &&
+            user.email.equals(AuthRepository.BOOTSTRAP_ADMIN_EMAIL, ignoreCase = true)
+    }
+
+    fun isCurrentUserAdmin(): Boolean {
+        val role = adminRole.value
+        return isBootstrapAdminEmail() || (role != null && role.active)
+    }
+
+    fun emitMessage(msg: String) {
+        _toastEvents.tryEmit(msg)
+    }
+
+    // --- PREFERENCES ---
+    fun setThemePreference(theme: ThemePreference) = viewModelScope.launch {
+        preferencesManager.setTheme(theme)
+    }
+
+    fun setHapticsEnabled(enabled: Boolean) = viewModelScope.launch {
+        preferencesManager.setHapticsEnabled(enabled)
+    }
+
+    fun setNotificationPrefs(
+        rewards: Boolean? = null,
+        withdrawals: Boolean? = null,
+        ludo: Boolean? = null,
+        announcements: Boolean? = null
+    ) = viewModelScope.launch {
+        preferencesManager.setNotificationPreference(rewards, withdrawals, ludo, announcements)
+    }
+
+    // --- PROFILE ---
+    fun updateDisplayName(name: String) = viewModelScope.launch {
+        authRepo.updateDisplayName(currentUserId, name)
+            .onSuccess { emitMessage("Profile updated.") }
+            .onFailure { emitMessage(it.localizedMessage ?: "Failed to update name.") }
+    }
+
+    // --- EARNING ---
+    fun claimDailyCheckin(onResult: (Result<DailyCheckinRecord>) -> Unit = {}) = viewModelScope.launch {
+        val res = earningRepo.claimDailyCheckin(
+            userId = currentUserId,
+            config = rewardConfigs.value["daily_checkin"],
+            pastCheckins = checkins.value
+        )
+        res.onSuccess { emitMessage("Daily Check-in claimed! +${it.rewardBcp} BCP") }
+            .onFailure { emitMessage(it.localizedMessage ?: "Check-in failed.") }
+        onResult(res)
+    }
+
+    fun playScratchCard(onResult: (Result<ScratchSession>) -> Unit) = viewModelScope.launch {
+        val today = todayKey()
+        val count = scratchSessions.value.count { it.dateKey == today }
+        val res = earningRepo.playScratchCard(
+            userId = currentUserId,
+            config = rewardConfigs.value["scratch_card"],
+            todayCount = count
+        )
+        res.onSuccess { emitMessage("Scratch revealed +${it.rewardBcp} BCP!") }
+            .onFailure { emitMessage(it.localizedMessage ?: "Scratch failed.") }
+        onResult(res)
+    }
+
+    fun playSpinWheel(onResult: (Result<SpinSession>) -> Unit) = viewModelScope.launch {
+        val today = todayKey()
+        val count = spinSessions.value.count { it.dateKey == today }
+        val res = earningRepo.playSpinWheel(
+            userId = currentUserId,
+            config = rewardConfigs.value["spin_wheel"],
+            todayCount = count
+        )
+        res.onSuccess { emitMessage("Spin landed on ${it.segmentLabel}! +${it.rewardBcp} BCP") }
+            .onFailure { emitMessage(it.localizedMessage ?: "Spin failed.") }
+        onResult(res)
+    }
+
+    fun recordAdMobReward(adUnitId: String) = viewModelScope.launch {
+        val cfg = adMobSettings.value
+        val today = todayKey()
+        val count = adRewards.value.count { it.dateKey == today }
+        earningRepo.recordAdMobReward(
+            userId = currentUserId,
+            adUnitId = adUnitId,
+            rewardBcp = cfg.rewardBcpPerAd,
+            dailyLimit = cfg.dailyAdLimit,
+            todayCount = count
+        ).onSuccess {
+            emitMessage("Earned +${it.rewardBcp} non-cashable BCP from Rewarded Ad!")
+        }.onFailure {
+            emitMessage(it.localizedMessage ?: "Could not credit ad reward.")
+        }
+    }
+
+    fun parseScratchOptions(): List<Long> =
+        earningRepo.parseScratchOptions(rewardConfigs.value["scratch_card"]?.optionsJson)
+
+    fun parseSpinSegments() =
+        earningRepo.parseSpinSegments(rewardConfigs.value["spin_wheel"]?.optionsJson)
+
+    // --- TASKS ---
+    fun submitTask(
+        task: EarningTask,
+        answer: String,
+        referenceNumber: String,
+        proofUrl: String,
+        onDone: () -> Unit
+    ) = viewModelScope.launch {
+        earningRepo.submitTask(currentUserId, task, answer, referenceNumber, proofUrl)
+            .onSuccess {
+                emitMessage("Task submitted for admin review!")
+                onDone()
+            }
+            .onFailure { emitMessage(it.localizedMessage ?: "Submission failed.") }
+    }
+
+    // --- WITHDRAWALS ---
+    fun requestWithdrawal(
+        methodRule: PaymentMethodRule,
+        amountBcp: Long,
+        paymentDetails: String,
+        onDone: () -> Unit
+    ) = viewModelScope.launch {
+        withdrawalRepo.requestWithdrawal(currentUserId, methodRule, amountBcp, paymentDetails)
+            .onSuccess {
+                emitMessage("Withdrawal request submitted (${it.amountBcp} BCP reserved).")
+                onDone()
+            }
+            .onFailure { emitMessage(it.localizedMessage ?: "Withdrawal request failed.") }
+    }
+
+    fun cancelWithdrawal(request: WithdrawalRequest) = viewModelScope.launch {
+        withdrawalRepo.cancelWithdrawal(currentUserId, request)
+            .onSuccess { emitMessage("Withdrawal cancelled and ${request.amountBcp} BCP returned.") }
+            .onFailure { emitMessage(it.localizedMessage ?: "Cannot cancel withdrawal.") }
+    }
+
+    // --- NOTIFICATIONS & SUPPORT ---
+    fun markNotificationRead(id: String) = viewModelScope.launch {
+        notificationRepo.markNotificationRead(currentUserId, id)
+    }
+
+    fun markAllNotificationsRead() = viewModelScope.launch {
+        notificationRepo.markAllRead(currentUserId, notifications.value)
+    }
+
+    fun submitSupportRequest(subject: String, category: String, message: String, onDone: () -> Unit) =
+        viewModelScope.launch {
+            notificationRepo.submitSupportRequest(currentUserId, subject, category, message)
+                .onSuccess {
+                    emitMessage("Support ticket submitted.")
+                    onDone()
+                }
+                .onFailure { emitMessage(it.localizedMessage ?: "Failed to submit ticket.") }
+        }
+
+    // --- ONLINE MULTIPLAYER LUDO ---
+    fun observeRoom(roomId: String): Flow<LudoRoom?> =
+        ludoRepo.observeRoom(roomId).catch { unwrapFirestoreError(it); emit(null) }
+
+    fun createLudoRoom(
+        mode: LudoMode,
+        visibility: LudoVisibility,
+        freePlay: Boolean,
+        entryFeeBcp: Long,
+        onCreated: (String) -> Unit
+    ) = viewModelScope.launch {
+        val profile = (userProfile.value as? UiState.Success)?.data
+        val name = profile?.displayName ?: auth.currentUser?.displayName ?: "Player"
+        val settings = ludoSettings.value
+        val fee = if (freePlay || !settings.entryFeesEnabled) 0L else entryFeeBcp
+        val reward = if (freePlay) settings.defaultWinRewardBcp else (fee * mode.playerCount)
+        ludoRepo.createRoom(currentUserId, name, mode, visibility, freePlay || fee == 0L, fee, reward)
+            .onSuccess { roomId ->
+                emitMessage("Room created!")
+                onCreated(roomId)
+            }
+            .onFailure { emitMessage(it.localizedMessage ?: "Failed to create room.") }
+    }
+
+    fun joinRoomByCode(code: String, onJoined: (String) -> Unit) = viewModelScope.launch {
+        val profile = (userProfile.value as? UiState.Success)?.data
+        val name = profile?.displayName ?: auth.currentUser?.displayName ?: "Player"
+        ludoRepo.joinRoomByCode(currentUserId, name, code)
+            .onSuccess { roomId ->
+                emitMessage("Joined room!")
+                onJoined(roomId)
+            }
+            .onFailure { emitMessage(it.localizedMessage ?: "Could not join room.") }
+    }
+
+    fun joinPublicRoom(room: LudoRoom, onJoined: (String) -> Unit) = viewModelScope.launch {
+        val profile = (userProfile.value as? UiState.Success)?.data
+        val name = profile?.displayName ?: auth.currentUser?.displayName ?: "Player"
+        ludoRepo.joinRoom(currentUserId, name, room)
+            .onSuccess { onJoined(room.id) }
+            .onFailure { emitMessage(it.localizedMessage ?: "Could not join room.") }
+    }
+
+    fun startWaitingRoom(room: LudoRoom) = viewModelScope.launch {
+        ludoRepo.startWaitingRoom(room)
+            .onFailure { emitMessage(it.localizedMessage ?: "Cannot start room.") }
+    }
+
+    fun rollDiceOnline(room: LudoRoom) = viewModelScope.launch {
+        ludoRepo.rollDiceInRoom(room)
+            .onFailure { emitMessage(it.localizedMessage ?: "Roll rejected.") }
+    }
+
+    fun moveTokenOnline(room: LudoRoom, tokenIndex: Int) = viewModelScope.launch {
+        ludoRepo.moveTokenInRoom(room, tokenIndex, ludoSettings.value)
+            .onFailure { emitMessage(it.localizedMessage ?: "Invalid move.") }
+    }
+
+    // --- LOCAL FREE-PLAY PRACTICE LUDO (WITH BOT OPPONENTS) ---
+    fun startLocalPractice(mode: LudoMode) {
+        val ids = when (mode) {
+            LudoMode.TWO_PLAYER -> listOf("YOU", "BOT_1")
+            LudoMode.THREE_PLAYER -> listOf("YOU", "BOT_1", "BOT_2")
+            LudoMode.FOUR_PLAYER -> listOf("YOU", "BOT_1", "BOT_2", "BOT_3")
+        }
+        val names = mapOf(
+            "YOU" to "You",
+            "BOT_1" to "Emerald Bot",
+            "BOT_2" to "Gold Bot",
+            "BOT_3" to "Azure Bot"
+        ).filterKeys { it in ids }
+        _localLudo.value = LocalLudoState(
+            active = true,
+            mode = mode,
+            playerIds = ids,
+            playerNames = names,
+            tokens = LudoEngine.createInitialTokens(ids),
+            statusLog = "Local Practice (${mode.label}) started. Your turn — roll the dice!"
+        )
+    }
+
+    fun exitLocalPractice() {
+        _localLudo.value = LocalLudoState(active = false)
+    }
+
+    fun rollLocalDice() {
+        val st = _localLudo.value
+        if (!st.active || st.winnerId != null || st.awaitingMove) return
+        val currentId = st.playerIds[st.currentTurnIndex]
+        if (currentId != "YOU") return
+
+        performLocalRoll(st)
+    }
+
+    fun moveLocalToken(tokenIdx: Int) {
+        val st = _localLudo.value
+        if (!st.active || st.winnerId != null || !st.awaitingMove) return
+        val currentId = st.playerIds[st.currentTurnIndex]
+        if (currentId != "YOU") return
+
+        performLocalMove(st, tokenIdx)
+    }
+
+    private fun performLocalRoll(st: LocalLudoState) {
+        val currentId = st.playerIds[st.currentTurnIndex]
+        val playerName = st.playerNames[currentId] ?: currentId
+        val dice = LudoEngine.rollDice()
+        val newSixes = if (dice == 6) st.consecutiveSixes + 1 else 0
+        val legal = LudoEngine.legalTokenIndices(st.tokens[currentId] ?: emptyList(), dice)
+
+        if (newSixes >= 3) {
+            val nextTurn = (st.currentTurnIndex + 1) % st.playerIds.size
+            val updated = st.copy(
+                lastDiceValue = dice,
+                awaitingMove = false,
+                consecutiveSixes = 0,
+                currentTurnIndex = nextTurn,
+                statusLog = "$playerName rolled 3 sixes! Turn forfeited."
+            )
+            _localLudo.value = updated
+            scheduleBotTurnIfNeeded(updated)
+            return
+        }
+
+        if (legal.isEmpty()) {
+            val nextTurn = (st.currentTurnIndex + 1) % st.playerIds.size
+            val updated = st.copy(
+                lastDiceValue = dice,
+                awaitingMove = false,
+                consecutiveSixes = 0,
+                currentTurnIndex = nextTurn,
+                statusLog = "$playerName rolled $dice — no legal moves."
+            )
+            _localLudo.value = updated
+            scheduleBotTurnIfNeeded(updated)
+            return
+        }
+
+        val updated = st.copy(
+            lastDiceValue = dice,
+            awaitingMove = true,
+            consecutiveSixes = newSixes,
+            statusLog = "$playerName rolled $dice! Choose a highlighted token."
+        )
+        _localLudo.value = updated
+        if (currentId != "YOU") {
+            // Bot automatically picks smart legal token (prefer home finish, capture, deploy, or furthest)
+            viewModelScope.launch {
+                delay(550)
+                val bestIdx = legal.maxByOrNull { idx ->
+                    val pos = updated.tokens[currentId]?.getOrNull(idx) ?: -1
+                    when {
+                        pos + dice == LudoEngine.HOME_GOAL -> 1000
+                        pos == LudoEngine.YARD -> 500
+                        else -> pos
+                    }
+                } ?: legal.first()
+                performLocalMove(_localLudo.value, bestIdx)
+            }
+        }
+    }
+
+    private fun performLocalMove(st: LocalLudoState, tokenIdx: Int) {
+        val currentId = st.playerIds[st.currentTurnIndex]
+        val playerName = st.playerNames[currentId] ?: currentId
+        val settings = ludoSettings.value
+        val outcome = LudoEngine.applyMove(
+            playerUids = st.playerIds,
+            mode = st.mode,
+            currentTurnIndex = st.currentTurnIndex,
+            dice = st.lastDiceValue,
+            consecutiveSixes = st.consecutiveSixes,
+            tokenIndex = tokenIdx,
+            tokens = st.tokens,
+            extraTurnOnSix = settings.extraTurnOnSix,
+            extraTurnOnCapture = settings.extraTurnOnCapture
+        ).getOrElse {
+            emitMessage(it.localizedMessage ?: "Illegal move")
+            return
+        }
+
+        val msg = buildString {
+            append("$playerName moved token #${tokenIdx + 1}")
+            if (outcome.capturedUserId != null) append(" and CAPTURED ${st.playerNames[outcome.capturedUserId]}!")
+            else if (outcome.reachedHome) append(" into HOME!")
+            if (outcome.playerWon) append(" — $playerName WINS!")
+        }
+        val updated = st.copy(
+            tokens = outcome.updatedTokens,
+            awaitingMove = false,
+            currentTurnIndex = outcome.nextTurnIndex,
+            consecutiveSixes = outcome.nextConsecutiveSixes,
+            winnerId = if (outcome.playerWon) currentId else null,
+            statusLog = msg
+        )
+        _localLudo.value = updated
+        if (!outcome.playerWon) {
+            scheduleBotTurnIfNeeded(updated)
+        }
+    }
+
+    private fun scheduleBotTurnIfNeeded(st: LocalLudoState) {
+        if (!st.active || st.winnerId != null) return
+        val nextId = st.playerIds[st.currentTurnIndex]
+        if (nextId != "YOU") {
+            viewModelScope.launch {
+                delay(650)
+                val latest = _localLudo.value
+                if (latest.active && latest.winnerId == null && latest.playerIds[latest.currentTurnIndex] == nextId && !latest.awaitingMove) {
+                    performLocalRoll(latest)
+                }
+            }
+        }
+    }
+
+    private companion object {
+        const val TAG = "MainViewModel"
+        const val STOP_MS = 5000L
+    }
+}

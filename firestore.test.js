@@ -1,0 +1,447 @@
+const {
+  initializeTestEnvironment,
+  assertFails,
+  assertSucceeds,
+} = require("@firebase/rules-unit-testing");
+const { test, before, after, beforeEach } = require("node:test");
+const fs = require("node:fs");
+
+let testEnv;
+const PROJECT_ID = process.env.GCP_PROJECT || "demo-no-project";
+const ALICE_UID = "alice_uid_123";
+const BOB_UID = "bob_uid_456";
+const ADMIN_UID = "admin_uid_001";
+const ADMIN_EMAIL = "souvikpatiofficial@gmail.com";
+
+const [emulatorHost, emulatorPortStr] = (
+  process.env.FIRESTORE_EMULATOR_HOST || "127.0.0.1:8085"
+).split(":");
+const emulatorPort = parseInt(emulatorPortStr, 10);
+
+function pastDate(msOffset = 2000) {
+  return new Date(Date.now() - msOffset);
+}
+
+before(async () => {
+  const rules = fs.readFileSync("./firestore.rules", "utf8");
+  testEnv = await initializeTestEnvironment({
+    projectId: PROJECT_ID,
+    firestore: {
+      rules,
+      host: emulatorHost,
+      port: emulatorPort,
+    },
+  });
+});
+
+after(async () => {
+  if (testEnv) {
+    await testEnv.cleanup();
+  }
+});
+
+beforeEach(async () => {
+  if (testEnv) {
+    await testEnv.clearFirestore();
+  }
+});
+
+test("Unauthenticated users are denied across protected collections", async () => {
+  const unauth = testEnv.unauthenticatedContext().firestore();
+  await assertFails(unauth.collection("users").doc(ALICE_UID).get());
+  await assertFails(unauth.collection("wallets").doc(ALICE_UID).get());
+  await assertFails(unauth.collection("transactions").get());
+  await assertFails(unauth.collection("tasks").get());
+  await assertFails(unauth.collection("withdrawals").get());
+  await assertFails(unauth.collection("ludo_rooms").get());
+  await assertFails(unauth.collection("admins").doc(ALICE_UID).get());
+  await assertFails(unauth.collection("audit_logs").get());
+});
+
+test("User profile creation, PII isolation, and self-escalation denial", async () => {
+  const alice = testEnv.authenticatedContext(ALICE_UID, {
+    email: "alice@example.com",
+    email_verified: true,
+  }).firestore();
+  const bob = testEnv.authenticatedContext(BOB_UID, {
+    email: "bob@example.com",
+    email_verified: true,
+  }).firestore();
+
+  const ts = pastDate(5000);
+  await assertSucceeds(
+    alice.collection("users").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      displayName: "Alice",
+      email: "alice@example.com",
+      accountStatus: "ACTIVE",
+      ludoWins: 0,
+      ludoMatchesPlayed: 0,
+      totalBcpEarned: 0,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Cross-user PII read denied
+  await assertFails(bob.collection("users").doc(ALICE_UID).get());
+
+  // User cannot change accountStatus or grant admin role
+  await assertFails(
+    alice.collection("users").doc(ALICE_UID).update({
+      accountStatus: "SUSPENDED",
+      updatedAt: pastDate(1000),
+    })
+  );
+  await assertFails(
+    alice.collection("admins").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      email: "alice@example.com",
+      role: "SUPER_ADMIN",
+      active: true,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+});
+
+test("Spoofed unverified admin email is rejected; verified bootstrap admin succeeds", async () => {
+  const spoofAdmin = testEnv.authenticatedContext("spoof_uid", {
+    email: ADMIN_EMAIL,
+    email_verified: false,
+  }).firestore();
+  const realAdmin = testEnv.authenticatedContext(ADMIN_UID, {
+    email: ADMIN_EMAIL,
+    email_verified: true,
+  }).firestore();
+
+  const ts = pastDate(5000);
+  await assertFails(
+    spoofAdmin.collection("admins").doc("spoof_uid").set({
+      userId: "spoof_uid",
+      email: ADMIN_EMAIL,
+      role: "SUPER_ADMIN",
+      active: true,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  await assertSucceeds(
+    realAdmin.collection("admins").doc(ADMIN_UID).set({
+      userId: ADMIN_UID,
+      email: ADMIN_EMAIL,
+      role: "SUPER_ADMIN",
+      active: true,
+      permissions: ["ALL"],
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+});
+
+test("Single BCP Wallet invariants, AdMob non-cashable enforcement, and ledger query parity", async () => {
+  const alice = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bob = testEnv.authenticatedContext(BOB_UID).firestore();
+  const ts = pastDate(5000);
+
+  // Non-zero initial wallet must fail
+  await assertFails(
+    alice.collection("wallets").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      totalBalance: 500,
+      eligibleBalance: 500,
+      nonCashableBalance: 0,
+      pendingReserved: 0,
+      lifetimeEarned: 500,
+      lifetimeWithdrawn: 0,
+      updatedAt: ts,
+    })
+  );
+
+  // Valid zero-balance wallet creation
+  await assertSucceeds(
+    alice.collection("wallets").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      totalBalance: 0,
+      eligibleBalance: 0,
+      nonCashableBalance: 0,
+      pendingReserved: 0,
+      lifetimeEarned: 0,
+      lifetimeWithdrawn: 0,
+      updatedAt: ts,
+    })
+  );
+
+  // Wallet balance mismatch (total != eligible + nonCashable) must fail
+  await assertFails(
+    alice.collection("wallets").doc(ALICE_UID).update({
+      totalBalance: 100,
+      eligibleBalance: 50,
+      nonCashableBalance: 10,
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  // AdMob reward must be non-withdrawable (withdrawableEligible == false)
+  await assertFails(
+    alice.collection("users").doc(ALICE_UID).collection("ad_rewards").doc("ad_1").set({
+      userId: ALICE_UID,
+      dateKey: "2026-12-07",
+      adUnitId: "ca-app-pub-3940256099942544/5224354917",
+      rewardBcp: 25,
+      withdrawableEligible: true,
+      idempotencyKey: "ad_idem_1",
+      createdAt: pastDate(1000),
+    })
+  );
+  await assertSucceeds(
+    alice.collection("users").doc(ALICE_UID).collection("ad_rewards").doc("ad_1").set({
+      userId: ALICE_UID,
+      dateKey: "2026-12-07",
+      adUnitId: "ca-app-pub-3940256099942544/5224354917",
+      rewardBcp: 25,
+      withdrawableEligible: false,
+      idempotencyKey: "ad_idem_1",
+      createdAt: pastDate(1000),
+    })
+  );
+
+  // Duplicate daily check-in rejected
+  await assertSucceeds(
+    alice.collection("users").doc(ALICE_UID).collection("checkins").doc("2026-12-07").set({
+      userId: ALICE_UID,
+      dateKey: "2026-12-07",
+      streakDay: 1,
+      rewardBcp: 20,
+      createdAt: pastDate(1000),
+    })
+  );
+  await assertFails(
+    alice.collection("users").doc(ALICE_UID).collection("checkins").doc("2026-12-07").set({
+      userId: ALICE_UID,
+      dateKey: "2026-12-07",
+      streakDay: 2,
+      rewardBcp: 50,
+      createdAt: pastDate(500),
+    })
+  );
+
+  // Ledger creation & scoped query alignment
+  await assertSucceeds(
+    alice.collection("transactions").doc("tx_1").set({
+      userId: ALICE_UID,
+      type: "CREDIT",
+      source: "DAILY_CHECKIN",
+      amount: 20,
+      withdrawableEligible: false,
+      status: "COMPLETED",
+      description: "Day 1 check-in bonus",
+      idempotencyKey: "checkin_2026-12-07",
+      balanceAfter: 20,
+      createdAt: pastDate(1000),
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  // User cannot fabricate ADJUSTMENT transactions
+  await assertFails(
+    alice.collection("transactions").doc("tx_2").set({
+      userId: ALICE_UID,
+      type: "ADJUSTMENT",
+      source: "ADMIN_ADJUSTMENT",
+      amount: 5000,
+      withdrawableEligible: true,
+      status: "COMPLETED",
+      description: "Fake adjustment",
+      idempotencyKey: "fake_adj",
+      balanceAfter: 5020,
+      createdAt: pastDate(1000),
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  // Filtered query succeeds, unfiltered fails, cross-user fails
+  await assertSucceeds(
+    alice.collection("transactions").where("userId", "==", ALICE_UID).get()
+  );
+  await assertFails(alice.collection("transactions").get());
+  await assertFails(bob.collection("transactions").doc("tx_1").get());
+});
+
+test("Tasks, task submissions, withdrawals, and admin workflow enforcement", async () => {
+  const alice = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const admin = testEnv.authenticatedContext(ADMIN_UID, {
+    email: ADMIN_EMAIL,
+    email_verified: true,
+  }).firestore();
+  const ts = pastDate(5000);
+
+  // Regular user cannot create task
+  await assertFails(
+    alice.collection("tasks").doc("task_1").set({
+      title: "Unauthorized Task",
+      description: "Should fail",
+      instructions: "Do nothing",
+      category: "SURVEY",
+      rewardBcp: 100,
+      withdrawableEligible: true,
+      active: true,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Admin creates task
+  await assertSucceeds(
+    admin.collection("tasks").doc("task_1").set({
+      title: "Verified Sponsor Survey",
+      description: "Complete product survey",
+      instructions: "Visit partner link and enter confirmation code",
+      category: "SPONSORED",
+      rewardBcp: 250,
+      withdrawableEligible: true,
+      requiresReference: true,
+      requiresUrl: false,
+      active: true,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // User submits task
+  await assertSucceeds(
+    alice.collection("task_submissions").doc("sub_1").set({
+      userId: ALICE_UID,
+      taskId: "task_1",
+      taskTitle: "Verified Sponsor Survey",
+      rewardBcp: 250,
+      withdrawableEligible: true,
+      answerText: "Completed survey",
+      referenceNumber: "REF-991",
+      status: "PENDING",
+      createdAt: pastDate(2000),
+      updatedAt: pastDate(2000),
+    })
+  );
+
+  // User cannot self-approve
+  await assertFails(
+    alice.collection("task_submissions").doc("sub_1").update({
+      status: "APPROVED",
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  // Admin approves
+  await assertSucceeds(
+    admin.collection("task_submissions").doc("sub_1").update({
+      status: "APPROVED",
+      reviewNote: "Verified reference",
+      reviewedBy: ADMIN_UID,
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  // Withdrawal request & cancellation vs admin payout
+  await assertSucceeds(
+    alice.collection("withdrawals").doc("wd_1").set({
+      userId: ALICE_UID,
+      method: "UPI",
+      amountBcp: 500,
+      feeBcp: 10,
+      netBcp: 490,
+      exchangeRateAtRequest: 0.1,
+      currencyCode: "INR",
+      estimatedPayoutAmount: 49.0,
+      paymentDetails: "alice@upi",
+      status: "REQUESTED",
+      idempotencyKey: "wd_idem_1",
+      createdAt: pastDate(2000),
+      updatedAt: pastDate(2000),
+    })
+  );
+
+  // User cannot mark withdrawal PAID
+  await assertFails(
+    alice.collection("withdrawals").doc("wd_1").update({
+      status: "PAID",
+      paymentReference: "FAKE_UTR",
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  // Admin marks withdrawal PAID
+  await assertSucceeds(
+    admin.collection("withdrawals").doc("wd_1").update({
+      status: "PAID",
+      paymentReference: "UTR8839201",
+      adminNote: "Settled via UPI",
+      paidAt: pastDate(1000),
+      updatedAt: pastDate(1000),
+    })
+  );
+});
+
+test("Ludo room visibility, active player move authorization, and leaderboard", async () => {
+  const alice = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bob = testEnv.authenticatedContext(BOB_UID).firestore();
+  const carol = testEnv.authenticatedContext("carol_uid").firestore();
+  const ts = pastDate(5000);
+
+  await assertSucceeds(
+    alice.collection("ludo_rooms").doc("room_1").set({
+      roomCode: "LUDO42",
+      hostUserId: ALICE_UID,
+      mode: "TWO_PLAYER",
+      visibility: "PRIVATE",
+      entryFeeBcp: 0,
+      rewardBcp: 0,
+      freePlay: true,
+      status: "WAITING",
+      playerUids: [ALICE_UID],
+      playerNames: { [ALICE_UID]: "Alice" },
+      currentTurnIndex: 0,
+      lastDiceValue: 0,
+      awaitingMove: false,
+      consecutiveSixes: 0,
+      tokensJson: "{}",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Private room hidden from non-members in list query
+  await assertSucceeds(
+    alice.collection("ludo_rooms").where("playerUids", "array-contains", ALICE_UID).get()
+  );
+  await assertFails(carol.collection("ludo_rooms").get());
+
+  // Bob joins and room starts
+  await assertSucceeds(
+    bob.collection("ludo_rooms").doc("room_1").update({
+      playerUids: [ALICE_UID, BOB_UID],
+      playerNames: { [ALICE_UID]: "Alice", [BOB_UID]: "Bob" },
+      status: "ACTIVE",
+      updatedAt: pastDate(2000),
+    })
+  );
+
+  // Carol (not in room) cannot mutate active game
+  await assertFails(
+    carol.collection("ludo_rooms").doc("room_1").update({
+      lastDiceValue: 6,
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  // Alice rolls dice
+  await assertSucceeds(
+    alice.collection("ludo_rooms").doc("room_1").update({
+      lastDiceValue: 6,
+      awaitingMove: true,
+      consecutiveSixes: 1,
+      updatedAt: pastDate(1000),
+    })
+  );
+});

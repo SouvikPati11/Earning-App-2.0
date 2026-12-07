@@ -1,0 +1,389 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import com.example.core.UiState
+import com.example.data.model.BcpWallet
+import com.example.data.model.PaymentMethodRule
+import com.example.data.model.WalletTransaction
+import com.example.data.model.WithdrawalRequest
+import com.example.data.model.WithdrawalSettingsPayload
+import com.example.data.model.WithdrawalStatus
+import com.example.ui.components.BcpWalletHeroCard
+import com.example.ui.components.EmptyStateCard
+import com.example.ui.components.SectionHeader
+import com.example.ui.components.StatusPill
+import com.example.ui.components.formatTimestamp
+import java.util.Locale
+
+@Composable
+fun WalletWithdrawScreen(
+    initialShowWithdraw: Boolean,
+    walletState: UiState<BcpWallet>,
+    transactionsState: UiState<List<WalletTransaction>>,
+    withdrawalSettings: WithdrawalSettingsPayload,
+    withdrawals: List<WithdrawalRequest>,
+    onNavigateEarn: () -> Unit,
+    onRequestWithdrawal: (PaymentMethodRule, Long, String, () -> Unit) -> Unit,
+    onCancelWithdrawal: (WithdrawalRequest) -> Unit
+) {
+    var showWithdrawTab by remember(initialShowWithdraw) { mutableStateOf(initialShowWithdraw) }
+    var txFilter by remember { mutableStateOf("ALL") }
+
+    val wallet = (walletState as? UiState.Success)?.data ?: BcpWallet()
+    val allTransactions = (transactionsState as? UiState.Success)?.data ?: emptyList()
+    val filteredTx = when (txFilter) {
+        "CREDITS" -> allTransactions.filter { it.type == "CREDIT" || it.type == "LUDO_REWARD" || it.type == "ADJUSTMENT" }
+        "WITHDRAWALS" -> allTransactions.filter { it.source == "WITHDRAWAL" }
+        "LUDO" -> allTransactions.filter { it.source == "LUDO_MATCH" }
+        else -> allTransactions
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        item {
+            BcpWalletHeroCard(
+                wallet = wallet,
+                onEarnClick = onNavigateEarn,
+                onWithdrawClick = { showWithdrawTab = true }
+            )
+        }
+
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                FilterChip(
+                    selected = !showWithdrawTab,
+                    onClick = { showWithdrawTab = false },
+                    label = { Text("Transaction Ledger") },
+                    modifier = Modifier.testTag("wallet_ledger_tab")
+                )
+                FilterChip(
+                    selected = showWithdrawTab,
+                    onClick = { showWithdrawTab = true },
+                    label = { Text("Withdrawals (${withdrawals.size})") },
+                    modifier = Modifier.testTag("wallet_withdraw_tab")
+                )
+            }
+        }
+
+        if (!showWithdrawTab) {
+            item {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(listOf("ALL", "CREDITS", "WITHDRAWALS", "LUDO")) { f ->
+                        FilterChip(
+                            selected = txFilter == f,
+                            onClick = { txFilter = f },
+                            label = { Text(f) }
+                        )
+                    }
+                }
+            }
+
+            if (filteredTx.isEmpty()) {
+                item {
+                    EmptyStateCard(
+                        title = "No Ledger Entries",
+                        message = "Every check-in, scratch, spin, task reward, Ludo match, and withdrawal creates an immutable audit record here.",
+                        showArtwork = true
+                    )
+                }
+            } else {
+                items(filteredTx, key = { it.id }) { tx ->
+                    val isDebit = tx.type.contains("DEBIT") || tx.type.contains("RESERVE") || tx.type.contains("ENTRY") || tx.type == "REVERSAL"
+                    Surface(
+                        color = MaterialTheme.colorScheme.surface,
+                        shape = RoundedCornerShape(16.dp),
+                        tonalElevation = 1.dp,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = tx.description,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    text = "${if (isDebit) "-" else "+"}${tx.amount} BCP",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = if (isDebit) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "${tx.type} • ${tx.status}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                StatusPill(
+                                    text = if (tx.withdrawableEligible) "ELIGIBLE" else "IN-APP ONLY",
+                                    containerColor = if (tx.withdrawableEligible) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                                    contentColor = if (tx.withdrawableEligible) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = "ID: ${tx.idempotencyKey} • Bal: ${tx.balanceAfter} BCP • ${formatTimestamp(tx.createdAt)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+        } else {
+            item {
+                WithdrawalRequestForm(
+                    eligibleBalance = wallet.eligibleBalance,
+                    methods = withdrawalSettings.methods,
+                    onRequestWithdrawal = onRequestWithdrawal
+                )
+            }
+
+            item {
+                SectionHeader(
+                    title = "Withdrawal History",
+                    subtitle = "REQUESTED → PENDING → UNDER_REVIEW → APPROVED → PAID"
+                )
+            }
+
+            if (withdrawals.isEmpty()) {
+                item {
+                    EmptyStateCard(
+                        title = "No Withdrawals Requested",
+                        message = "Earn withdrawal-eligible BCP from verified tasks and eligible campaigns to request a payout."
+                    )
+                }
+            } else {
+                items(withdrawals, key = { it.id }) { req ->
+                    WithdrawalHistoryCard(req = req, onCancel = { onCancelWithdrawal(req) })
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WithdrawalRequestForm(
+    eligibleBalance: Long,
+    methods: List<PaymentMethodRule>,
+    onRequestWithdrawal: (PaymentMethodRule, Long, String, () -> Unit) -> Unit
+) {
+    var selectedMethod by remember(methods) {
+        mutableStateOf(methods.firstOrNull { it.enabled } ?: methods.first())
+    }
+    var amountText by remember { mutableStateOf("") }
+    var detailsText by remember { mutableStateOf("") }
+
+    val amountBcp = amountText.toLongOrNull() ?: 0L
+    val feeBcp = ((amountBcp * selectedMethod.feePercent) / 100.0).toLong().coerceAtLeast(0L)
+    val netBcp = (amountBcp - feeBcp).coerceAtLeast(0L)
+    val estPayout = netBcp * selectedMethod.exchangeRatePerBcp
+
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(20.dp),
+        tonalElevation = 2.dp,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("Request Payout", style = MaterialTheme.typography.titleLarge)
+            Text(
+                text = "Available Withdrawable BCP: $eligibleBalance BCP",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary
+            )
+
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(methods, key = { it.method }) { rule ->
+                    FilterChip(
+                        selected = selectedMethod.method == rule.method,
+                        onClick = { selectedMethod = rule },
+                        label = {
+                            Text(if (rule.enabled) rule.displayName else "${rule.method} (Disabled)")
+                        },
+                        modifier = Modifier.testTag("withdraw_method_${rule.method}")
+                    )
+                }
+            }
+
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(12.dp)) {
+                    Text(
+                        text = if (selectedMethod.enabled) "Active Rail • ${selectedMethod.complianceNote}"
+                        else "Disabled by Admin • ${selectedMethod.complianceNote}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (selectedMethod.enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "Limits: ${selectedMethod.minBcp}–${selectedMethod.maxBcp} BCP • Fee: ${selectedMethod.feePercent}% • Rate: 1 BCP = ${selectedMethod.exchangeRatePerBcp} ${selectedMethod.currencyCode}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            OutlinedTextField(
+                value = amountText,
+                onValueChange = { if (it.all { ch -> ch.isDigit() }) amountText = it },
+                label = { Text("Amount (BCP)") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                modifier = Modifier.fillMaxWidth().testTag("withdraw_amount_input"),
+                singleLine = true
+            )
+
+            OutlinedTextField(
+                value = detailsText,
+                onValueChange = { detailsText = it },
+                label = { Text(selectedMethod.hint) },
+                modifier = Modifier.fillMaxWidth().testTag("withdraw_details_input"),
+                singleLine = true
+            )
+
+            if (amountBcp > 0L) {
+                Text(
+                    text = String.format(
+                        Locale.US,
+                        "Net after %d BCP fee: %d BCP → Est. %.2f %s (locked at submission)",
+                        feeBcp,
+                        netBcp,
+                        estPayout,
+                        selectedMethod.currencyCode
+                    ),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.secondary
+                )
+            }
+
+            Button(
+                onClick = {
+                    onRequestWithdrawal(selectedMethod, amountBcp, detailsText) {
+                        amountText = ""
+                        detailsText = ""
+                    }
+                },
+                enabled = selectedMethod.enabled && amountBcp > 0L && detailsText.trim().length >= 3,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(50.dp)
+                    .testTag("submit_withdrawal_button")
+            ) {
+                Text("Submit Withdrawal Request", fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}
+
+@Composable
+private fun WithdrawalHistoryCard(
+    req: WithdrawalRequest,
+    onCancel: () -> Unit
+) {
+    val canCancel = req.status == WithdrawalStatus.REQUESTED.name || req.status == WithdrawalStatus.PENDING.name
+    val (bg, fg) = when (req.status) {
+        WithdrawalStatus.PAID.name, WithdrawalStatus.APPROVED.name ->
+            MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.onPrimaryContainer
+        WithdrawalStatus.REJECTED.name, WithdrawalStatus.FAILED.name, WithdrawalStatus.CANCELLED.name ->
+            MaterialTheme.colorScheme.errorContainer to MaterialTheme.colorScheme.onErrorContainer
+        else -> MaterialTheme.colorScheme.secondaryContainer to MaterialTheme.colorScheme.onSecondaryContainer
+    }
+
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(16.dp),
+        tonalElevation = 1.dp,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("${req.method} • ${req.amountBcp} BCP", style = MaterialTheme.typography.titleMedium)
+                StatusPill(text = req.status, containerColor = bg, contentColor = fg)
+            }
+            Text(
+                text = String.format(
+                    Locale.US,
+                    "Payout: %.2f %s (Fee %d BCP • Rate %.4f) → %s",
+                    req.estimatedPayoutAmount,
+                    req.currencyCode,
+                    req.feeBcp,
+                    req.exchangeRateAtRequest,
+                    req.paymentDetails
+                ),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            if (req.paymentReference.isNotBlank()) {
+                Text("Payment Ref: ${req.paymentReference}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+            }
+            if (req.adminNote.isNotBlank()) {
+                Text("Note: ${req.adminNote}", style = MaterialTheme.typography.bodyMedium)
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(formatTimestamp(req.createdAt), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (canCancel) {
+                    OutlinedButton(onClick = onCancel, modifier = Modifier.testTag("cancel_withdrawal_${req.id}")) {
+                        Text("Cancel & Release")
+                    }
+                }
+            }
+        }
+    }
+}

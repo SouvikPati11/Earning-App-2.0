@@ -1,0 +1,591 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.EmojiEvents
+import androidx.compose.material.icons.filled.Group
+import androidx.compose.material.icons.filled.SmartToy
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.example.R
+import com.example.data.model.LeaderboardEntry
+import com.example.data.model.LudoMatchRecord
+import com.example.data.model.LudoMode
+import com.example.data.model.LudoRoom
+import com.example.data.model.LudoRoomStatus
+import com.example.data.model.LudoSettingsPayload
+import com.example.data.model.LudoVisibility
+import com.example.ludo.LudoBoardView
+import com.example.ludo.LudoEngine
+import com.example.ui.components.EmptyStateCard
+import com.example.ui.components.SectionHeader
+import com.example.ui.components.StatusPill
+import com.example.ui.components.formatTimestamp
+import com.example.ui.viewmodel.LocalLudoState
+
+private enum class LudoTab(val label: String) {
+    PLAY("Lobby & Rooms"),
+    HISTORY("Match History"),
+    LEADERBOARD("Leaderboard")
+}
+
+@Composable
+fun LudoScreen(
+    currentUserId: String,
+    ludoSettings: LudoSettingsPayload,
+    publicRooms: List<LudoRoom>,
+    myRooms: List<LudoRoom>,
+    matchHistory: List<LudoMatchRecord>,
+    leaderboard: List<LeaderboardEntry>,
+    localLudo: LocalLudoState,
+    onCreateRoom: (LudoMode, LudoVisibility, Boolean, Long, (String) -> Unit) -> Unit,
+    onJoinByCode: (String, (String) -> Unit) -> Unit,
+    onJoinPublicRoom: (LudoRoom, (String) -> Unit) -> Unit,
+    onOpenOnlineRoom: (String) -> Unit,
+    onStartLocalPractice: (LudoMode) -> Unit,
+    onRollLocalDice: () -> Unit,
+    onMoveLocalToken: (Int) -> Unit,
+    onExitLocalPractice: () -> Unit
+) {
+    var selectedTab by remember { mutableStateOf(LudoTab.PLAY) }
+    var showCreateDialog by remember { mutableStateOf(false) }
+    var joinCode by remember { mutableStateOf("") }
+
+    if (localLudo.active) {
+        val winnerName = localLudo.winnerId?.let { localLudo.playerNames[it] ?: it }
+        val activeId = localLudo.playerIds.getOrNull(localLudo.currentTurnIndex)
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column {
+                        Text("Local Practice Mode", style = MaterialTheme.typography.titleLarge)
+                        StatusPill(
+                            text = "OFFLINE FREE-PLAY VS BOTS",
+                            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                    }
+                    OutlinedButton(onClick = onExitLocalPractice) {
+                        Text("Exit Match")
+                    }
+                }
+            }
+            item {
+                LudoBoardView(
+                    mode = localLudo.mode,
+                    playerIds = localLudo.playerIds,
+                    playerNames = localLudo.playerNames,
+                    tokens = localLudo.tokens,
+                    currentTurnIndex = localLudo.currentTurnIndex,
+                    lastDiceValue = localLudo.lastDiceValue,
+                    awaitingMove = localLudo.awaitingMove,
+                    isMyTurn = activeId == "YOU",
+                    winnerName = winnerName,
+                    statusMessage = localLudo.statusLog,
+                    onRollDice = onRollLocalDice,
+                    onSelectToken = onMoveLocalToken
+                )
+            }
+        }
+        return
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        item {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(130.dp)
+                    .clip(RoundedCornerShape(22.dp))
+            ) {
+                Image(
+                    painter = painterResource(id = R.drawable.img_ludo_arena_banner),
+                    contentDescription = "Ludo Arena Banner",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color(0xFF090E1A).copy(alpha = 0.65f))
+                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.SpaceBetween
+                ) {
+                    StatusPill(
+                        text = if (ludoSettings.entryFeesEnabled) "FREE & ENTRY MODES" else "FREE-PLAY ARENA",
+                        containerColor = Color(0xFF00C882).copy(alpha = 0.25f),
+                        contentColor = Color(0xFF7DF7C4)
+                    )
+                    Text("Ludo Arena", style = MaterialTheme.typography.headlineLarge, color = Color.White)
+                }
+            }
+        }
+
+        item {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(LudoTab.entries) { tab ->
+                    FilterChip(
+                        selected = selectedTab == tab,
+                        onClick = { selectedTab = tab },
+                        label = { Text(tab.label) },
+                        modifier = Modifier.testTag("ludo_tab_${tab.name.lowercase()}")
+                    )
+                }
+            }
+        }
+
+        when (selectedTab) {
+            LudoTab.PLAY -> {
+                item {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surface,
+                        shape = RoundedCornerShape(20.dp),
+                        tonalElevation = 2.dp,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text("Multiplayer & Friend Rooms", style = MaterialTheme.typography.titleLarge)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedTextField(
+                                    value = joinCode,
+                                    onValueChange = { joinCode = it.uppercase().take(8) },
+                                    label = { Text("Room Code") },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f).testTag("ludo_join_code_input")
+                                )
+                                Button(
+                                    onClick = { onJoinByCode(joinCode, onOpenOnlineRoom) },
+                                    enabled = joinCode.length >= 4,
+                                    modifier = Modifier.height(56.dp).testTag("ludo_join_code_button")
+                                ) {
+                                    Text("Join")
+                                }
+                            }
+                            Button(
+                                onClick = { showCreateDialog = true },
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.fillMaxWidth().height(50.dp).testTag("ludo_create_room_button")
+                            ) {
+                                Icon(Icons.Filled.Add, contentDescription = null)
+                                Spacer(Modifier.width(8.dp))
+                                Text("Create Online Room", fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+
+                // Local Bot Practice (explicitly labeled as local mode)
+                item {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                        shape = RoundedCornerShape(20.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Filled.SmartToy, contentDescription = null, tint = MaterialTheme.colorScheme.secondary)
+                                Spacer(Modifier.width(8.dp))
+                                Column {
+                                    Text("Local Practice Mode (Free-Play vs Bots)", style = MaterialTheme.typography.titleMedium)
+                                    Text("Play offline against AI opponents — clearly separate from live multiplayer.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (ludoSettings.twoPlayerEnabled) {
+                                    OutlinedButton(
+                                        onClick = { onStartLocalPractice(LudoMode.TWO_PLAYER) },
+                                        modifier = Modifier.weight(1f).testTag("ludo_local_2p")
+                                    ) { Text("2P Bot") }
+                                }
+                                if (ludoSettings.threePlayerEnabled) {
+                                    OutlinedButton(
+                                        onClick = { onStartLocalPractice(LudoMode.THREE_PLAYER) },
+                                        modifier = Modifier.weight(1f).testTag("ludo_local_3p")
+                                    ) { Text("3P Bot") }
+                                }
+                                if (ludoSettings.fourPlayerEnabled) {
+                                    OutlinedButton(
+                                        onClick = { onStartLocalPractice(LudoMode.FOUR_PLAYER) },
+                                        modifier = Modifier.weight(1f).testTag("ludo_local_4p")
+                                    ) { Text("4P Bot") }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (myRooms.isNotEmpty()) {
+                    item { SectionHeader(title = "My Rooms", subtitle = "Reconnect to active or waiting rooms") }
+                    items(myRooms.take(5), key = { it.id }) { room ->
+                        RoomCard(
+                            room = room,
+                            isMember = currentUserId in room.playerUids,
+                            onAction = { onOpenOnlineRoom(room.id) }
+                        )
+                    }
+                }
+
+                item { SectionHeader(title = "Public Matchmaking Rooms", subtitle = "Real-time synchronized Firestore rooms") }
+                if (publicRooms.isEmpty()) {
+                    item {
+                        EmptyStateCard(
+                            title = "No Public Rooms Waiting",
+                            message = "Create a public room above so other online players can join, or test the full 3D board right away in Local Practice Mode!"
+                        )
+                    }
+                } else {
+                    items(publicRooms, key = { it.id }) { room ->
+                        RoomCard(
+                            room = room,
+                            isMember = currentUserId in room.playerUids,
+                            onAction = {
+                                if (currentUserId in room.playerUids) onOpenOnlineRoom(room.id)
+                                else onJoinPublicRoom(room, onOpenOnlineRoom)
+                            }
+                        )
+                    }
+                }
+            }
+
+            LudoTab.HISTORY -> {
+                if (matchHistory.isEmpty()) {
+                    item {
+                        EmptyStateCard(
+                            title = "No Completed Online Matches",
+                            message = "Finish an online multiplayer Ludo match to record your wins and rewards here."
+                        )
+                    }
+                } else {
+                    items(matchHistory, key = { it.id }) { m ->
+                        Surface(
+                            color = MaterialTheme.colorScheme.surface,
+                            shape = RoundedCornerShape(16.dp),
+                            tonalElevation = 1.dp,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(14.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column {
+                                    Text("Winner: ${m.winnerName}", style = MaterialTheme.typography.titleMedium)
+                                    Text("${m.mode} • ${formatTimestamp(m.createdAt)}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                StatusPill(
+                                    text = if (m.winnerUserId == currentUserId) "WON +${m.rewardBcp} BCP" else "PLAYED",
+                                    containerColor = if (m.winnerUserId == currentUserId) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                                    contentColor = if (m.winnerUserId == currentUserId) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            LudoTab.LEADERBOARD -> {
+                if (leaderboard.isEmpty()) {
+                    item {
+                        EmptyStateCard(
+                            title = "Leaderboard Empty",
+                            message = "Win multiplayer Ludo matches to climb the seasonal rankings!"
+                        )
+                    }
+                } else {
+                    items(leaderboard, key = { it.userId }) { entry ->
+                        val rank = leaderboard.indexOf(entry) + 1
+                        Surface(
+                            color = MaterialTheme.colorScheme.surface,
+                            shape = RoundedCornerShape(16.dp),
+                            tonalElevation = 1.dp,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(14.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.secondaryContainer),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text("#$rank", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                                }
+                                Spacer(Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(entry.displayName, style = MaterialTheme.typography.titleMedium)
+                                    Text("${entry.ludoWins} Wins • ${entry.ludoMatchesPlayed} Matches", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Filled.EmojiEvents, contentDescription = null, tint = MaterialTheme.colorScheme.secondary, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("${entry.ludoScore}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showCreateDialog) {
+        var mode by remember { mutableStateOf(LudoMode.TWO_PLAYER) }
+        var visibility by remember { mutableStateOf(LudoVisibility.PUBLIC) }
+        var freePlay by remember { mutableStateOf(true) }
+
+        AlertDialog(
+            onDismissRequest = { showCreateDialog = false },
+            title = { Text("Create Ludo Room") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Players", style = MaterialTheme.typography.labelLarge)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        LudoMode.entries.forEach { m ->
+                            FilterChip(
+                                selected = mode == m,
+                                onClick = { mode = m },
+                                label = { Text(m.label) }
+                            )
+                        }
+                    }
+                    Text("Visibility", style = MaterialTheme.typography.labelLarge)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = visibility == LudoVisibility.PUBLIC,
+                            onClick = { visibility = LudoVisibility.PUBLIC },
+                            label = { Text("Public") }
+                        )
+                        FilterChip(
+                            selected = visibility == LudoVisibility.PRIVATE,
+                            onClick = { visibility = LudoVisibility.PRIVATE },
+                            label = { Text("Private") }
+                        )
+                    }
+                    if (ludoSettings.entryFeesEnabled) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Free-Play Mode (${ludoSettings.defaultEntryFeeBcp} BCP entry if off)")
+                            Switch(checked = freePlay, onCheckedChange = { freePlay = it })
+                        }
+                    } else {
+                        Text(
+                            text = "Free-Play mode enabled by Admin (0 BCP entry).",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showCreateDialog = false
+                        onCreateRoom(mode, visibility, freePlay, ludoSettings.defaultEntryFeeBcp, onOpenOnlineRoom)
+                    },
+                    modifier = Modifier.testTag("confirm_create_room_button")
+                ) { Text("Create & Enter") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCreateDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+}
+
+@Composable
+private fun RoomCard(
+    room: LudoRoom,
+    isMember: Boolean,
+    onAction: () -> Unit
+) {
+    val mode = LudoMode.entries.firstOrNull { it.name == room.mode } ?: LudoMode.TWO_PLAYER
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(16.dp),
+        tonalElevation = 1.dp,
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onAction)
+    ) {
+        Row(
+            modifier = Modifier.padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                Icon(Icons.Filled.Group, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                Spacer(Modifier.width(10.dp))
+                Column {
+                    Text("Room ${room.roomCode} (${mode.label})", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        text = "${room.playerUids.size}/${mode.playerCount} Players • ${if (room.freePlay) "Free-Play" else "${room.entryFeeBcp} BCP Entry"}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            Button(onClick = onAction, shape = RoundedCornerShape(12.dp)) {
+                Text(if (isMember) "Open" else "Join")
+            }
+        }
+    }
+}
+
+@Composable
+fun OnlineLudoMatchScreen(
+    currentUserId: String,
+    room: LudoRoom?,
+    onStartRoom: (LudoRoom) -> Unit,
+    onRollDice: (LudoRoom) -> Unit,
+    onMoveToken: (LudoRoom, Int) -> Unit,
+    onBack: () -> Unit
+) {
+    if (room == null) {
+        Column(
+            modifier = Modifier.fillMaxSize().padding(24.dp),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text("Loading room...", style = MaterialTheme.typography.titleMedium)
+            Spacer(Modifier.height(12.dp))
+            OutlinedButton(onClick = onBack) { Text("Back to Lobby") }
+        }
+        return
+    }
+
+    val mode = LudoMode.entries.firstOrNull { it.name == room.mode } ?: LudoMode.TWO_PLAYER
+    val tokens = LudoEngine.decodeTokens(room.tokensJson, room.playerUids)
+    val activeUid = room.playerUids.getOrNull(room.currentTurnIndex.toInt())
+    val isMyTurn = activeUid == currentUserId
+    val winnerName = room.winnerUserId.takeIf { it.isNotBlank() }?.let { room.playerNames[it] ?: it }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column {
+                    Text("Room ${room.roomCode}", style = MaterialTheme.typography.titleLarge)
+                    Text("Share code or Room ID (${room.id}) to invite friends", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                OutlinedButton(onClick = onBack) { Text("Lobby") }
+            }
+        }
+
+        if (room.status == LudoRoomStatus.WAITING.name) {
+            item {
+                Surface(
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f),
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Waiting for Players (${room.playerUids.size}/${mode.playerCount})", style = MaterialTheme.typography.titleMedium)
+                        Text("Players joined: ${room.playerUids.joinToString { room.playerNames[it] ?: it }}")
+                        if (room.hostUserId == currentUserId && room.playerUids.size >= 2) {
+                            Button(onClick = { onStartRoom(room) }, modifier = Modifier.fillMaxWidth()) {
+                                Text("Start Match Now")
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            item {
+                val activeName = room.playerNames[activeUid] ?: "Player"
+                val statusText = when {
+                    winnerName != null -> "Match Complete"
+                    isMyTurn && room.awaitingMove -> "Your turn! Pick a highlighted token (Rolled ${room.lastDiceValue})"
+                    isMyTurn -> "Your turn! Tap Roll Dice."
+                    else -> "Waiting for $activeName..."
+                }
+                LudoBoardView(
+                    mode = mode,
+                    playerIds = room.playerUids,
+                    playerNames = room.playerNames,
+                    tokens = tokens,
+                    currentTurnIndex = room.currentTurnIndex.toInt(),
+                    lastDiceValue = room.lastDiceValue.toInt(),
+                    awaitingMove = room.awaitingMove,
+                    isMyTurn = isMyTurn,
+                    winnerName = winnerName,
+                    statusMessage = statusText,
+                    onRollDice = { onRollDice(room) },
+                    onSelectToken = { idx -> onMoveToken(room, idx) }
+                )
+            }
+        }
+    }
+}

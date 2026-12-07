@@ -1,0 +1,72 @@
+package com.example.core
+
+import android.content.Context
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+
+private val Context.dataStore by preferencesDataStore(name = "bcp_arena_prefs")
+
+enum class ThemePreference {
+    SYSTEM,
+    DARK,
+    LIGHT
+}
+
+data class UserPreferences(
+    val themePreference: ThemePreference = ThemePreference.DARK,
+    val hapticsEnabled: Boolean = true,
+    val notifyRewards: Boolean = true,
+    val notifyWithdrawals: Boolean = true,
+    val notifyLudo: Boolean = true,
+    val notifyAnnouncements: Boolean = true
+)
+
+class PreferencesManager(private val context: Context) {
+    private object Keys {
+        val THEME = stringPreferencesKey("theme_preference")
+        val HAPTICS = booleanPreferencesKey("haptics_enabled")
+        val NOTIFY_REWARDS = booleanPreferencesKey("notify_rewards")
+        val NOTIFY_WITHDRAWALS = booleanPreferencesKey("notify_withdrawals")
+        val NOTIFY_LUDO = booleanPreferencesKey("notify_ludo")
+        val NOTIFY_ANNOUNCEMENTS = booleanPreferencesKey("notify_announcements")
+    }
+
+    val preferencesFlow: Flow<UserPreferences> = context.dataStore.data.map { prefs ->
+        val themeRaw = prefs[Keys.THEME] ?: ThemePreference.DARK.name
+        val theme = ThemePreference.entries.firstOrNull { it.name == themeRaw } ?: ThemePreference.DARK
+        UserPreferences(
+            themePreference = theme,
+            hapticsEnabled = prefs[Keys.HAPTICS] ?: true,
+            notifyRewards = prefs[Keys.NOTIFY_REWARDS] ?: true,
+            notifyWithdrawals = prefs[Keys.NOTIFY_WITHDRAWALS] ?: true,
+            notifyLudo = prefs[Keys.NOTIFY_LUDO] ?: true,
+            notifyAnnouncements = prefs[Keys.NOTIFY_ANNOUNCEMENTS] ?: true
+        )
+    }
+
+    suspend fun setTheme(theme: ThemePreference) {
+        context.dataStore.edit { it[Keys.THEME] = theme.name }
+    }
+
+    suspend fun setHapticsEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.HAPTICS] = enabled }
+    }
+
+    suspend fun setNotificationPreference(
+        rewards: Boolean? = null,
+        withdrawals: Boolean? = null,
+        ludo: Boolean? = null,
+        announcements: Boolean? = null
+    ) {
+        context.dataStore.edit { prefs ->
+            rewards?.let { prefs[Keys.NOTIFY_REWARDS] = it }
+            withdrawals?.let { prefs[Keys.NOTIFY_WITHDRAWALS] = it }
+            ludo?.let { prefs[Keys.NOTIFY_LUDO] = it }
+            announcements?.let { prefs[Keys.NOTIFY_ANNOUNCEMENTS] = it }
+        }
+    }
+}

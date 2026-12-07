@@ -1,0 +1,223 @@
+package com.example.data.repository
+
+import com.example.core.OperationType
+import com.example.core.handleFirestoreError
+import com.example.data.model.BcpWallet
+import com.example.data.model.TransactionSource
+import com.example.data.model.TransactionStatus
+import com.example.data.model.TransactionType
+import com.example.data.model.WalletTransaction
+import com.google.firebase.Timestamp
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.snapshots
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.tasks.await
+import java.util.UUID
+
+class WalletRepository(
+    private val db: FirebaseFirestore,
+    private val auth: FirebaseAuth
+) {
+    private fun requireUserId(): String =
+        auth.currentUser?.uid ?: throw IllegalStateException("Google Sign-In required.")
+
+    fun observeWallet(userId: String): Flow<BcpWallet> =
+        db.collection("wallets").document(userId)
+            .snapshots()
+            .map { snap ->
+                snap.toObject(BcpWallet::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    ?: BcpWallet(id = userId, userId = userId)
+            }
+
+    fun observeTransactions(userId: String): Flow<List<WalletTransaction>> =
+        db.collection("transactions")
+            .whereEqualTo("userId", userId)
+            .snapshots()
+            .map { snap ->
+                snap.toObjects(WalletTransaction::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    .sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+            }
+
+    /**
+     * Atomically credits BCP to the single wallet and appends an immutable ledger transaction.
+     * Prevents duplicate credits using deterministic idempotency keys as transaction document IDs.
+     */
+    suspend fun atomicCreditBcp(
+        userId: String,
+        amount: Long,
+        source: TransactionSource,
+        withdrawableEligible: Boolean,
+        description: String,
+        idempotencyKey: String,
+        referenceId: String? = null
+    ): Result<Long> {
+        if (amount <= 0L) return Result.failure(IllegalArgumentException("Credit amount must be positive."))
+        val safeKey = idempotencyKey.replace(Regex("[^a-zA-Z0-9_\\-]"), "_").take(100)
+        val txDocId = "tx_$safeKey"
+        val walletRef = db.collection("wallets").document(userId)
+        val txRef = db.collection("transactions").document(txDocId)
+        val userRef = db.collection("users").document(userId)
+
+        return try {
+            requireUserId()
+            val newTotal = db.runTransaction { tx ->
+                val existingTx = tx.get(txRef)
+                if (existingTx.exists()) {
+                    throw IllegalStateException("Duplicate transaction blocked ($safeKey).")
+                }
+                val walletSnap = tx.get(walletRef)
+                val eligible = walletSnap.getLong("eligibleBalance") ?: 0L
+                val nonCashable = walletSnap.getLong("nonCashableBalance") ?: 0L
+                val pending = walletSnap.getLong("pendingReserved") ?: 0L
+                val lifetimeEarned = walletSnap.getLong("lifetimeEarned") ?: 0L
+                val lifetimeWithdrawn = walletSnap.getLong("lifetimeWithdrawn") ?: 0L
+
+                val newEligible = if (withdrawableEligible) eligible + amount else eligible
+                val newNonCashable = if (!withdrawableEligible) nonCashable + amount else nonCashable
+                val updatedTotal = newEligible + newNonCashable
+
+                if (!walletSnap.exists()) {
+                    tx.set(
+                        walletRef,
+                        mapOf(
+                            "userId" to userId,
+                            "totalBalance" to updatedTotal,
+                            "eligibleBalance" to newEligible,
+                            "nonCashableBalance" to newNonCashable,
+                            "pendingReserved" to pending,
+                            "lifetimeEarned" to lifetimeEarned + amount,
+                            "lifetimeWithdrawn" to lifetimeWithdrawn,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                } else {
+                    tx.update(
+                        walletRef,
+                        mapOf(
+                            "totalBalance" to updatedTotal,
+                            "eligibleBalance" to newEligible,
+                            "nonCashableBalance" to newNonCashable,
+                            "lifetimeEarned" to lifetimeEarned + amount,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+
+                val userSnap = tx.get(userRef)
+                if (userSnap.exists()) {
+                    val prevEarned = userSnap.getLong("totalBcpEarned") ?: 0L
+                    tx.update(
+                        userRef,
+                        mapOf(
+                            "totalBcpEarned" to prevEarned + amount,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+
+                val txPayload = mapOf(
+                    "userId" to userId,
+                    "type" to TransactionType.CREDIT.name,
+                    "source" to source.name,
+                    "amount" to amount,
+                    "withdrawableEligible" to withdrawableEligible,
+                    "status" to TransactionStatus.COMPLETED.name,
+                    "description" to description.take(240),
+                    "referenceId" to referenceId?.take(128),
+                    "idempotencyKey" to safeKey,
+                    "balanceAfter" to updatedTotal,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                ).filterValues { it != null } as Map<String, Any>
+
+                tx.set(txRef, txPayload)
+                updatedTotal
+            }.await()
+            Result.success(newTotal)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, txRef.path)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Atomically debits BCP from the single wallet (used for Ludo entry fees).
+     * Prefers non-cashable balance first or eligible balance cleanly while preventing negative balances.
+     */
+    suspend fun atomicDebitBcp(
+        userId: String,
+        amount: Long,
+        type: TransactionType,
+        source: TransactionSource,
+        description: String,
+        referenceId: String? = null
+    ): Result<Long> {
+        if (amount <= 0L) return Result.failure(IllegalArgumentException("Debit amount must be positive."))
+        val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
+        if (uid != userId) return Result.failure(IllegalStateException("Cross-user debit blocked."))
+
+        val idempotencyKey = "debit_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+        val walletRef = db.collection("wallets").document(userId)
+        val txRef = db.collection("transactions").document("tx_$idempotencyKey")
+
+        return try {
+            val updatedTotal = db.runTransaction { tx ->
+                val walletSnap = tx.get(walletRef)
+                val eligible = walletSnap.getLong("eligibleBalance") ?: 0L
+                val nonCashable = walletSnap.getLong("nonCashableBalance") ?: 0L
+                val total = eligible + nonCashable
+                if (total < amount) {
+                    throw IllegalStateException("Insufficient BCP balance. Required: $amount BCP, available: $total BCP.")
+                }
+
+                // Consume non-cashable in-app BCP first for in-app features, then eligible
+                val fromNonCashable = minOf(nonCashable, amount)
+                val fromEligible = amount - fromNonCashable
+                val newNonCashable = nonCashable - fromNonCashable
+                val newEligible = eligible - fromEligible
+                val newTotal = newEligible + newNonCashable
+
+                tx.update(
+                    walletRef,
+                    mapOf(
+                        "totalBalance" to newTotal,
+                        "eligibleBalance" to newEligible,
+                        "nonCashableBalance" to newNonCashable,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+
+                val payload = mapOf(
+                    "userId" to userId,
+                    "type" to type.name,
+                    "source" to source.name,
+                    "amount" to amount,
+                    "withdrawableEligible" to (fromEligible > 0L),
+                    "status" to TransactionStatus.COMPLETED.name,
+                    "description" to description.take(240),
+                    "referenceId" to referenceId?.take(128),
+                    "idempotencyKey" to idempotencyKey,
+                    "balanceAfter" to newTotal,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                ).filterValues { it != null } as Map<String, Any>
+
+                tx.set(txRef, payload)
+                newTotal
+            }.await()
+            Result.success(updatedTotal)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, walletRef.path)
+            Result.failure(e)
+        }
+    }
+}

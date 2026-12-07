@@ -1,0 +1,491 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user profile and account status.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "displayName": { "type": "string" },
+        "email": { "type": "string" },
+        "photoUrl": { "type": "string" },
+        "accountStatus": { "type": "string", "enum": ["ACTIVE", "SUSPENDED", "BANNED"] },
+        "fcmToken": { "type": "string" },
+        "referralCode": { "type": "string" },
+        "ludoWins": { "type": "integer" },
+        "ludoMatchesPlayed": { "type": "integer" },
+        "totalBcpEarned": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "displayName", "accountStatus", "ludoWins", "ludoMatchesPlayed", "totalBcpEarned", "createdAt", "updatedAt"]
+    },
+    "AdminRole": {
+      "title": "AdminRole",
+      "description": "Server-controlled administrator role and permissions.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "email": { "type": "string" },
+        "role": { "type": "string", "enum": ["SUPER_ADMIN", "MODERATOR", "FINANCE_ADMIN"] },
+        "permissions": { "type": "array" },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "email", "role", "active", "createdAt", "updatedAt"]
+    },
+    "BcpWallet": {
+      "title": "BcpWallet",
+      "description": "Single BCP Wallet per user tracking total balance and AdMob compliance eligibility.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "totalBalance": { "type": "integer" },
+        "eligibleBalance": { "type": "integer" },
+        "nonCashableBalance": { "type": "integer" },
+        "pendingReserved": { "type": "integer" },
+        "lifetimeEarned": { "type": "integer" },
+        "lifetimeWithdrawn": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "totalBalance", "eligibleBalance", "nonCashableBalance", "pendingReserved", "lifetimeEarned", "lifetimeWithdrawn", "updatedAt"]
+    },
+    "WalletTransaction": {
+      "title": "WalletTransaction",
+      "description": "Immutable financial audit ledger entry for BCP wallet credits, debits, and reversals.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "type": { "type": "string", "enum": ["CREDIT", "DEBIT", "REVERSAL", "ADJUSTMENT", "WITHDRAWAL_RESERVE", "WITHDRAWAL_RELEASE", "WITHDRAWAL_PAID", "LUDO_ENTRY", "LUDO_REWARD"] },
+        "source": { "type": "string", "enum": ["DAILY_CHECKIN", "SCRATCH_CARD", "SPIN_WHEEL", "TASK_REWARD", "ADMOB_REWARD", "WITHDRAWAL", "LUDO_MATCH", "ADMIN_ADJUSTMENT", "CAMPAIGN"] },
+        "amount": { "type": "integer" },
+        "withdrawableEligible": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["PENDING", "COMPLETED", "REVERSED", "FAILED"] },
+        "description": { "type": "string" },
+        "referenceId": { "type": "string" },
+        "idempotencyKey": { "type": "string" },
+        "balanceAfter": { "type": "integer" },
+        "adminReason": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "type", "source", "amount", "withdrawableEligible", "status", "description", "idempotencyKey", "balanceAfter", "createdAt", "updatedAt"]
+    },
+    "EarningTask": {
+      "title": "EarningTask",
+      "description": "Admin-managed sponsored or platform task.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string" },
+        "description": { "type": "string" },
+        "instructions": { "type": "string" },
+        "category": { "type": "string" },
+        "rewardBcp": { "type": "integer" },
+        "withdrawableEligible": { "type": "boolean" },
+        "requiresReference": { "type": "boolean" },
+        "requiresUrl": { "type": "boolean" },
+        "externalUrl": { "type": "string" },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "description", "instructions", "category", "rewardBcp", "withdrawableEligible", "active", "createdAt", "updatedAt"]
+    },
+    "TaskSubmission": {
+      "title": "TaskSubmission",
+      "description": "User submission for a task awaiting admin review.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "taskId": { "type": "string" },
+        "taskTitle": { "type": "string" },
+        "rewardBcp": { "type": "integer" },
+        "withdrawableEligible": { "type": "boolean" },
+        "answerText": { "type": "string" },
+        "referenceNumber": { "type": "string" },
+        "proofUrl": { "type": "string" },
+        "status": { "type": "string", "enum": ["PENDING", "APPROVED", "REJECTED"] },
+        "reviewNote": { "type": "string" },
+        "reviewedBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "taskId", "taskTitle", "rewardBcp", "withdrawableEligible", "answerText", "status", "createdAt", "updatedAt"]
+    },
+    "RewardConfig": {
+      "title": "RewardConfig",
+      "description": "Admin-configurable reward rules and budgets for check-in, scratch, and spin.",
+      "type": "object",
+      "properties": {
+        "featureKey": { "type": "string" },
+        "enabled": { "type": "boolean" },
+        "dailyLimit": { "type": "integer" },
+        "dailyBudgetBcp": { "type": "integer" },
+        "withdrawableEligible": { "type": "boolean" },
+        "baseRewardBcp": { "type": "integer" },
+        "streakBonusBcp": { "type": "integer" },
+        "optionsJson": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["featureKey", "enabled", "dailyLimit", "dailyBudgetBcp", "withdrawableEligible", "baseRewardBcp", "updatedAt"]
+    },
+    "DailyCheckinRecord": {
+      "title": "DailyCheckinRecord",
+      "description": "Per-day check-in record preventing duplicate claims.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "dateKey": { "type": "string" },
+        "streakDay": { "type": "integer" },
+        "rewardBcp": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "dateKey", "streakDay", "rewardBcp", "createdAt"]
+    },
+    "ScratchSession": {
+      "title": "ScratchSession",
+      "description": "Completed scratch card attempt.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "dateKey": { "type": "string" },
+        "rewardBcp": { "type": "integer" },
+        "verifiedByBackend": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "dateKey", "rewardBcp", "verifiedByBackend", "createdAt"]
+    },
+    "SpinSession": {
+      "title": "SpinSession",
+      "description": "Completed spin wheel attempt.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "dateKey": { "type": "string" },
+        "segmentLabel": { "type": "string" },
+        "rewardBcp": { "type": "integer" },
+        "probabilityPercent": { "type": "number" },
+        "verifiedByBackend": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "dateKey", "segmentLabel", "rewardBcp", "probabilityPercent", "verifiedByBackend", "createdAt"]
+    },
+    "AdRewardRecord": {
+      "title": "AdRewardRecord",
+      "description": "Policy-compliant non-cashable AdMob rewarded ad credit log.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "dateKey": { "type": "string" },
+        "adUnitId": { "type": "string" },
+        "rewardBcp": { "type": "integer" },
+        "withdrawableEligible": { "type": "boolean" },
+        "idempotencyKey": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "dateKey", "adUnitId", "rewardBcp", "withdrawableEligible", "idempotencyKey", "createdAt"]
+    },
+    "WithdrawalRequest": {
+      "title": "WithdrawalRequest",
+      "description": "Withdrawal request with locked exchange rate and fee snapshot.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "method": { "type": "string", "enum": ["UPI", "IMPS", "BINANCE", "USDT", "GIFT_CARD"] },
+        "amountBcp": { "type": "integer" },
+        "feeBcp": { "type": "integer" },
+        "netBcp": { "type": "integer" },
+        "exchangeRateAtRequest": { "type": "number" },
+        "currencyCode": { "type": "string" },
+        "estimatedPayoutAmount": { "type": "number" },
+        "paymentDetails": { "type": "string" },
+        "status": { "type": "string", "enum": ["REQUESTED", "PENDING", "UNDER_REVIEW", "APPROVED", "PAID", "REJECTED", "CANCELLED", "FAILED"] },
+        "paymentReference": { "type": "string" },
+        "adminNote": { "type": "string" },
+        "idempotencyKey": { "type": "string" },
+        "paidAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "method", "amountBcp", "feeBcp", "netBcp", "exchangeRateAtRequest", "currencyCode", "estimatedPayoutAmount", "paymentDetails", "status", "idempotencyKey", "createdAt", "updatedAt"]
+    },
+    "PaymentRecord": {
+      "title": "PaymentRecord",
+      "description": "Verified payout settlement record created by admin.",
+      "type": "object",
+      "properties": {
+        "withdrawalId": { "type": "string" },
+        "userId": { "type": "string" },
+        "method": { "type": "string" },
+        "amountBcp": { "type": "integer" },
+        "payoutAmount": { "type": "number" },
+        "currencyCode": { "type": "string" },
+        "paymentReference": { "type": "string" },
+        "processedBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["withdrawalId", "userId", "method", "amountBcp", "payoutAmount", "currencyCode", "paymentReference", "processedBy", "createdAt"]
+    },
+    "UserNotification": {
+      "title": "UserNotification",
+      "description": "Per-user in-app notification with read status and deep link.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "title": { "type": "string" },
+        "body": { "type": "string" },
+        "category": { "type": "string" },
+        "deepLinkRoute": { "type": "string" },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "title", "body", "category", "read", "createdAt", "updatedAt"]
+    },
+    "Announcement": {
+      "title": "Announcement",
+      "description": "Global admin announcement banner and notification feed item.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string" },
+        "body": { "type": "string" },
+        "priority": { "type": "string", "enum": ["INFO", "IMPORTANT", "PROMO"] },
+        "active": { "type": "boolean" },
+        "createdBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "body", "priority", "active", "createdBy", "createdAt", "updatedAt"]
+    },
+    "LudoRoom": {
+      "title": "LudoRoom",
+      "description": "Synchronized multiplayer Ludo room state.",
+      "type": "object",
+      "properties": {
+        "roomCode": { "type": "string" },
+        "hostUserId": { "type": "string" },
+        "mode": { "type": "string", "enum": ["TWO_PLAYER", "THREE_PLAYER", "FOUR_PLAYER"] },
+        "visibility": { "type": "string", "enum": ["PUBLIC", "PRIVATE"] },
+        "entryFeeBcp": { "type": "integer" },
+        "rewardBcp": { "type": "integer" },
+        "freePlay": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["WAITING", "ACTIVE", "FINISHED", "CANCELLED"] },
+        "playerUids": { "type": "array" },
+        "playerNames": { "type": "object" },
+        "currentTurnIndex": { "type": "integer" },
+        "lastDiceValue": { "type": "integer" },
+        "awaitingMove": { "type": "boolean" },
+        "consecutiveSixes": { "type": "integer" },
+        "tokensJson": { "type": "string" },
+        "winnerUserId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["roomCode", "hostUserId", "mode", "visibility", "entryFeeBcp", "rewardBcp", "freePlay", "status", "playerUids", "currentTurnIndex", "lastDiceValue", "awaitingMove", "consecutiveSixes", "tokensJson", "createdAt", "updatedAt"]
+    },
+    "LudoMatchEvent": {
+      "title": "LudoMatchEvent",
+      "description": "Audit log of dice rolls and token moves inside a Ludo room.",
+      "type": "object",
+      "properties": {
+        "roomId": { "type": "string" },
+        "userId": { "type": "string" },
+        "playerUids": { "type": "array" },
+        "eventType": { "type": "string", "enum": ["ROLL", "MOVE", "CAPTURE", "WIN", "JOIN", "LEAVE"] },
+        "diceValue": { "type": "integer" },
+        "tokenIndex": { "type": "integer" },
+        "fromPos": { "type": "integer" },
+        "toPos": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["roomId", "userId", "playerUids", "eventType", "diceValue", "tokenIndex", "fromPos", "toPos", "createdAt"]
+    },
+    "LudoMatchRecord": {
+      "title": "LudoMatchRecord",
+      "description": "Completed Ludo match history record.",
+      "type": "object",
+      "properties": {
+        "roomId": { "type": "string" },
+        "playerUids": { "type": "array" },
+        "winnerUserId": { "type": "string" },
+        "winnerName": { "type": "string" },
+        "mode": { "type": "string" },
+        "entryFeeBcp": { "type": "integer" },
+        "rewardBcp": { "type": "integer" },
+        "freePlay": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["roomId", "playerUids", "winnerUserId", "winnerName", "mode", "entryFeeBcp", "rewardBcp", "freePlay", "createdAt"]
+    },
+    "LeaderboardEntry": {
+      "title": "LeaderboardEntry",
+      "description": "Public non-PII leaderboard standing.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "displayName": { "type": "string" },
+        "photoUrl": { "type": "string" },
+        "ludoWins": { "type": "integer" },
+        "ludoMatchesPlayed": { "type": "integer" },
+        "ludoScore": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "displayName", "ludoWins", "ludoMatchesPlayed", "ludoScore", "updatedAt"]
+    },
+    "AppSetting": {
+      "title": "AppSetting",
+      "description": "Operational settings configured by Admin.",
+      "type": "object",
+      "properties": {
+        "settingKey": { "type": "string" },
+        "payloadJson": { "type": "string" },
+        "updatedBy": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["settingKey", "payloadJson", "updatedBy", "updatedAt"]
+    },
+    "Campaign": {
+      "title": "Campaign",
+      "description": "Funded promotional campaign.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string" },
+        "description": { "type": "string" },
+        "sponsorName": { "type": "string" },
+        "budgetBcp": { "type": "integer" },
+        "rewardPerUserBcp": { "type": "integer" },
+        "withdrawableEligible": { "type": "boolean" },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "description", "sponsorName", "budgetBcp", "rewardPerUserBcp", "withdrawableEligible", "active", "createdAt", "updatedAt"]
+    },
+    "SupportRequest": {
+      "title": "SupportRequest",
+      "description": "User support ticket.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "subject": { "type": "string" },
+        "category": { "type": "string" },
+        "message": { "type": "string" },
+        "status": { "type": "string", "enum": ["OPEN", "IN_PROGRESS", "RESOLVED", "CLOSED"] },
+        "adminReply": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "subject", "category", "message", "status", "createdAt", "updatedAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable administrative audit trail.",
+      "type": "object",
+      "properties": {
+        "actorUserId": { "type": "string" },
+        "actorEmail": { "type": "string" },
+        "action": { "type": "string" },
+        "targetType": { "type": "string" },
+        "targetId": { "type": "string" },
+        "reason": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["actorUserId", "actorEmail", "action", "targetType", "targetId", "reason", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profiles and account metadata."
+    },
+    "/users/{userId}/checkins/{checkinId}": {
+      "schema": { "$ref": "#/entities/DailyCheckinRecord" },
+      "description": "Daily check-in claims keyed by dateKey."
+    },
+    "/users/{userId}/scratch_sessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/ScratchSession" },
+      "description": "Scratch card attempt history."
+    },
+    "/users/{userId}/spin_sessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/SpinSession" },
+      "description": "Spin wheel attempt history."
+    },
+    "/users/{userId}/ad_rewards/{adRewardId}": {
+      "schema": { "$ref": "#/entities/AdRewardRecord" },
+      "description": "Policy-compliant AdMob non-cashable reward logs."
+    },
+    "/users/{userId}/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/UserNotification" },
+      "description": "User-scoped in-app notifications."
+    },
+    "/admins/{userId}": {
+      "schema": { "$ref": "#/entities/AdminRole" },
+      "description": "Server-verified admin role registry."
+    },
+    "/wallets/{userId}": {
+      "schema": { "$ref": "#/entities/BcpWallet" },
+      "description": "Single BCP Wallet per user."
+    },
+    "/transactions/{txId}": {
+      "schema": { "$ref": "#/entities/WalletTransaction" },
+      "description": "Immutable BCP ledger transactions."
+    },
+    "/tasks/{taskId}": {
+      "schema": { "$ref": "#/entities/EarningTask" },
+      "description": "Admin-managed tasks."
+    },
+    "/task_submissions/{submissionId}": {
+      "schema": { "$ref": "#/entities/TaskSubmission" },
+      "description": "User task submissions and admin review decisions."
+    },
+    "/reward_configs/{configId}": {
+      "schema": { "$ref": "#/entities/RewardConfig" },
+      "description": "Earning module configurations."
+    },
+    "/withdrawals/{withdrawalId}": {
+      "schema": { "$ref": "#/entities/WithdrawalRequest" },
+      "description": "User withdrawal requests and workflow history."
+    },
+    "/payment_records/{recordId}": {
+      "schema": { "$ref": "#/entities/PaymentRecord" },
+      "description": "Verified payout settlement records."
+    },
+    "/announcements/{announcementId}": {
+      "schema": { "$ref": "#/entities/Announcement" },
+      "description": "Global admin announcements."
+    },
+    "/ludo_rooms/{roomId}": {
+      "schema": { "$ref": "#/entities/LudoRoom" },
+      "description": "Active and waiting multiplayer Ludo rooms."
+    },
+    "/ludo_rooms/{roomId}/events/{eventId}": {
+      "schema": { "$ref": "#/entities/LudoMatchEvent" },
+      "description": "Ludo match roll and move events."
+    },
+    "/ludo_matches/{matchId}": {
+      "schema": { "$ref": "#/entities/LudoMatchRecord" },
+      "description": "Completed Ludo match history."
+    },
+    "/leaderboard/{userId}": {
+      "schema": { "$ref": "#/entities/LeaderboardEntry" },
+      "description": "Public non-PII Ludo leaderboard."
+    },
+    "/app_settings/{settingId}": {
+      "schema": { "$ref": "#/entities/AppSetting" },
+      "description": "Operational settings (withdrawal rates, AdMob, Ludo rules, payment methods)."
+    },
+    "/campaigns/{campaignId}": {
+      "schema": { "$ref": "#/entities/Campaign" },
+      "description": "Funded sponsored campaigns."
+    },
+    "/support_requests/{requestId}": {
+      "schema": { "$ref": "#/entities/SupportRequest" },
+      "description": "User support requests."
+    },
+    "/audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Immutable admin action audit trail."
+    }
+  }
+}
