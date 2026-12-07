@@ -10,8 +10,14 @@ import com.google.firebase.FirebaseApp
 import com.google.firebase.appcheck.FirebaseAppCheck
 import com.google.firebase.appcheck.debug.DebugAppCheckProviderFactory
 import com.google.firebase.appcheck.playintegrity.PlayIntegrityAppCheckProviderFactory
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 
 class BcpArenaApplication : Application() {
+
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     override fun onCreate() {
         super.onCreate()
@@ -35,12 +41,14 @@ class BcpArenaApplication : Application() {
     }
 
     private fun initMobileAds() {
-        try {
-            MobileAds.initialize(this) { status ->
-                Log.d(TAG, "AdMob initialized: ${status.adapterStatusMap.keys}")
+        appScope.launch {
+            try {
+                MobileAds.initialize(this@BcpArenaApplication) { status ->
+                    Log.d(TAG, "AdMob initialized: ${status.adapterStatusMap.keys}")
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "AdMob initialization warning: ${e.message}")
             }
-        } catch (e: Exception) {
-            Log.w(TAG, "AdMob initialization warning: ${e.message}")
         }
     }
 
