@@ -1,7 +1,8 @@
 package com.example.ui.screens
 
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -10,13 +11,21 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.CallMade
+import androidx.compose.material.icons.automirrored.filled.CallReceived
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -29,6 +38,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -44,6 +54,7 @@ import com.example.ui.components.BcpWalletHeroCard
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.StatusPill
+import com.example.ui.components.formatBcp
 import com.example.ui.components.formatTimestamp
 import java.util.Locale
 
@@ -81,6 +92,33 @@ fun WalletWithdrawScreen(
                 onEarnClick = onNavigateEarn,
                 onWithdrawClick = { showWithdrawTab = true }
             )
+        }
+
+        // Unified Wallet Balance Transparency Card
+        item {
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(14.dp),
+                    verticalAlignment = Alignment.Top
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Info,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        text = "Your single BCP Wallet combines Withdrawal-Eligible BCP (${formatBcp(wallet.eligibleBalance)}) from approved tasks and Non-Cashable Bonus BCP (${formatBcp(wallet.nonCashableBalance)}) from entertainment/ad modules.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
         }
 
         item {
@@ -136,13 +174,35 @@ fun WalletWithdrawScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(
-                                    text = tx.description,
-                                    style = MaterialTheme.typography.titleMedium,
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier.weight(1f)
-                                )
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(34.dp)
+                                            .clip(CircleShape)
+                                            .background(
+                                                if (isDebit) MaterialTheme.colorScheme.errorContainer
+                                                else MaterialTheme.colorScheme.primaryContainer
+                                            ),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = if (isDebit) Icons.AutoMirrored.Filled.CallMade else Icons.AutoMirrored.Filled.CallReceived,
+                                            contentDescription = if (isDebit) "Debit" else "Credit",
+                                            tint = if (isDebit) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                    Spacer(Modifier.width(10.dp))
+                                    Text(
+                                        text = tx.description,
+                                        style = MaterialTheme.typography.titleMedium
+                                    )
+                                }
                                 Text(
-                                    text = "${if (isDebit) "-" else "+"}${tx.amount} BCP",
+                                    text = "${if (isDebit) "-" else "+"}${formatBcp(tx.amount)} BCP",
                                     style = MaterialTheme.typography.titleMedium,
                                     color = if (isDebit) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
                                     fontWeight = FontWeight.Bold
@@ -167,7 +227,7 @@ fun WalletWithdrawScreen(
                             }
                             Spacer(Modifier.height(4.dp))
                             Text(
-                                text = "ID: ${tx.idempotencyKey} • Bal: ${tx.balanceAfter} BCP • ${formatTimestamp(tx.createdAt)}",
+                                text = "ID: ${tx.idempotencyKey} • Bal: ${formatBcp(tx.balanceAfter)} BCP • ${formatTimestamp(tx.createdAt)}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -233,7 +293,7 @@ private fun WithdrawalRequestForm(
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("Request Payout", style = MaterialTheme.typography.titleLarge)
             Text(
-                text = "Available Withdrawable BCP: $eligibleBalance BCP",
+                text = "Available Withdrawable BCP: ${formatBcp(eligibleBalance)} BCP",
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.primary
             )
@@ -265,7 +325,7 @@ private fun WithdrawalRequestForm(
                     )
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        text = "Limits: ${selectedMethod.minBcp}–${selectedMethod.maxBcp} BCP • Fee: ${selectedMethod.feePercent}% • Rate: 1 BCP = ${selectedMethod.exchangeRatePerBcp} ${selectedMethod.currencyCode}",
+                        text = "Minimum: ${selectedMethod.minBcp} BCP • Max: ${selectedMethod.maxBcp} BCP • Fee: ${selectedMethod.feePercent}% • Processing: 24–48 hrs review",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -275,7 +335,7 @@ private fun WithdrawalRequestForm(
             OutlinedTextField(
                 value = amountText,
                 onValueChange = { if (it.all { ch -> ch.isDigit() }) amountText = it },
-                label = { Text("Amount (BCP)") },
+                label = { Text("Amount (Min ${selectedMethod.minBcp} BCP)") },
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 modifier = Modifier.fillMaxWidth().testTag("withdraw_amount_input"),
                 singleLine = true
@@ -350,7 +410,7 @@ private fun WithdrawalHistoryCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("${req.method} • ${req.amountBcp} BCP", style = MaterialTheme.typography.titleMedium)
+                Text("${req.method} • ${formatBcp(req.amountBcp)} BCP", style = MaterialTheme.typography.titleMedium)
                 StatusPill(text = req.status, containerColor = bg, contentColor = fg)
             }
             Text(

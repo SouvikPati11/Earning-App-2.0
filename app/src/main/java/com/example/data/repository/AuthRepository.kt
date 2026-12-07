@@ -18,6 +18,11 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
 import java.util.Locale
 
+data class EnsureUserOutcome(
+    val profile: UserProfile,
+    val isNewUser: Boolean
+)
+
 class AuthRepository(
     private val db: FirebaseFirestore,
     private val auth: FirebaseAuth
@@ -25,7 +30,7 @@ class AuthRepository(
     private fun requireUser(): FirebaseUser =
         auth.currentUser ?: throw IllegalStateException("User must be signed in with Google.")
 
-    suspend fun ensureUserInitialized(): Result<UserProfile> {
+    suspend fun ensureUserInitialized(): Result<EnsureUserOutcome> {
         val user = try {
             requireUser()
         } catch (e: Exception) {
@@ -38,13 +43,14 @@ class AuthRepository(
 
         return try {
             val snapshot = userRef.get().await()
+            val isNewUser = !snapshot.exists()
             val displayName = user.displayName?.takeIf { it.isNotBlank() }
                 ?: user.email?.substringBefore("@")
                 ?: "Arena Player"
             val email = user.email ?: ""
             val photoUrl = user.photoUrl?.toString() ?: ""
 
-            if (!snapshot.exists()) {
+            if (isNewUser) {
                 val referralCode = "BCP" + uid.take(6).uppercase(Locale.US)
                 val userPayload = mapOf(
                     "userId" to uid,
@@ -83,10 +89,8 @@ class AuthRepository(
 
                 db.runBatch { batch ->
                     batch.set(userRef, userPayload)
-                    if (true) {
-                        batch.set(walletRef, walletPayload)
-                        batch.set(leaderboardRef, leaderboardPayload)
-                    }
+                    batch.set(walletRef, walletPayload)
+                    batch.set(leaderboardRef, leaderboardPayload)
                 }.await()
             } else {
                 // Ensure wallet exists even if previously missing and sync profile metadata
@@ -140,7 +144,7 @@ class AuthRepository(
             val updatedProfile = userRef.get().await()
                 .toObject(UserProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                 ?: UserProfile(id = uid, userId = uid, displayName = displayName, email = email, photoUrl = photoUrl)
-            Result.success(updatedProfile)
+            Result.success(EnsureUserOutcome(profile = updatedProfile, isNewUser = isNewUser))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

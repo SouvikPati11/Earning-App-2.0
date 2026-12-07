@@ -31,5 +31,7 @@ Outputs:
 
 ## Pre-Release Verification Checklist
 - Replace sample `admobAppId` in `app/build.gradle.kts` with your verified AdMob Application ID.
-- Register Release SHA-1 and SHA-256 in Firebase Console and refresh `app/google-services.json`.
+- Ensure Google Sign-In is enabled in Firebase Console → Authentication → Sign-in method.
+- Register Release Upload Keystore and Play App Signing SHA-1 + SHA-256 in Firebase Console (`com.aistudio.bcparena.qzkmvx`) and refresh `app/google-services.json` (and GitHub Secret `GOOGLE_SERVICES_JSON_BASE64`).
 - Verify `isMinifyEnabled` / ProGuard keep rules (`@Keep` models are annotated in `Models.kt`).
+

@@ -1,8 +1,18 @@
 package com.example.ui.auth
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,8 +33,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Casino
-import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -32,16 +45,18 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -50,41 +65,64 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
-import androidx.credentials.CredentialManager
 import com.example.R
+import com.example.ui.components.StatusPill
+import com.example.ui.components.pressableScale
+import com.example.ui.components.rememberMotionEnabled
+
+private enum class LegalDocType { TERMS, PRIVACY }
 
 @Composable
 fun AuthScreen(
-    onAuthSuccess: () -> Unit
+    loginViewModel: LoginViewModel,
+    onAuthenticated: (isNewUser: Boolean) -> Unit
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val credentialManager = remember(context) { CredentialManager.create(context) }
-
-    var isLoading by remember { mutableStateOf(false) }
-    var errorMessage by remember { mutableStateOf<String?>(null) }
+    val uiState by loginViewModel.uiState.collectAsState()
+    val motionEnabled = rememberMotionEnabled()
+    var legalDialog by remember { mutableStateOf<LegalDocType?>(null) }
 
     LaunchedEffect(Unit) {
-        CredentialManagerHelper.attemptAutoSignIn(
-            context = context,
-            credentialManager = credentialManager,
-            onAuthSuccess = onAuthSuccess,
-            onUnauthenticated = {},
-            scope = scope
-        )
+        loginViewModel.checkExistingOrSilentSession(context)
     }
+
+    LaunchedEffect(uiState) {
+        val state = uiState
+        if (state is AuthUiState.Authenticated) {
+            onAuthenticated(state.isNewUser)
+        }
+    }
+
+    val isLoading = uiState is AuthUiState.SigningIn || uiState is AuthUiState.CheckingSession
+    val errorState = uiState as? AuthUiState.Error
+
+    val glowProgress = if (motionEnabled) {
+        val inf = rememberInfiniteTransition(label = "auth_ambient")
+        inf.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(tween(4200), RepeatMode.Reverse),
+            label = "auth_glow"
+        ).value
+    } else 0.5f
+
+    val buttonInteraction = remember { MutableInteractionSource() }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(
-                Brush.verticalGradient(
+                Brush.linearGradient(
                     colors = listOf(
                         MaterialTheme.colorScheme.background,
-                        MaterialTheme.colorScheme.surface,
+                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f + 0.12f * glowProgress),
+                        MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.28f),
                         MaterialTheme.colorScheme.background
-                    )
+                    ),
+                    start = Offset(0f, 0f),
+                    end = Offset(900f, 1600f)
                 )
             )
             .safeDrawingPadding()
@@ -103,16 +141,16 @@ fun AuthScreen(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalAlignment = Alignment.Start
             ) {
-                // Hero Artwork Card
+                // Hero Branding Banner
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(210.dp)
-                        .clip(RoundedCornerShape(24.dp))
+                        .height(214.dp)
+                        .clip(RoundedCornerShape(26.dp))
                         .border(
                             1.dp,
                             MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),
-                            RoundedCornerShape(24.dp)
+                            RoundedCornerShape(26.dp)
                         )
                 ) {
                     Image(
@@ -127,127 +165,149 @@ fun AuthScreen(
                             .background(
                                 Brush.verticalGradient(
                                     colors = listOf(
-                                        Color.Transparent,
-                                        MaterialTheme.colorScheme.background.copy(alpha = 0.85f)
+                                        Color.Black.copy(alpha = 0.15f),
+                                        Color(0xFF080D1A).copy(alpha = 0.88f)
                                     )
                                 )
                             )
                     )
-                    Row(
+                    Column(
                         modifier = Modifier
-                            .align(Alignment.BottomStart)
-                            .padding(16.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                            .fillMaxSize()
+                            .padding(18.dp),
+                        verticalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(44.dp)
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.primaryContainer),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Casino,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                        Spacer(Modifier.width(12.dp))
-                        Column {
-                            Text(
-                                text = "BCP ARENA",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.secondary
-                            )
-                            Text(
-                                text = "Earn, Play Ludo & Redeem",
-                                style = MaterialTheme.typography.titleLarge,
-                                color = Color.White
-                            )
+                        StatusPill(
+                            text = "EARN, PLAY & ACHIEVE",
+                            containerColor = Color(0xFF00D084).copy(alpha = 0.24f),
+                            contentColor = Color(0xFF7DF7C4)
+                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                modifier = Modifier
+                                    .size(46.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFF00D084).copy(alpha = 0.22f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Casino,
+                                    contentDescription = null,
+                                    tint = Color(0xFF00D084),
+                                    modifier = Modifier.size(24.dp)
+                                )
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            Column {
+                                Text(
+                                    text = "BCP ARENA",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = Color(0xFFF5B700)
+                                )
+                                Text(
+                                    text = "Campus Rewards & Ludo",
+                                    style = MaterialTheme.typography.titleLarge,
+                                    color = Color.White
+                                )
+                            }
                         }
                     }
                 }
 
-                Spacer(Modifier.height(28.dp))
+                Spacer(Modifier.height(24.dp))
 
                 Text(
-                    text = "One Unified BCP Wallet.\nFair Play & Audited Rewards.",
+                    text = "Your Skills. Your Rewards.\nYour Arena.",
                     style = MaterialTheme.typography.headlineLarge,
                     color = MaterialTheme.colorScheme.onBackground
                 )
                 Spacer(Modifier.height(10.dp))
                 Text(
-                    text = "Sign in with Google to synchronize your single BCP balance, complete verified tasks, play real-time multiplayer Ludo, and request compliant payouts.",
+                    text = "Built for students who value fair rewards and clean competition. Earn BCP through daily streaks, verified micro-tasks, and skill-based Ludo matches.",
                     style = MaterialTheme.typography.bodyLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
-                Spacer(Modifier.height(24.dp))
+                Spacer(Modifier.height(22.dp))
 
                 AuthFeatureRow(
-                    icon = Icons.Filled.AccountBalanceWallet,
-                    title = "Single Auditable BCP Wallet",
-                    subtitle = "All earnings, task rewards, Ludo games, and withdrawals tracked in one transparent ledger."
+                    icon = Icons.Filled.School,
+                    title = "Student-Friendly Daily Rewards",
+                    subtitle = "Daily check-in streaks, interactive scratch cards, transparent spin odds, and approved tasks."
                 )
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(10.dp))
+                AuthFeatureRow(
+                    icon = Icons.Filled.AccountBalanceWallet,
+                    title = "One Auditable BCP Wallet",
+                    subtitle = "Clear split between withdrawal-eligible BCP and in-app bonus rewards—no hidden balances."
+                )
+                Spacer(Modifier.height(10.dp))
                 AuthFeatureRow(
                     icon = Icons.Filled.Casino,
-                    title = "Real-Time Multiplayer Ludo",
-                    subtitle = "2, 3 & 4-player rooms, safe star tiles, capture rules, and live leaderboard standings."
-                )
-                Spacer(Modifier.height(12.dp))
-                AuthFeatureRow(
-                    icon = Icons.Filled.Security,
-                    title = "Zero-Trust Account Security",
-                    subtitle = "Protected by Google Sign-In, Firebase App Check, and server-verified rules."
+                    title = "Real-Time Ludo & Bot Practice",
+                    subtitle = "Create 2P/3P/4P rooms with friends, climb seasonal leaderboards, or practice offline."
                 )
             }
 
-            Spacer(Modifier.height(28.dp))
+            Spacer(Modifier.height(24.dp))
 
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                if (!errorMessage.isNullOrBlank()) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.errorContainer,
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(bottom = 14.dp)
-                    ) {
-                        Text(
-                            text = errorMessage!!,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onErrorContainer,
-                            modifier = Modifier.padding(14.dp)
-                        )
+                AnimatedVisibility(
+                    visible = errorState != null,
+                    enter = fadeIn(),
+                    exit = fadeOut()
+                ) {
+                    errorState?.let { err ->
+                        Surface(
+                            color = if (err.isCancellation) {
+                                MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.85f)
+                            } else {
+                                MaterialTheme.colorScheme.errorContainer
+                            },
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 14.dp)
+                                .testTag("auth_error_banner")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(14.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.ErrorOutline,
+                                    contentDescription = null,
+                                    tint = if (err.isCancellation) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.error
+                                )
+                                Spacer(Modifier.width(10.dp))
+                                Text(
+                                    text = err.message,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = if (err.isCancellation) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onErrorContainer,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                if (err.canRetry) {
+                                    TextButton(
+                                        onClick = { loginViewModel.signInWithGoogle(context) },
+                                        modifier = Modifier.testTag("auth_retry_button")
+                                    ) {
+                                        Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Retry")
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
 
                 Button(
-                    onClick = {
-                        errorMessage = null
-                        isLoading = true
-                        CredentialManagerHelper.onGoogleSignInClicked(
-                            context = context,
-                            credentialManager = credentialManager,
-                            onAuthSuccess = {
-                                isLoading = false
-                                onAuthSuccess()
-                            },
-                            onAuthError = { msg ->
-                                isLoading = false
-                                errorMessage = msg
-                            },
-                            scope = scope,
-                            onAuthCancelled = {
-                                isLoading = false
-                            }
-                        )
-                    },
+                    onClick = { loginViewModel.signInWithGoogle(context) },
                     enabled = !isLoading,
+                    interactionSource = buttonInteraction,
                     shape = RoundedCornerShape(16.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = MaterialTheme.colorScheme.primary,
@@ -256,6 +316,7 @@ fun AuthScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(56.dp)
+                        .pressableScale(buttonInteraction, enabled = !isLoading, motionEnabled = motionEnabled)
                         .testTag("google_sign_in_button")
                 ) {
                     if (isLoading) {
@@ -265,12 +326,15 @@ fun AuthScreen(
                             strokeWidth = 2.5.dp
                         )
                         Spacer(Modifier.width(12.dp))
-                        Text("Connecting Google Account...", fontWeight = FontWeight.SemiBold)
+                        Text(
+                            text = if (uiState is AuthUiState.CheckingSession) "Checking Google session..." else "Opening Google Account...",
+                            fontWeight = FontWeight.SemiBold
+                        )
                     } else {
                         Icon(Icons.Filled.VerifiedUser, contentDescription = null)
                         Spacer(Modifier.width(10.dp))
                         Text(
-                            text = "Sign in with Google",
+                            text = "Continue with Google",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold
                         )
@@ -278,13 +342,74 @@ fun AuthScreen(
                 }
 
                 Spacer(Modifier.height(12.dp))
-                Text(
-                    text = "New users are registered automatically on first Google Sign-In.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+
+                Row(
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "By continuing, you agree to our ",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "Terms",
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontWeight = FontWeight.SemiBold,
+                            textDecoration = TextDecoration.Underline
+                        ),
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier
+                            .clickable { legalDialog = LegalDocType.TERMS }
+                            .padding(horizontal = 2.dp, vertical = 4.dp)
+                    )
+                    Text(
+                        text = " & ",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "Privacy Policy",
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontWeight = FontWeight.SemiBold,
+                            textDecoration = TextDecoration.Underline
+                        ),
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier
+                            .clickable { legalDialog = LegalDocType.PRIVACY }
+                            .padding(horizontal = 2.dp, vertical = 4.dp)
+                    )
+                }
             }
         }
+    }
+
+    legalDialog?.let { doc ->
+        AlertDialog(
+            onDismissRequest = { legalDialog = null },
+            title = {
+                Text(if (doc == LegalDocType.TERMS) "Terms of Service" else "Privacy Policy")
+            },
+            text = {
+                Text(
+                    text = if (doc == LegalDocType.TERMS) {
+                        "• One Google account per student/player; automated farming or multi-account abuse results in suspension.\n\n" +
+                            "• Approved task rewards credit your Withdrawal-Eligible BCP balance. Rewarded Ad BCP is strictly non-cashable and for in-app entertainment only.\n\n" +
+                            "• Withdrawals require meeting minimum thresholds and admin verification."
+                    } else {
+                        "• BCP Arena uses Google Sign-In via Android Credential Manager and Firebase Authentication to secure your account.\n\n" +
+                            "• We store your display name, profile photo URL, email, wallet ledger, task submissions, and Ludo match history in Firebase Firestore.\n\n" +
+                            "• Support tickets and withdrawal details are accessible only to you and verified administrators."
+                    },
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { legalDialog = null }) {
+                    Text("Close")
+                }
+            }
+        )
     }
 }
 
@@ -295,8 +420,9 @@ private fun AuthFeatureRow(
     subtitle: String
 ) {
     Surface(
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+        shape = RoundedCornerShape(18.dp),
+        tonalElevation = 1.dp,
         modifier = Modifier.fillMaxWidth()
     ) {
         Row(
@@ -305,8 +431,8 @@ private fun AuthFeatureRow(
         ) {
             Box(
                 modifier = Modifier
-                    .size(38.dp)
-                    .clip(RoundedCornerShape(10.dp))
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(12.dp))
                     .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
                 contentAlignment = Alignment.Center
             ) {

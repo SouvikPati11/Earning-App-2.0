@@ -266,6 +266,10 @@ class MainViewModel(
         preferencesManager.setHapticsEnabled(enabled)
     }
 
+    fun setSoundEffectsEnabled(enabled: Boolean) = viewModelScope.launch {
+        preferencesManager.setSoundEffectsEnabled(enabled)
+    }
+
     fun setNotificationPrefs(
         rewards: Boolean? = null,
         withdrawals: Boolean? = null,

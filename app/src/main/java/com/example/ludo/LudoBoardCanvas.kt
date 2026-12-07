@@ -1,5 +1,6 @@
 package com.example.ludo
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
@@ -7,6 +8,8 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -31,11 +34,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -46,10 +51,14 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.model.LudoMode
+import com.example.ui.components.ArenaFeedback
+import com.example.ui.components.StatusPill
+import com.example.ui.components.rememberMotionEnabled
 import com.example.ui.theme.LudoBlue
 import com.example.ui.theme.LudoGreen
 import com.example.ui.theme.LudoRed
@@ -72,22 +81,62 @@ fun LudoBoardView(
     isMyTurn: Boolean,
     winnerName: String?,
     statusMessage: String,
+    soundEnabled: Boolean = true,
+    hapticsEnabled: Boolean = true,
     onRollDice: () -> Unit,
     onSelectToken: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
+    val motionEnabled = rememberMotionEnabled()
     val seats = LudoEngine.seatIndicesForMode(mode)
     val activeUid = playerIds.getOrNull(currentTurnIndex)
     val activeTokens = tokens[activeUid] ?: emptyList()
     val legalIndices = if (isMyTurn && awaitingMove) LudoEngine.legalTokenIndices(activeTokens, lastDiceValue) else emptyList()
 
-    val infiniteTransition = rememberInfiniteTransition(label = "ludo_pulse")
-    val pulse by infiniteTransition.animateFloat(
-        initialValue = 0.85f,
-        targetValue = 1.25f,
-        animationSpec = infiniteRepeatable(tween(650), RepeatMode.Reverse),
-        label = "pulse_scale"
-    )
+    // Trigger subtle audio/vibration feedback on match win
+    LaunchedEffect(winnerName) {
+        if (!winnerName.isNullOrBlank()) {
+            ArenaFeedback.playTone(context, soundEnabled, ArenaFeedback.CueType.WIN)
+            ArenaFeedback.vibrate(context, hapticsEnabled, heavy = true)
+        }
+    }
+
+    val pulse = if (motionEnabled) {
+        val infiniteTransition = rememberInfiniteTransition(label = "ludo_pulse")
+        infiniteTransition.animateFloat(
+            initialValue = 0.88f,
+            targetValue = 1.24f,
+            animationSpec = infiniteRepeatable(tween(620), RepeatMode.Reverse),
+            label = "pulse_scale"
+        ).value
+    } else 1f
+
+    // Smoothly interpolated visual grid coordinates for every token on the board
+    val animatedCoords: Map<Pair<Int, Int>, Pair<Float, Float>> = buildMap {
+        playerIds.forEachIndexed { pIdx, uid ->
+            val seat = seats.getOrElse(pIdx) { pIdx }
+            val pTokens = tokens[uid] ?: emptyList()
+            pTokens.forEachIndexed { tIdx, step ->
+                val (gx, gy) = LudoEngine.gridCoordinate(seat, step, tIdx)
+                val animX by animateFloatAsState(
+                    targetValue = gx,
+                    animationSpec = if (motionEnabled) spring(dampingRatio = 0.72f, stiffness = 260f) else tween(0),
+                    label = "tok_x_${pIdx}_$tIdx"
+                )
+                val animY by animateFloatAsState(
+                    targetValue = gy,
+                    animationSpec = if (motionEnabled) spring(dampingRatio = 0.72f, stiffness = 260f) else tween(0),
+                    label = "tok_y_${pIdx}_$tIdx"
+                )
+                put(pIdx to tIdx, animX to animY)
+            }
+        }
+    }
+
+    val isCaptureOrBonusEvent = statusMessage.contains("CAPTURED", ignoreCase = true) ||
+        statusMessage.contains("HOME", ignoreCase = true) ||
+        (lastDiceValue == 6 && awaitingMove)
 
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -133,7 +182,7 @@ fun LudoBoardView(
             }
         }
 
-        // 3D-Styled Obsidian & Jewel Ludo Board
+        // Ludo Board Canvas
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -145,7 +194,7 @@ fun LudoBoardView(
                         listOf(Color(0xFF151E33), Color(0xFF0A101E))
                     )
                 )
-                .border(2.dp, Color(0xFFF5B700).copy(alpha = 0.45f), RoundedCornerShape(22.dp))
+                .border(2.dp, Color(0xFFF5B700).copy(alpha = 0.48f), RoundedCornerShape(22.dp))
                 .padding(8.dp)
         ) {
             Canvas(
@@ -169,7 +218,11 @@ fun LudoBoardView(
                                     bestToken = tIdx
                                 }
                             }
-                            bestToken?.let(onSelectToken)
+                            bestToken?.let { chosen ->
+                                ArenaFeedback.playTone(context, soundEnabled, ArenaFeedback.CueType.MOVE)
+                                ArenaFeedback.vibrate(context, hapticsEnabled)
+                                onSelectToken(chosen)
+                            }
                         }
                     }
             ) {
@@ -179,14 +232,14 @@ fun LudoBoardView(
                 drawHomeTriangles(cell)
                 drawSafeStars(cell)
 
-                // Draw all players' 3D tokens
+                // Draw all players' interpolated 3D tokens
                 playerIds.forEachIndexed { pIdx, uid ->
                     val seat = seats.getOrElse(pIdx) { pIdx }
                     val baseColor = SEAT_COLORS[seat % 4]
                     val pTokens = tokens[uid] ?: emptyList()
                     pTokens.forEachIndexed { tIdx, step ->
-                        val (gx, gy) = LudoEngine.gridCoordinate(seat, step, tIdx)
-                        // Offset slightly if multiple tokens share a track square
+                        val (gx, gy) = animatedCoords[pIdx to tIdx]
+                            ?: LudoEngine.gridCoordinate(seat, step, tIdx)
                         val stackOffset = if (step in 0..55) ((tIdx - 1.5f) * cell * 0.08f) else 0f
                         val center = Offset(
                             x = (gx + 0.5f) * cell + stackOffset,
@@ -198,15 +251,14 @@ fun LudoBoardView(
                             radius = cell * 0.38f,
                             color = baseColor,
                             isLegal = isLegal,
-                            pulse = pulse,
-                            tokenNumber = tIdx + 1
+                            pulse = pulse
                         )
                     }
                 }
             }
         }
 
-        // Status & 3D Dice Controls
+        // Capture / Extra-Turn Callout & 3D Dice Controls
         Surface(
             color = MaterialTheme.colorScheme.surface,
             shape = RoundedCornerShape(18.dp),
@@ -217,8 +269,22 @@ fun LudoBoardView(
                 modifier = Modifier.padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                AnimatedVisibility(visible = isCaptureOrBonusEvent && winnerName == null, enter = fadeIn(), exit = fadeOut()) {
+                    StatusPill(
+                        text = if (statusMessage.contains("CAPTURED", ignoreCase = true)) {
+                            "CAPTURE BONUS • EXTRA TURN"
+                        } else if (statusMessage.contains("HOME", ignoreCase = true)) {
+                            "TOKEN HOME"
+                        } else {
+                            "ROLLED A 6 • BONUS TURN"
+                        },
+                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                    )
+                }
+
                 Text(
-                    text = winnerName?.let { "🏆 $it won the match!" } ?: statusMessage,
+                    text = winnerName?.let { "$it won the match!" } ?: statusMessage,
                     style = MaterialTheme.typography.titleMedium,
                     color = if (winnerName != null) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurface
                 )
@@ -231,7 +297,12 @@ fun LudoBoardView(
                     Dice3DView(
                         value = lastDiceValue,
                         enabled = isMyTurn && !awaitingMove && winnerName == null,
-                        onClick = onRollDice
+                        motionEnabled = motionEnabled,
+                        onClick = {
+                            ArenaFeedback.playTone(context, soundEnabled, ArenaFeedback.CueType.DICE)
+                            ArenaFeedback.vibrate(context, hapticsEnabled)
+                            onRollDice()
+                        }
                     )
 
                     Spacer(Modifier.width(12.dp))
@@ -244,7 +315,11 @@ fun LudoBoardView(
                             ) {
                                 legalIndices.forEach { tIdx ->
                                     Button(
-                                        onClick = { onSelectToken(tIdx) },
+                                        onClick = {
+                                            ArenaFeedback.playTone(context, soundEnabled, ArenaFeedback.CueType.MOVE)
+                                            ArenaFeedback.vibrate(context, hapticsEnabled)
+                                            onSelectToken(tIdx)
+                                        },
                                         shape = RoundedCornerShape(12.dp),
                                         modifier = Modifier
                                             .weight(1f)
@@ -257,7 +332,11 @@ fun LudoBoardView(
                             }
                         } else {
                             Button(
-                                onClick = onRollDice,
+                                onClick = {
+                                    ArenaFeedback.playTone(context, soundEnabled, ArenaFeedback.CueType.DICE)
+                                    ArenaFeedback.vibrate(context, hapticsEnabled)
+                                    onRollDice()
+                                },
                                 enabled = isMyTurn && !awaitingMove,
                                 shape = RoundedCornerShape(14.dp),
                                 colors = ButtonDefaults.buttonColors(
@@ -285,16 +364,24 @@ fun LudoBoardView(
 private fun Dice3DView(
     value: Int,
     enabled: Boolean,
+    motionEnabled: Boolean,
     onClick: () -> Unit
 ) {
     val spin by animateFloatAsState(
         targetValue = if (value == 0) 0f else (value * 90f),
-        animationSpec = spring(dampingRatio = 0.5f, stiffness = 260f),
+        animationSpec = if (motionEnabled) spring(dampingRatio = 0.45f, stiffness = 240f) else tween(0),
         label = "dice_spin"
     )
+    val bounce by animateFloatAsState(
+        targetValue = if (enabled) 1.05f else 1f,
+        animationSpec = if (motionEnabled) spring(dampingRatio = 0.55f, stiffness = 320f) else tween(0),
+        label = "dice_scale"
+    )
+
     Box(
         modifier = Modifier
             .size(56.dp)
+            .scale(bounce)
             .rotate(spin)
             .shadow(8.dp, RoundedCornerShape(14.dp))
             .clip(RoundedCornerShape(14.dp))
@@ -339,7 +426,6 @@ private fun Dice3DView(
 }
 
 private fun DrawScope.drawBoardBase(cell: Float) {
-    // Draw 15x15 track squares
     for (row in 0 until 15) {
         for (col in 0 until 15) {
             val inYard = (row < 6 && col < 6) || (row < 6 && col >= 9) ||
@@ -464,29 +550,25 @@ private fun DrawScope.draw3dToken(
     radius: Float,
     color: Color,
     isLegal: Boolean,
-    pulse: Float,
-    tokenNumber: Int
+    pulse: Float
 ) {
     if (isLegal) {
         drawCircle(
-            color = Color(0xFFF5B700).copy(alpha = 0.38f),
+            color = Color(0xFFF5B700).copy(alpha = 0.4f),
             radius = radius * 1.45f * pulse,
             center = center
         )
     }
-    // 3D drop shadow
     drawCircle(
         color = Color.Black.copy(alpha = 0.55f),
         radius = radius,
         center = Offset(center.x + 2.5f, center.y + 4f)
     )
-    // Outer bezel
     drawCircle(
         color = Color.White,
         radius = radius,
         center = center
     )
-    // 3D radial jewel body
     drawCircle(
         brush = Brush.radialGradient(
             colors = listOf(Color.White.copy(alpha = 0.85f), color, color.copy(alpha = 0.7f)),
@@ -496,7 +578,6 @@ private fun DrawScope.draw3dToken(
         radius = radius * 0.84f,
         center = center
     )
-    // Inner crown ring
     drawCircle(
         color = Color.White.copy(alpha = 0.7f),
         radius = radius * 0.36f,

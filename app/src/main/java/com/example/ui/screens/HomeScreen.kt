@@ -3,6 +3,7 @@ package com.example.ui.screens
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,24 +21,31 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.CallMade
+import androidx.compose.material.icons.automirrored.filled.CallReceived
 import androidx.compose.material.icons.filled.Assignment
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CalendarToday
 import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.Casino
+import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.OndemandVideo
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
@@ -45,6 +53,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
 import com.example.R
 import com.example.core.UiState
 import com.example.data.model.Announcement
@@ -55,8 +64,20 @@ import com.example.data.model.WalletTransaction
 import com.example.ui.components.BcpWalletHeroCard
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.SectionHeader
+import com.example.ui.components.ShimmerPlaceholder
 import com.example.ui.components.StatusPill
+import com.example.ui.components.StudentTipBanner
+import com.example.ui.components.formatBcp
 import com.example.ui.components.formatTimestamp
+import com.example.ui.components.pressableScale
+import com.example.ui.components.rememberMotionEnabled
+import java.util.Calendar
+
+private fun greetingForHour(hour: Int = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)): String = when {
+    hour < 12 -> "Good morning,"
+    hour < 17 -> "Good afternoon,"
+    else -> "Good evening,"
+}
 
 @Composable
 fun HomeScreen(
@@ -66,72 +87,182 @@ fun HomeScreen(
     tasksState: UiState<List<EarningTask>>,
     announcements: List<Announcement>,
     checkedInToday: Boolean,
-    onNavigateEarn: () -> Unit,
+    scratchUsedToday: Int,
+    spinUsedToday: Int,
+    adsWatchedToday: Int,
+    unreadNotifications: Int,
+    onNavigateEarnTab: (EarnTab) -> Unit,
     onNavigateTasks: () -> Unit,
     onNavigateWithdraw: () -> Unit,
     onNavigateLudo: () -> Unit,
     onNavigateWallet: () -> Unit,
+    onNavigateNotifications: () -> Unit,
     onQuickCheckin: () -> Unit
 ) {
     val profile = (profileState as? UiState.Success)?.data
     val wallet = (walletState as? UiState.Success)?.data ?: BcpWallet()
     val recentTx = ((transactionsState as? UiState.Success)?.data ?: emptyList()).take(4)
     val featuredTasks = ((tasksState as? UiState.Success)?.data ?: emptyList()).take(3)
+    val displayName = profile?.displayName?.ifBlank { "Arena Player" } ?: "Arena Player"
+    val dailyActivitiesCompleted = listOf(
+        checkedInToday,
+        scratchUsedToday > 0,
+        spinUsedToday > 0,
+        adsWatchedToday > 0
+    ).count { it }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp)
     ) {
+        // Personalized Student Header
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Welcome back,",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Text(
-                        text = profile?.displayName?.ifBlank { "Arena Player" } ?: "Arena Player",
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = MaterialTheme.colorScheme.onBackground,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (!profile?.photoUrl.isNullOrBlank()) {
+                        AsyncImage(
+                            model = profile?.photoUrl,
+                            contentDescription = "Profile Avatar",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(46.dp)
+                                .clip(CircleShape)
+                        )
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .size(46.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primaryContainer),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = displayName.firstOrNull()?.uppercase() ?: "B",
+                                style = MaterialTheme.typography.titleLarge,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Column {
+                        Text(
+                            text = greetingForHour(),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = displayName,
+                            style = MaterialTheme.typography.headlineMedium,
+                            color = MaterialTheme.colorScheme.onBackground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
-                if (profile != null && profile.accountStatus != "ACTIVE") {
-                    StatusPill(
-                        text = profile.accountStatus,
-                        containerColor = MaterialTheme.colorScheme.errorContainer,
-                        contentColor = MaterialTheme.colorScheme.onErrorContainer
-                    )
-                } else {
-                    StatusPill(
-                        text = "${profile?.ludoWins ?: 0} LUDO WINS",
-                        containerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onTertiaryContainer
+
+                Spacer(Modifier.width(8.dp))
+
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    shape = RoundedCornerShape(999.dp),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .clickable(onClick = onNavigateNotifications)
+                        .testTag("home_notifications_shortcut")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Notifications,
+                            contentDescription = "Notifications",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        if (unreadNotifications > 0) {
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = "$unreadNotifications",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Single BCP Wallet Hero Card
+        item {
+            if (walletState is UiState.Loading) {
+                ShimmerPlaceholder(height = 200.dp, cornerRadius = 26.dp)
+            } else {
+                BcpWalletHeroCard(
+                    wallet = wallet,
+                    onEarnClick = { onNavigateEarnTab(EarnTab.CHECKIN) },
+                    onWithdrawClick = onNavigateWithdraw
+                )
+            }
+        }
+
+        // Daily Earning Progress Card
+        item {
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                shape = RoundedCornerShape(20.dp),
+                tonalElevation = 2.dp,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Daily Activity Progress", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                text = if (dailyActivitiesCompleted == 4) "All daily earning modules touched today!"
+                                else "Complete check-in, scratch, spin & ads daily",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        StatusPill(
+                            text = "$dailyActivitiesCompleted / 4",
+                            containerColor = MaterialTheme.colorScheme.primaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    LinearProgressIndicator(
+                        progress = { dailyActivitiesCompleted / 4f },
+                        strokeCap = StrokeCap.Round,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(8.dp)
                     )
                 }
             }
         }
 
-        item {
-            BcpWalletHeroCard(
-                wallet = wallet,
-                onEarnClick = onNavigateEarn,
-                onWithdrawClick = onNavigateWithdraw
-            )
-        }
-
+        // Announcements Banner
         if (announcements.isNotEmpty()) {
             item {
                 val ann = announcements.first()
                 Surface(
-                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
                     shape = RoundedCornerShape(18.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -172,41 +303,69 @@ fun HomeScreen(
             }
         }
 
+        // Quick Launch Grid (All 6 Core Activities)
         item {
-            SectionHeader(title = "Quick Actions", subtitle = "All rewards credit directly to your BCP Wallet")
+            SectionHeader(title = "Quick Launch", subtitle = "Jump straight into earning or Ludo")
             Spacer(Modifier.height(10.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                QuickActionTile(
-                    icon = Icons.Filled.CalendarToday,
-                    label = if (checkedInToday) "Checked In" else "Check-In",
-                    accent = Color(0xFF00C882),
-                    modifier = Modifier.weight(1f).testTag("home_checkin_tile"),
-                    onClick = { if (checkedInToday) onNavigateEarn() else onQuickCheckin() }
-                )
-                QuickActionTile(
-                    icon = Icons.Filled.TouchApp,
-                    label = "Scratch",
-                    accent = Color(0xFFF5B700),
-                    modifier = Modifier.weight(1f).testTag("home_scratch_tile"),
-                    onClick = onNavigateEarn
-                )
-                QuickActionTile(
-                    icon = Icons.Filled.AutoAwesome,
-                    label = "Spin",
-                    accent = Color(0xFF5B7FFF),
-                    modifier = Modifier.weight(1f).testTag("home_spin_tile"),
-                    onClick = onNavigateEarn
-                )
-                QuickActionTile(
-                    icon = Icons.Filled.Assignment,
-                    label = "Tasks",
-                    accent = Color(0xFFFF4D6D),
-                    modifier = Modifier.weight(1f).testTag("home_tasks_tile"),
-                    onClick = onNavigateTasks
-                )
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    QuickActionTile(
+                        icon = Icons.Filled.CalendarToday,
+                        label = if (checkedInToday) "Checked In" else "Check-In",
+                        badge = if (checkedInToday) "Done" else "Daily",
+                        accent = Color(0xFF00D084),
+                        modifier = Modifier.weight(1f).testTag("home_checkin_tile"),
+                        onClick = { if (checkedInToday) onNavigateEarnTab(EarnTab.CHECKIN) else onQuickCheckin() }
+                    )
+                    QuickActionTile(
+                        icon = Icons.Filled.TouchApp,
+                        label = "Scratch",
+                        badge = "$scratchUsedToday played",
+                        accent = Color(0xFFF5B700),
+                        modifier = Modifier.weight(1f).testTag("home_scratch_tile"),
+                        onClick = { onNavigateEarnTab(EarnTab.SCRATCH) }
+                    )
+                    QuickActionTile(
+                        icon = Icons.Filled.AutoAwesome,
+                        label = "Spin Wheel",
+                        badge = "$spinUsedToday spun",
+                        accent = Color(0xFF6366F1),
+                        modifier = Modifier.weight(1f).testTag("home_spin_tile"),
+                        onClick = { onNavigateEarnTab(EarnTab.SPIN) }
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    QuickActionTile(
+                        icon = Icons.Filled.Assignment,
+                        label = "Tasks",
+                        badge = "${featuredTasks.size} open",
+                        accent = Color(0xFFF43F5E),
+                        modifier = Modifier.weight(1f).testTag("home_tasks_tile"),
+                        onClick = onNavigateTasks
+                    )
+                    QuickActionTile(
+                        icon = Icons.Filled.OndemandVideo,
+                        label = "Watch Ads",
+                        badge = "Bonus BCP",
+                        accent = Color(0xFF0EA5E9),
+                        modifier = Modifier.weight(1f).testTag("home_ads_tile"),
+                        onClick = { onNavigateEarnTab(EarnTab.WATCH_AD) }
+                    )
+                    QuickActionTile(
+                        icon = Icons.Filled.Casino,
+                        label = "Ludo Arena",
+                        badge = "${profile?.ludoWins ?: 0} wins",
+                        accent = Color(0xFF10B981),
+                        modifier = Modifier.weight(1f).testTag("home_ludo_tile"),
+                        onClick = onNavigateLudo
+                    )
+                }
             }
         }
 
@@ -220,7 +379,7 @@ fun HomeScreen(
                     .clickable(onClick = onNavigateLudo)
                     .testTag("home_ludo_banner")
             ) {
-                Box(modifier = Modifier.fillMaxWidth().height(155.dp)) {
+                Box(modifier = Modifier.fillMaxWidth().height(156.dp)) {
                     Image(
                         painter = painterResource(id = R.drawable.img_ludo_arena_banner),
                         contentDescription = "Ludo Arena",
@@ -230,7 +389,7 @@ fun HomeScreen(
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .background(Color(0xFF090E1A).copy(alpha = 0.62f))
+                            .background(Color(0xFF080D1A).copy(alpha = 0.65f))
                     )
                     Column(
                         modifier = Modifier
@@ -239,8 +398,8 @@ fun HomeScreen(
                         verticalArrangement = Arrangement.SpaceBetween
                     ) {
                         StatusPill(
-                            text = "2P • 3P • 4P & LOCAL PRACTICE",
-                            containerColor = Color(0xFF00C882).copy(alpha = 0.25f),
+                            text = "2P • 3P • 4P ROOMS & BOT PRACTICE",
+                            containerColor = Color(0xFF00D084).copy(alpha = 0.25f),
                             contentColor = Color(0xFF7DF7C4)
                         )
                         Row(
@@ -255,7 +414,7 @@ fun HomeScreen(
                                     color = Color.White
                                 )
                                 Text(
-                                    text = "Join public rooms, invite friends, or sharpen skills vs Bots.",
+                                    text = "Share room codes with classmates, win matches, or practice offline.",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = Color(0xFFCBD5E1)
                                 )
@@ -275,18 +434,20 @@ fun HomeScreen(
         // Featured Tasks
         item {
             SectionHeader(
-                title = "Available Tasks",
-                subtitle = "Verified tasks award withdrawal-eligible BCP",
+                title = "Approved Tasks",
+                subtitle = "Verified tasks reward withdrawal-eligible BCP",
                 actionText = "See All",
                 onActionClick = onNavigateTasks
             )
         }
 
-        if (featuredTasks.isEmpty()) {
+        if (tasksState is UiState.Loading) {
+            item { ShimmerPlaceholder(height = 78.dp) }
+        } else if (featuredTasks.isEmpty()) {
             item {
                 EmptyStateCard(
                     title = "No Active Tasks Right Now",
-                    message = "Admins can publish new tasks anytime in the Admin Panel, or check Daily Check-in, Scratch & Spin."
+                    message = "Check back soon for new campus or partner tasks, or complete today's Check-in, Scratch & Spin."
                 )
             }
         } else {
@@ -338,11 +499,11 @@ fun HomeScreen(
             }
         }
 
-        // Recent Ledger
+        // Recent Transactions
         item {
             SectionHeader(
-                title = "Recent Ledger",
-                subtitle = "Auditable BCP credits and debits",
+                title = "Recent Transactions",
+                subtitle = "Latest BCP credits & debits",
                 actionText = "Full Ledger",
                 onActionClick = onNavigateWallet
             )
@@ -358,6 +519,7 @@ fun HomeScreen(
             }
         } else {
             items(recentTx, key = { it.id }) { tx ->
+                val isDebit = tx.type.contains("DEBIT") || tx.type.contains("RESERVE") || tx.type.contains("ENTRY") || tx.type == "REVERSAL"
                 Surface(
                     color = MaterialTheme.colorScheme.surface,
                     shape = RoundedCornerShape(16.dp),
@@ -368,6 +530,24 @@ fun HomeScreen(
                         modifier = Modifier.padding(14.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (isDebit) MaterialTheme.colorScheme.errorContainer
+                                    else MaterialTheme.colorScheme.primaryContainer
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = if (isDebit) Icons.AutoMirrored.Filled.CallMade else Icons.AutoMirrored.Filled.CallReceived,
+                                contentDescription = if (isDebit) "Debit" else "Credit",
+                                tint = if (isDebit) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        Spacer(Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(tx.description, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(
@@ -376,9 +556,8 @@ fun HomeScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                        val isDebit = tx.type.contains("DEBIT") || tx.type.contains("RESERVE") || tx.type.contains("ENTRY") || tx.type == "REVERSAL"
                         Text(
-                            text = "${if (isDebit) "-" else "+"}${tx.amount} BCP",
+                            text = "${if (isDebit) "-" else "+"}${formatBcp(tx.amount)} BCP",
                             style = MaterialTheme.typography.labelLarge,
                             color = if (isDebit) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
                             fontWeight = FontWeight.Bold
@@ -387,6 +566,14 @@ fun HomeScreen(
                 }
             }
         }
+
+        // Student Tip Banner
+        item {
+            StudentTipBanner(
+                title = "Smart Student Tip",
+                tip = "Prioritize Approved Tasks for withdrawal-eligible BCP, keep your 7-day check-in streak alive for rising daily bonuses, and double-check reference IDs before submitting."
+            )
+        }
     }
 }
 
@@ -394,18 +581,22 @@ fun HomeScreen(
 private fun QuickActionTile(
     icon: ImageVector,
     label: String,
+    badge: String,
     accent: Color,
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
+    val motionEnabled = rememberMotionEnabled()
+    val interaction = remember { MutableInteractionSource() }
     Surface(
         color = MaterialTheme.colorScheme.surface,
         shape = RoundedCornerShape(18.dp),
         tonalElevation = 2.dp,
         modifier = modifier
-            .height(92.dp)
+            .height(106.dp)
+            .pressableScale(interaction, motionEnabled = motionEnabled)
             .clip(RoundedCornerShape(18.dp))
-            .clickable(onClick = onClick)
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
     ) {
         Column(
             modifier = Modifier.padding(10.dp),
@@ -426,6 +617,12 @@ private fun QuickActionTile(
                 text = label,
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1
+            )
+            Text(
+                text = badge,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1
             )
         }

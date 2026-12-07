@@ -1,8 +1,11 @@
 package com.example.ui.components
 
+import androidx.compose.animation.core.animateIntAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,6 +22,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.ArrowOutward
 import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -26,7 +30,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -44,6 +51,7 @@ import com.google.android.gms.ads.AdRequest
 import com.google.android.gms.ads.AdSize
 import com.google.android.gms.ads.AdView
 import com.google.firebase.Timestamp
+import java.text.NumberFormat
 import java.text.SimpleDateFormat
 import java.util.Locale
 
@@ -52,6 +60,9 @@ fun formatTimestamp(ts: Timestamp?): String {
     return SimpleDateFormat("dd MMM, HH:mm", Locale.US).format(ts.toDate())
 }
 
+fun formatBcp(value: Long): String =
+    NumberFormat.getIntegerInstance(Locale.US).format(value)
+
 @Composable
 fun BcpWalletHeroCard(
     wallet: BcpWallet,
@@ -59,16 +70,31 @@ fun BcpWalletHeroCard(
     onWithdrawClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val motionEnabled = rememberMotionEnabled()
+    val animatedTotal by animateIntAsState(
+        targetValue = wallet.totalBalance.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt(),
+        animationSpec = tween(durationMillis = if (motionEnabled) 650 else 0),
+        label = "wallet_balance_count"
+    )
+    val displayTotal = if (wallet.totalBalance > Int.MAX_VALUE) {
+        formatBcp(wallet.totalBalance)
+    } else {
+        formatBcp(animatedTotal.toLong())
+    }
+
+    val earnInteraction = remember { MutableInteractionSource() }
+    val withdrawInteraction = remember { MutableInteractionSource() }
+
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(24.dp))
+            .clip(RoundedCornerShape(26.dp))
             .background(
                 Brush.linearGradient(
                     colors = listOf(
-                        Color(0xFF0E1D3A),
-                        Color(0xFF0B2F2C),
-                        Color(0xFF131D36)
+                        Color(0xFF0C1A36),
+                        Color(0xFF0B322E),
+                        Color(0xFF151F3E)
                     )
                 )
             )
@@ -76,11 +102,11 @@ fun BcpWalletHeroCard(
                 1.dp,
                 Brush.linearGradient(
                     colors = listOf(
-                        Color(0xFF00C882).copy(alpha = 0.5f),
-                        Color(0xFFF5B700).copy(alpha = 0.35f)
+                        Color(0xFF00D084).copy(alpha = 0.55f),
+                        Color(0xFFF5B700).copy(alpha = 0.38f)
                     )
                 ),
-                RoundedCornerShape(24.dp)
+                RoundedCornerShape(26.dp)
             )
             .padding(20.dp)
     ) {
@@ -93,36 +119,36 @@ fun BcpWalletHeroCard(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
                         modifier = Modifier
-                            .size(36.dp)
+                            .size(38.dp)
                             .clip(CircleShape)
-                            .background(Color(0xFF00C882).copy(alpha = 0.2f)),
+                            .background(Color(0xFF00D084).copy(alpha = 0.2f)),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.Filled.AccountBalanceWallet,
                             contentDescription = "BCP Wallet",
-                            tint = Color(0xFF00C882),
+                            tint = Color(0xFF00D084),
                             modifier = Modifier.size(20.dp)
                         )
                     }
                     Spacer(Modifier.width(10.dp))
                     Column {
                         Text(
-                            text = "SINGLE BCP WALLET",
+                            text = "BCP WALLET",
                             style = MaterialTheme.typography.labelMedium,
-                            color = Color(0xFF9AA7C2)
+                            color = Color(0xFF9FB0CF)
                         )
                         Text(
-                            text = "Audited Unified Balance",
+                            text = "Single Unified Ledger",
                             style = MaterialTheme.typography.bodyMedium,
-                            color = Color(0xFFCBD5E1)
+                            color = Color(0xFFE2E8F0)
                         )
                     }
                 }
                 StatusPill(
-                    text = "LIVE LEDGER",
-                    containerColor = Color(0xFF00C882).copy(alpha = 0.18f),
-                    contentColor = Color(0xFF5FF5BC)
+                    text = "VERIFIED",
+                    containerColor = Color(0xFF00D084).copy(alpha = 0.18f),
+                    contentColor = Color(0xFF6EF7C5)
                 )
             }
 
@@ -130,7 +156,7 @@ fun BcpWalletHeroCard(
 
             Row(verticalAlignment = Alignment.Bottom) {
                 Text(
-                    text = "${wallet.totalBalance}",
+                    text = displayTotal,
                     style = MaterialTheme.typography.displayLarge,
                     color = Color.White,
                     modifier = Modifier.testTag("wallet_total_balance")
@@ -151,21 +177,21 @@ fun BcpWalletHeroCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 WalletMetricChip(
-                    label = "Withdrawable",
-                    value = "${wallet.eligibleBalance} BCP",
-                    accent = Color(0xFF00C882),
+                    label = "Eligible",
+                    value = "${formatBcp(wallet.eligibleBalance)} BCP",
+                    accent = Color(0xFF00D084),
                     modifier = Modifier.weight(1f)
                 )
                 WalletMetricChip(
-                    label = "In-App Bonus",
-                    value = "${wallet.nonCashableBalance} BCP",
+                    label = "Noncashable",
+                    value = "${formatBcp(wallet.nonCashableBalance)} BCP",
                     accent = Color(0xFFF5B700),
                     modifier = Modifier.weight(1f)
                 )
                 WalletMetricChip(
                     label = "Reserved",
-                    value = "${wallet.pendingReserved} BCP",
-                    accent = Color(0xFF5B7FFF),
+                    value = "${formatBcp(wallet.pendingReserved)} BCP",
+                    accent = Color(0xFF818CF8),
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -178,14 +204,16 @@ fun BcpWalletHeroCard(
             ) {
                 Button(
                     onClick = onEarnClick,
+                    interactionSource = earnInteraction,
                     shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = Color(0xFF00C882),
-                        contentColor = Color(0xFF022116)
+                        containerColor = Color(0xFF00D084),
+                        contentColor = Color(0xFF032318)
                     ),
                     modifier = Modifier
                         .weight(1f)
                         .height(48.dp)
+                        .pressableScale(earnInteraction, motionEnabled = motionEnabled)
                         .testTag("hero_earn_button")
                 ) {
                     Icon(Icons.Filled.Bolt, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -194,11 +222,13 @@ fun BcpWalletHeroCard(
                 }
                 OutlinedButton(
                     onClick = onWithdrawClick,
+                    interactionSource = withdrawInteraction,
                     shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
                     modifier = Modifier
                         .weight(1f)
                         .height(48.dp)
+                        .pressableScale(withdrawInteraction, motionEnabled = motionEnabled)
                         .testTag("hero_withdraw_button")
                 ) {
                     Icon(Icons.Filled.ArrowOutward, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -218,7 +248,7 @@ private fun WalletMetricChip(
     modifier: Modifier = Modifier
 ) {
     Surface(
-        color = Color.White.copy(alpha = 0.07f),
+        color = Color.White.copy(alpha = 0.08f),
         shape = RoundedCornerShape(12.dp),
         modifier = modifier
     ) {
@@ -226,7 +256,7 @@ private fun WalletMetricChip(
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelSmall,
-                color = Color(0xFF9AA7C2),
+                color = Color(0xFFA3B1CC),
                 maxLines = 1
             )
             Spacer(Modifier.height(2.dp))
@@ -290,8 +320,55 @@ fun SectionHeader(
             }
         }
         if (actionText != null && onActionClick != null) {
-            androidx.compose.material3.TextButton(onClick = onActionClick) {
-                Text(actionText, color = MaterialTheme.colorScheme.primary)
+            TextButton(onClick = onActionClick) {
+                Text(actionText, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
+            }
+        }
+    }
+}
+
+@Composable
+fun StudentTipBanner(
+    title: String,
+    tip: String,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.55f),
+        shape = RoundedCornerShape(18.dp),
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier.padding(14.dp),
+            verticalAlignment = Alignment.Top
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.tertiary.copy(alpha = 0.2f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Lightbulb,
+                    contentDescription = "Student Tip",
+                    tint = MaterialTheme.colorScheme.tertiary,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onTertiaryContainer
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = tip,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.88f)
+                )
             }
         }
     }

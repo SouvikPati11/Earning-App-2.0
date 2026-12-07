@@ -12,11 +12,13 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Assignment
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
@@ -44,8 +46,17 @@ import com.example.data.model.SubmissionStatus
 import com.example.data.model.TaskSubmission
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.SectionHeader
+import com.example.ui.components.ShimmerPlaceholder
 import com.example.ui.components.StatusPill
 import com.example.ui.components.formatTimestamp
+
+private enum class TaskFilter(val label: String) {
+    AVAILABLE("Available"),
+    PENDING("Pending"),
+    APPROVED("Approved"),
+    REJECTED("Rejected"),
+    ALL_HISTORY("All Submissions")
+}
 
 @Composable
 fun TasksScreen(
@@ -53,11 +64,18 @@ fun TasksScreen(
     submissions: List<TaskSubmission>,
     onSubmitTask: (EarningTask, String, String, String, () -> Unit) -> Unit
 ) {
-    var showHistory by remember { mutableStateOf(false) }
+    var selectedFilter by remember { mutableStateOf(TaskFilter.AVAILABLE) }
     var activeTask by remember { mutableStateOf<EarningTask?>(null) }
     val uriHandler = LocalUriHandler.current
 
     val tasks = (tasksState as? UiState.Success)?.data ?: emptyList()
+    val filteredSubmissions = when (selectedFilter) {
+        TaskFilter.PENDING -> submissions.filter { it.status == SubmissionStatus.PENDING.name }
+        TaskFilter.APPROVED -> submissions.filter { it.status == SubmissionStatus.APPROVED.name }
+        TaskFilter.REJECTED -> submissions.filter { it.status == SubmissionStatus.REJECTED.name }
+        TaskFilter.ALL_HISTORY -> submissions
+        TaskFilter.AVAILABLE -> emptyList()
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -70,24 +88,29 @@ fun TasksScreen(
                 subtitle = "Verified tasks reward withdrawal-eligible BCP"
             )
             Spacer(Modifier.height(10.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(
-                    selected = !showHistory,
-                    onClick = { showHistory = false },
-                    label = { Text("Available (${tasks.size})") },
-                    modifier = Modifier.testTag("tasks_available_tab")
-                )
-                FilterChip(
-                    selected = showHistory,
-                    onClick = { showHistory = true },
-                    label = { Text("My Submissions (${submissions.size})") },
-                    modifier = Modifier.testTag("tasks_history_tab")
-                )
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(TaskFilter.entries) { filter ->
+                    val count = when (filter) {
+                        TaskFilter.AVAILABLE -> tasks.size
+                        TaskFilter.PENDING -> submissions.count { it.status == SubmissionStatus.PENDING.name }
+                        TaskFilter.APPROVED -> submissions.count { it.status == SubmissionStatus.APPROVED.name }
+                        TaskFilter.REJECTED -> submissions.count { it.status == SubmissionStatus.REJECTED.name }
+                        TaskFilter.ALL_HISTORY -> submissions.size
+                    }
+                    FilterChip(
+                        selected = selectedFilter == filter,
+                        onClick = { selectedFilter = filter },
+                        label = { Text("${filter.label} ($count)") },
+                        modifier = Modifier.testTag("tasks_filter_${filter.name.lowercase()}")
+                    )
+                }
             }
         }
 
-        if (!showHistory) {
-            if (tasks.isEmpty()) {
+        if (selectedFilter == TaskFilter.AVAILABLE) {
+            if (tasksState is UiState.Loading) {
+                items(3) { ShimmerPlaceholder(height = 120.dp) }
+            } else if (tasks.isEmpty()) {
                 item {
                     EmptyStateCard(
                         title = "No Active Tasks",
@@ -153,15 +176,15 @@ fun TasksScreen(
                 }
             }
         } else {
-            if (submissions.isEmpty()) {
+            if (filteredSubmissions.isEmpty()) {
                 item {
                     EmptyStateCard(
-                        title = "No Task Submissions Yet",
-                        message = "Complete any available task to track review status and approved payouts here."
+                        title = "No ${selectedFilter.label} Submissions",
+                        message = "Complete available tasks to track review progress, approvals, or feedback here."
                     )
                 }
             } else {
-                items(submissions, key = { it.id }) { sub ->
+                items(filteredSubmissions, key = { it.id }) { sub ->
                     val (bg, fg) = when (sub.status) {
                         SubmissionStatus.APPROVED.name -> MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.onPrimaryContainer
                         SubmissionStatus.REJECTED.name -> MaterialTheme.colorScheme.errorContainer to MaterialTheme.colorScheme.onErrorContainer
@@ -173,7 +196,7 @@ fun TasksScreen(
                         tonalElevation = 1.dp,
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Column(modifier = Modifier.padding(14.dp)) {
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -182,15 +205,41 @@ fun TasksScreen(
                                 Text(sub.taskTitle, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
                                 StatusPill(text = sub.status, containerColor = bg, contentColor = fg)
                             }
-                            Spacer(Modifier.height(6.dp))
                             Text("Answer: ${sub.answerText}", style = MaterialTheme.typography.bodyMedium)
                             if (sub.referenceNumber.isNotBlank()) {
                                 Text("Ref: ${sub.referenceNumber}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             if (sub.reviewNote.isNotBlank()) {
-                                Text("Admin Note: ${sub.reviewNote}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.secondary)
+                                Surface(
+                                    color = if (sub.status == SubmissionStatus.REJECTED.name) {
+                                        MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f)
+                                    } else {
+                                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                                    },
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(10.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Info,
+                                            contentDescription = null,
+                                            tint = if (sub.status == SubmissionStatus.REJECTED.name) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(
+                                            text = if (sub.status == SubmissionStatus.REJECTED.name) {
+                                                "Rejection Reason: ${sub.reviewNote}"
+                                            } else {
+                                                "Admin Note: ${sub.reviewNote}"
+                                            },
+                                            style = MaterialTheme.typography.bodyMedium
+                                        )
+                                    }
+                                }
                             }
-                            Spacer(Modifier.height(4.dp))
                             Text(
                                 text = "+${sub.rewardBcp} BCP • ${formatTimestamp(sub.createdAt)}",
                                 style = MaterialTheme.typography.labelSmall,
@@ -262,7 +311,7 @@ fun TasksScreen(
                     onClick = {
                         onSubmitTask(task, answer, refNumber, proofUrl) {
                             activeTask = null
-                            showHistory = true
+                            selectedFilter = TaskFilter.PENDING
                         }
                     },
                     modifier = Modifier.testTag("submit_task_confirm_button")

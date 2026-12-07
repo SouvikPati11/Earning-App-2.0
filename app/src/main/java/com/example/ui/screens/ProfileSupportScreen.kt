@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -53,6 +54,7 @@ import com.example.data.model.UserProfile
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.StatusPill
+import com.example.ui.components.formatBcp
 import com.example.ui.components.formatTimestamp
 
 @Composable
@@ -63,6 +65,7 @@ fun ProfileScreen(
     onUpdateName: (String) -> Unit,
     onSetTheme: (ThemePreference) -> Unit,
     onSetHaptics: (Boolean) -> Unit,
+    onSetSoundEffects: (Boolean) -> Unit,
     onOpenSupport: () -> Unit,
     onOpenAdminPanel: () -> Unit,
     onSignOut: () -> Unit
@@ -122,6 +125,15 @@ fun ProfileScreen(
                                 }
                             }
                         }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        ProfileStatBadge("Total Earned", "${formatBcp(profile?.totalBcpEarned ?: 0L)} BCP", Modifier.weight(1f))
+                        ProfileStatBadge("Ludo Wins", "${profile?.ludoWins ?: 0L}", Modifier.weight(1f))
+                        ProfileStatBadge("Matches", "${profile?.ludoMatchesPlayed ?: 0L}", Modifier.weight(1f))
                     }
 
                     Text(
@@ -187,7 +199,15 @@ fun ProfileScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("Haptic & Dice Feedback")
+                        Text("Sound Effects (Ludo & Rewards)")
+                        Switch(checked = preferences.soundEffectsEnabled, onCheckedChange = onSetSoundEffects)
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Haptic & Dice Vibration")
                         Switch(checked = preferences.hapticsEnabled, onCheckedChange = onSetHaptics)
                     }
                 }
@@ -225,6 +245,21 @@ fun ProfileScreen(
 }
 
 @Composable
+private fun ProfileStatBadge(label: String, value: String, modifier: Modifier = Modifier) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+        shape = RoundedCornerShape(12.dp),
+        modifier = modifier
+    ) {
+        Column(modifier = Modifier.padding(10.dp)) {
+            Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Spacer(Modifier.height(2.dp))
+            Text(value, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        }
+    }
+}
+
+@Composable
 fun SupportScreen(
     requests: List<SupportRequest>,
     onSubmitSupport: (String, String, String, () -> Unit) -> Unit
@@ -250,8 +285,8 @@ fun SupportScreen(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf("WALLET", "WITHDRAWAL", "TASKS", "LUDO", "ACCOUNT").forEach { cat ->
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(listOf("WALLET", "WITHDRAWAL", "TASKS", "LUDO", "ACCOUNT")) { cat ->
                             FilterChip(selected = category == cat, onClick = { category = cat }, label = { Text(cat) })
                         }
                     }

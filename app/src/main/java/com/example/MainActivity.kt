@@ -5,7 +5,10 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -18,9 +21,14 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.core.AdMobManager
 import com.example.core.PreferencesManager
+import com.example.core.ThemePreference
+import com.example.core.UserPreferences
+import com.example.data.repository.AuthRepository
 import com.example.notifications.BcpFirebaseMessagingService
 import com.example.ui.auth.AuthScreen
 import com.example.ui.auth.CredentialManagerHelper
+import com.example.ui.auth.LoginViewModel
+import com.example.ui.auth.OnboardingScreen
 import com.example.ui.screens.AuthenticatedAppScaffold
 import com.example.ui.theme.BcpArenaTheme
 import com.example.ui.viewmodel.MainViewModel
@@ -47,8 +55,15 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             var currentUserId by remember { mutableStateOf(auth.currentUser?.uid) }
+            var showNewUserOnboarding by remember { mutableStateOf(false) }
             val scope = rememberCoroutineScope()
             val credentialManager = remember(this) { CredentialManager.create(this) }
+            val prefs by preferencesManager.preferencesFlow.collectAsState(initial = UserPreferences())
+            val useDarkTheme = when (prefs.themePreference) {
+                ThemePreference.SYSTEM -> isSystemInDarkTheme()
+                ThemePreference.DARK -> true
+                ThemePreference.LIGHT -> false
+            }
 
             DisposableEffect(auth) {
                 val listener = FirebaseAuth.AuthStateListener { firebaseAuth ->
@@ -58,46 +73,81 @@ class MainActivity : ComponentActivity() {
                 onDispose { auth.removeAuthStateListener(listener) }
             }
 
-            val uid = currentUserId
-            if (uid == null) {
-                BcpArenaTheme(darkTheme = true) {
-                    AuthScreen(
-                        onAuthSuccess = {
-                            currentUserId = auth.currentUser?.uid
+            BcpArenaTheme(darkTheme = useDarkTheme) {
+                val uid = currentUserId
+                AnimatedContent(
+                    targetState = Triple(uid, showNewUserOnboarding, prefs.onboardingCompleted),
+                    label = "root_auth_transition"
+                ) { (activeUid, pendingOnboarding, completedOnboarding) ->
+                    when {
+                        activeUid == null -> {
+                            val loginVm: LoginViewModel = viewModel(
+                                key = "login_vm",
+                                factory = object : ViewModelProvider.Factory {
+                                    @Suppress("UNCHECKED_CAST")
+                                    override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                                        return LoginViewModel(
+                                            authRepository = AuthRepository(db, auth),
+                                            preferencesManager = preferencesManager
+                                        ) as T
+                                    }
+                                }
+                            )
+                            AuthScreen(
+                                loginViewModel = loginVm,
+                                onAuthenticated = { isNewUser ->
+                                    showNewUserOnboarding = isNewUser && !prefs.onboardingCompleted
+                                    currentUserId = auth.currentUser?.uid
+                                }
+                            )
                         }
-                    )
-                }
-            } else {
-                key(uid) {
-                    val mainVm: MainViewModel = viewModel(
-                        key = uid,
-                        factory = object : ViewModelProvider.Factory {
-                            @Suppress("UNCHECKED_CAST")
-                            override fun <T : ViewModel> create(modelClass: Class<T>): T {
-                                return MainViewModel(
+
+                        pendingOnboarding && !completedOnboarding -> {
+                            OnboardingScreen(
+                                onFinish = {
+                                    showNewUserOnboarding = false
+                                    scope.launch {
+                                        preferencesManager.setOnboardingCompleted(true)
+                                    }
+                                }
+                            )
+                        }
+
+                        else -> {
+                            key(activeUid) {
+                                val mainVm: MainViewModel = viewModel(
+                                    key = activeUid,
+                                    factory = object : ViewModelProvider.Factory {
+                                        @Suppress("UNCHECKED_CAST")
+                                        override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                                            return MainViewModel(
+                                                db = db,
+                                                auth = auth,
+                                                currentUserId = activeUid,
+                                                preferencesManager = preferencesManager
+                                            ) as T
+                                        }
+                                    }
+                                )
+
+                                AuthenticatedAppScaffold(
+                                    currentUserId = activeUid,
                                     db = db,
                                     auth = auth,
-                                    currentUserId = uid,
-                                    preferencesManager = preferencesManager
-                                ) as T
+                                    adMobManager = adMobManager,
+                                    mainViewModel = mainVm,
+                                    initialDeepLink = deepLinkRouteState.value,
+                                    onClearDeepLink = { deepLinkRouteState.value = null },
+                                    onSignOut = {
+                                        showNewUserOnboarding = false
+                                        CredentialManagerHelper.signOut(credentialManager, scope) {
+                                            currentUserId = null
+                                        }
+                                    }
+                                )
                             }
                         }
-                    )
-
-                    AuthenticatedAppScaffold(
-                        currentUserId = uid,
-                        db = db,
-                        auth = auth,
-                        adMobManager = adMobManager,
-                        mainViewModel = mainVm,
-                        initialDeepLink = deepLinkRouteState.value,
-                        onClearDeepLink = { deepLinkRouteState.value = null },
-                        onSignOut = {
-                            CredentialManagerHelper.signOut(credentialManager, scope) {
-                                currentUserId = null
-                            }
-                        }
-                    )
+                    }
                 }
             }
         }

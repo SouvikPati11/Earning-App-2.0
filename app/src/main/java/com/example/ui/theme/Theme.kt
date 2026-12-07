@@ -64,7 +64,7 @@ private val LightColorScheme = lightColorScheme(
     onSurface = LightOnBackground,
     surfaceVariant = LightSurfaceVariant,
     onSurfaceVariant = LightOnSurfaceVariant,
-    surfaceContainerHigh = LightSurfaceVariant,
+    surfaceContainerHigh = LightSurfaceElevated,
     outline = LightOutline
 )
 

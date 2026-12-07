@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import android.content.Intent
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -21,14 +22,19 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.Group
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SmartToy
+import androidx.compose.material.icons.filled.Vibration
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -46,6 +52,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -81,6 +88,10 @@ fun LudoScreen(
     matchHistory: List<LudoMatchRecord>,
     leaderboard: List<LeaderboardEntry>,
     localLudo: LocalLudoState,
+    soundEnabled: Boolean,
+    hapticsEnabled: Boolean,
+    onToggleSound: (Boolean) -> Unit,
+    onToggleHaptics: (Boolean) -> Unit,
     onCreateRoom: (LudoMode, LudoVisibility, Boolean, Long, (String) -> Unit) -> Unit,
     onJoinByCode: (String, (String) -> Unit) -> Unit,
     onJoinPublicRoom: (LudoRoom, (String) -> Unit) -> Unit,
@@ -108,7 +119,7 @@ fun LudoScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text("Local Practice Mode", style = MaterialTheme.typography.titleLarge)
                         StatusPill(
                             text = "OFFLINE FREE-PLAY VS BOTS",
@@ -116,8 +127,23 @@ fun LudoScreen(
                             contentColor = MaterialTheme.colorScheme.onSecondaryContainer
                         )
                     }
-                    OutlinedButton(onClick = onExitLocalPractice) {
-                        Text("Exit Match")
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = { onToggleSound(!soundEnabled) }) {
+                            Icon(
+                                imageVector = if (soundEnabled) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
+                                contentDescription = if (soundEnabled) "Mute sound" else "Enable sound"
+                            )
+                        }
+                        IconButton(onClick = { onToggleHaptics(!hapticsEnabled) }) {
+                            Icon(
+                                imageVector = Icons.Filled.Vibration,
+                                contentDescription = "Toggle vibration",
+                                tint = if (hapticsEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        OutlinedButton(onClick = onExitLocalPractice) {
+                            Text("Exit")
+                        }
                     }
                 }
             }
@@ -133,6 +159,8 @@ fun LudoScreen(
                     isMyTurn = activeId == "YOU",
                     winnerName = winnerName,
                     statusMessage = localLudo.statusLog,
+                    soundEnabled = soundEnabled,
+                    hapticsEnabled = hapticsEnabled,
                     onRollDice = onRollLocalDice,
                     onSelectToken = onMoveLocalToken
                 )
@@ -150,7 +178,7 @@ fun LudoScreen(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(130.dp)
+                    .height(136.dp)
                     .clip(RoundedCornerShape(22.dp))
             ) {
                 Image(
@@ -162,7 +190,7 @@ fun LudoScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(Color(0xFF090E1A).copy(alpha = 0.65f))
+                        .background(Color(0xFF080D1A).copy(alpha = 0.65f))
                 )
                 Column(
                     modifier = Modifier
@@ -172,7 +200,7 @@ fun LudoScreen(
                 ) {
                     StatusPill(
                         text = if (ludoSettings.entryFeesEnabled) "FREE & ENTRY MODES" else "FREE-PLAY ARENA",
-                        containerColor = Color(0xFF00C882).copy(alpha = 0.25f),
+                        containerColor = Color(0xFF00D084).copy(alpha = 0.25f),
                         contentColor = Color(0xFF7DF7C4)
                     )
                     Text("Ludo Arena", style = MaterialTheme.typography.headlineLarge, color = Color.White)
@@ -249,7 +277,7 @@ fun LudoScreen(
                                 Spacer(Modifier.width(8.dp))
                                 Column {
                                     Text("Local Practice Mode (Free-Play vs Bots)", style = MaterialTheme.typography.titleMedium)
-                                    Text("Play offline against AI opponents — clearly separate from live multiplayer.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text("Practice anytime offline against bots — separate from online BCP rooms.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -292,7 +320,7 @@ fun LudoScreen(
                     item {
                         EmptyStateCard(
                             title = "No Public Rooms Waiting",
-                            message = "Create a public room above so other online players can join, or test the full 3D board right away in Local Practice Mode!"
+                            message = "Create a public room above so friends or online players can join, or practice immediately vs Bots."
                         )
                     }
                 } else {
@@ -501,11 +529,17 @@ private fun RoomCard(
 fun OnlineLudoMatchScreen(
     currentUserId: String,
     room: LudoRoom?,
+    soundEnabled: Boolean,
+    hapticsEnabled: Boolean,
+    onToggleSound: (Boolean) -> Unit,
+    onToggleHaptics: (Boolean) -> Unit,
     onStartRoom: (LudoRoom) -> Unit,
     onRollDice: (LudoRoom) -> Unit,
     onMoveToken: (LudoRoom, Int) -> Unit,
     onBack: () -> Unit
 ) {
+    val context = LocalContext.current
+
     if (room == null) {
         Column(
             modifier = Modifier.fillMaxSize().padding(24.dp),
@@ -525,6 +559,17 @@ fun OnlineLudoMatchScreen(
     val isMyTurn = activeUid == currentUserId
     val winnerName = room.winnerUserId.takeIf { it.isNotBlank() }?.let { room.playerNames[it] ?: it }
 
+    val shareInviteCode: () -> Unit = {
+        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(
+                Intent.EXTRA_TEXT,
+                "Join my ${mode.label} Ludo Arena match in BCP Arena! Room Code: ${room.roomCode}"
+            )
+        }
+        context.startActivity(Intent.createChooser(shareIntent, "Share Ludo Room Code"))
+    }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
@@ -536,11 +581,29 @@ fun OnlineLudoMatchScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text("Room ${room.roomCode}", style = MaterialTheme.typography.titleLarge)
-                    Text("Share code or Room ID (${room.id}) to invite friends", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("Invite friends with code ${room.roomCode}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                OutlinedButton(onClick = onBack) { Text("Lobby") }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = shareInviteCode, modifier = Modifier.testTag("ludo_share_code_button")) {
+                        Icon(Icons.Filled.Share, contentDescription = "Share room code")
+                    }
+                    IconButton(onClick = { onToggleSound(!soundEnabled) }) {
+                        Icon(
+                            imageVector = if (soundEnabled) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
+                            contentDescription = "Toggle sound"
+                        )
+                    }
+                    IconButton(onClick = { onToggleHaptics(!hapticsEnabled) }) {
+                        Icon(
+                            imageVector = Icons.Filled.Vibration,
+                            contentDescription = "Toggle vibration",
+                            tint = if (hapticsEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    OutlinedButton(onClick = onBack) { Text("Lobby") }
+                }
             }
         }
 
@@ -551,12 +614,19 @@ fun OnlineLudoMatchScreen(
                     shape = RoundedCornerShape(16.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text("Waiting for Players (${room.playerUids.size}/${mode.playerCount})", style = MaterialTheme.typography.titleMedium)
                         Text("Players joined: ${room.playerUids.joinToString { room.playerNames[it] ?: it }}")
-                        if (room.hostUserId == currentUserId && room.playerUids.size >= 2) {
-                            Button(onClick = { onStartRoom(room) }, modifier = Modifier.fillMaxWidth()) {
-                                Text("Start Match Now")
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(onClick = shareInviteCode, modifier = Modifier.weight(1f)) {
+                                Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Invite Friend")
+                            }
+                            if (room.hostUserId == currentUserId && room.playerUids.size >= 2) {
+                                Button(onClick = { onStartRoom(room) }, modifier = Modifier.weight(1f)) {
+                                    Text("Start Match")
+                                }
                             }
                         }
                     }
@@ -582,6 +652,8 @@ fun OnlineLudoMatchScreen(
                     isMyTurn = isMyTurn,
                     winnerName = winnerName,
                     statusMessage = statusText,
+                    soundEnabled = soundEnabled,
+                    hapticsEnabled = hapticsEnabled,
                     onRollDice = { onRollDice(room) },
                     onSelectToken = { idx -> onMoveToken(room, idx) }
                 )

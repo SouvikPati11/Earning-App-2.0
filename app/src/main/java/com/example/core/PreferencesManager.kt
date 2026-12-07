@@ -19,6 +19,8 @@ enum class ThemePreference {
 data class UserPreferences(
     val themePreference: ThemePreference = ThemePreference.DARK,
     val hapticsEnabled: Boolean = true,
+    val soundEffectsEnabled: Boolean = true,
+    val onboardingCompleted: Boolean = false,
     val notifyRewards: Boolean = true,
     val notifyWithdrawals: Boolean = true,
     val notifyLudo: Boolean = true,
@@ -29,6 +31,8 @@ class PreferencesManager(private val context: Context) {
     private object Keys {
         val THEME = stringPreferencesKey("theme_preference")
         val HAPTICS = booleanPreferencesKey("haptics_enabled")
+        val SOUND_EFFECTS = booleanPreferencesKey("sound_effects_enabled")
+        val ONBOARDING_COMPLETED = booleanPreferencesKey("onboarding_completed")
         val NOTIFY_REWARDS = booleanPreferencesKey("notify_rewards")
         val NOTIFY_WITHDRAWALS = booleanPreferencesKey("notify_withdrawals")
         val NOTIFY_LUDO = booleanPreferencesKey("notify_ludo")
@@ -41,6 +45,8 @@ class PreferencesManager(private val context: Context) {
         UserPreferences(
             themePreference = theme,
             hapticsEnabled = prefs[Keys.HAPTICS] ?: true,
+            soundEffectsEnabled = prefs[Keys.SOUND_EFFECTS] ?: true,
+            onboardingCompleted = prefs[Keys.ONBOARDING_COMPLETED] ?: false,
             notifyRewards = prefs[Keys.NOTIFY_REWARDS] ?: true,
             notifyWithdrawals = prefs[Keys.NOTIFY_WITHDRAWALS] ?: true,
             notifyLudo = prefs[Keys.NOTIFY_LUDO] ?: true,
@@ -54,6 +60,14 @@ class PreferencesManager(private val context: Context) {
 
     suspend fun setHapticsEnabled(enabled: Boolean) {
         context.dataStore.edit { it[Keys.HAPTICS] = enabled }
+    }
+
+    suspend fun setSoundEffectsEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.SOUND_EFFECTS] = enabled }
+    }
+
+    suspend fun setOnboardingCompleted(completed: Boolean) {
+        context.dataStore.edit { it[Keys.ONBOARDING_COMPLETED] = completed }
     }
 
     suspend fun setNotificationPreference(
