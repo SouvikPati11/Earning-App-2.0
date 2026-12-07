@@ -103,12 +103,18 @@ jobs:
         run: chmod +x gradlew
 
       - name: Process Google Services & Compile Debug Kotlin
+        env:
+          BACKEND_BASE_URL: ${{ secrets.BACKEND_BASE_URL }}
         run: ./gradlew :app:processDebugGoogleServices :app:compileDebugKotlin --no-daemon
 
       - name: Run Unit & Robolectric Tests
+        env:
+          BACKEND_BASE_URL: ${{ secrets.BACKEND_BASE_URL }}
         run: ./gradlew :app:testDebugUnitTest --no-daemon
 
       - name: Build Debug APK & AAB
+        env:
+          BACKEND_BASE_URL: ${{ secrets.BACKEND_BASE_URL }}
         run: ./gradlew :app:assembleDebug :app:bundleDebug --no-daemon
 
       - name: Upload Debug APK & AAB Artifacts
@@ -199,12 +205,6 @@ jobs:
           fi
           echo "$KEYSTORE_BASE64" | tr -d '\n\r' | base64 --decode > my-upload-key.jks
 
-      - name: Write Runtime .env from Secrets
-        env:
-          BACKEND_BASE_URL: ${{ secrets.BACKEND_BASE_URL }}
-        run: |
-          echo "BACKEND_BASE_URL=${BACKEND_BASE_URL}" > .env
-
       - name: Grant Gradle Execute Permission
         run: chmod +x gradlew
 
@@ -213,6 +213,7 @@ jobs:
           KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          BACKEND_BASE_URL: ${{ secrets.BACKEND_BASE_URL }}
         run: ./gradlew :app:processReleaseGoogleServices :app:assembleRelease :app:bundleRelease --no-daemon
 
       - name: Upload Release APK & AAB Artifacts

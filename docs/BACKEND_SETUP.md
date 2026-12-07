@@ -25,4 +25,4 @@ Because BCP Arena targets the **Firebase Spark Plan** without Firebase Cloud Fun
    ```bash
    npx wrangler deploy
    ```
-5. Set the resulting worker URL in `BACKEND_BASE_URL` (via AI Studio Secrets / `.env` / GitHub Actions Secrets). When `BACKEND_BASE_URL` is blank, the app gracefully runs directly via Firestore security-rule-enforced atomic transactions.
+5. Set the resulting worker URL in `BACKEND_BASE_URL` via GitHub Actions Secrets, an environment variable, a Gradle property, or `.env` (never commit `.env`). When `BACKEND_BASE_URL` is unset or empty, `BuildConfig.BACKEND_BASE_URL` compiles safely as `""` and the app runs directly via Firestore security-rule-enforced atomic transactions.

@@ -47,7 +47,7 @@ Follow `docs/FIREBASE_SETUP.md` to download `google-services.json` for `com.aist
 2. **`build_release_apk_aab`** (runs on `v*` release tags or manual `workflow_dispatch`):
    - Decodes & validates `GOOGLE_SERVICES_JSON_BASE64` → `app/google-services.json`
    - Decodes `KEYSTORE_BASE64` → `my-upload-key.jks`
-   - Generates `.env` from `BACKEND_BASE_URL` secret
+   - Injects `BACKEND_BASE_URL` (or safely defaults to `""` when unset) into `BuildConfig` for both debug and release builds
    - Builds signed release APK & Play Store AAB (`:app:processReleaseGoogleServices :app:assembleRelease :app:bundleRelease`)
    - Uploads `bcp-arena-release-artifacts` and cleans up all temporary secrets
 

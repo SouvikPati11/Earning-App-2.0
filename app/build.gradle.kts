@@ -9,6 +9,40 @@ plugins {
   alias(libs.plugins.google.services)
 }
 
+fun resolveBackendBaseUrl(): String {
+  val fromEnv = providers.environmentVariable("BACKEND_BASE_URL").orNull?.trim().orEmpty()
+  if (fromEnv.isNotEmpty()) return fromEnv
+
+  val fromProp = providers.gradleProperty("BACKEND_BASE_URL").orNull?.trim().orEmpty()
+  if (fromProp.isNotEmpty()) return fromProp
+
+  val dotEnvFile = rootProject.layout.projectDirectory.file(".env").asFile
+  if (dotEnvFile.exists()) {
+    dotEnvFile.readLines().forEach { line ->
+      val trimmed = line.trim()
+      if (trimmed.isNotEmpty() && !trimmed.startsWith("#")) {
+        val idx = trimmed.indexOf('=')
+        if (idx > 0 && trimmed.substring(0, idx).trim() == "BACKEND_BASE_URL") {
+          return trimmed.substring(idx + 1).trim()
+            .removeSurrounding("\"")
+            .removeSurrounding("'")
+            .trim()
+        }
+      }
+    }
+  }
+  return ""
+}
+
+fun toJavaStringLiteral(value: String): String {
+  val escaped = value
+    .replace("\\", "\\\\")
+    .replace("\"", "\\\"")
+    .replace("\r", "")
+    .replace("\n", "")
+  return "\"$escaped\""
+}
+
 android {
   namespace = "com.example"
   compileSdk { version = release(36) { minorApiLevel = 1 } }
@@ -21,7 +55,7 @@ android {
     versionName = "1.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-    buildConfigField("String", "BACKEND_BASE_URL", "\"\"")
+    buildConfigField("String", "BACKEND_BASE_URL", toJavaStringLiteral(resolveBackendBaseUrl()))
     manifestPlaceholders["admobAppId"] = "ca-app-pub-3940256099942544~3347511713"
   }
 
@@ -79,6 +113,7 @@ secrets {
   propertiesFileName = ".env"
   defaultPropertiesFileName = ".env.example"
   ignoreList.add("FIREBASE_APPCHECK_DEBUG_TOKEN")
+  ignoreList.add("BACKEND_BASE_URL")
 }
 
 googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.ERROR }
