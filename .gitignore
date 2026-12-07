@@ -17,3 +17,6 @@ local.properties
 .env
 debug.keystore
 *-debug.log
+app/google-services.json
+*.jks
+my-upload-key.jks

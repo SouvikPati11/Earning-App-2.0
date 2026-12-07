@@ -10,7 +10,7 @@ on:
 
 jobs:
   test_and_build_debug:
-    name: Unit Tests & Debug APK
+    name: Firebase Check, Unit Tests, APK & AAB
     runs-on: ubuntu-latest
 
     steps:
@@ -23,23 +23,75 @@ jobs:
           distribution: temurin
           java-version: '21'
 
-      - name: Cache Gradle Packages
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.gradle/caches
-            ~/.gradle/wrapper
-          key: ${{ runner.os }}-gradle-${{ hashFiles('**/*.gradle*', '**/gradle/libs.versions.toml') }}
-          restore-keys: |
-            ${{ runner.os }}-gradle-
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
 
-      - name: Configure Google Services JSON (if Secret provided)
+      - name: Decode and Validate Firebase google-services.json
         env:
           GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
         run: |
-          if [ -n "$GOOGLE_SERVICES_JSON_BASE64" ]; then
-            echo "$GOOGLE_SERVICES_JSON_BASE64" | base64 --decode > app/google-services.json
-          fi
+          python3 - <<'PY'
+          import base64, json, os, re, sys
+
+          b64 = os.environ.get("GOOGLE_SERVICES_JSON_BASE64", "").strip()
+          if not b64:
+              sys.stderr.write(
+                  "ERROR: GitHub Actions secret 'GOOGLE_SERVICES_JSON_BASE64' is not configured.\n"
+                  "Fix:\n"
+                  "  1. Download google-services.json from Firebase Console for package 'com.aistudio.bcparena.qzkmvx'\n"
+                  "     with Google Sign-In enabled so oauth_client (client_type: 3) is present.\n"
+                  "  2. Encode it cleanly as single-line Base64 (e.g. 'base64 -w 0 app/google-services.json').\n"
+                  "  3. Add it to GitHub Repo -> Settings -> Secrets and variables -> Actions as GOOGLE_SERVICES_JSON_BASE64.\n"
+                  "See docs/FIREBASE_SETUP.md and docs/GITHUB_ACTIONS_SETUP.md for full instructions.\n"
+              )
+              sys.exit(1)
+
+          try:
+              raw_bytes = base64.b64decode(re.sub(r"\s+", "", b64), validate=True)
+              data = json.loads(raw_bytes.decode("utf-8"))
+          except Exception as exc:
+              sys.stderr.write(f"ERROR: GOOGLE_SERVICES_JSON_BASE64 could not be decoded as valid JSON ({type(exc).__name__}).\n")
+              sys.exit(1)
+
+          gradle_text = open("app/build.gradle.kts", "r", encoding="utf-8").read()
+          m = re.search(r'applicationId\s*=\s*"([^"]+)"', gradle_text)
+          expected_pkg = m.group(1) if m else "com.aistudio.bcparena.qzkmvx"
+
+          clients = data.get("client")
+          if not isinstance(clients, list) or not clients:
+              sys.stderr.write("ERROR: Decoded google-services.json has no Firebase 'client' entries.\n")
+              sys.exit(1)
+
+          matched_client = None
+          for c in clients:
+              pkg = c.get("client_info", {}).get("android_client_info", {}).get("package_name")
+              if pkg == expected_pkg:
+                  matched_client = c
+                  break
+
+          if not matched_client:
+              sys.stderr.write(
+                  f"ERROR: google-services.json does not contain an Android client matching applicationId '{expected_pkg}'.\n"
+              )
+              sys.exit(1)
+
+          oauth_clients = matched_client.get("oauth_client", [])
+          has_web_client = any(
+              isinstance(o, dict) and o.get("client_type") == 3 and bool(o.get("client_id"))
+              for o in oauth_clients
+          )
+          if not has_web_client:
+              sys.stderr.write(
+                  "ERROR: google-services.json is missing a Web OAuth Client (client_type == 3) needed to generate default_web_client_id.\n"
+                  "Enable Google Sign-In in Firebase Authentication and re-download google-services.json.\n"
+              )
+              sys.exit(1)
+
+          with open("app/google-services.json", "wb") as f:
+              f.write(raw_bytes)
+
+          print(f"Verified Firebase google-services.json for package '{expected_pkg}' (Web OAuth client present).")
+          PY
 
       - name: Generate Debug Keystore for CI (if missing)
         run: |
@@ -48,20 +100,29 @@ jobs:
           fi
 
       - name: Grant Gradle Execute Permission
-        run: chmod +x gradlew || true
+        run: chmod +x gradlew
+
+      - name: Process Google Services & Compile Debug Kotlin
+        run: ./gradlew :app:processDebugGoogleServices :app:compileDebugKotlin --no-daemon
 
       - name: Run Unit & Robolectric Tests
-        run: gradle :app:testDebugUnitTest --no-daemon
+        run: ./gradlew :app:testDebugUnitTest --no-daemon
 
-      - name: Build Debug APK
-        run: gradle :app:assembleDebug --no-daemon
+      - name: Build Debug APK & AAB
+        run: ./gradlew :app:assembleDebug :app:bundleDebug --no-daemon
 
-      - name: Upload Debug APK Artifact
+      - name: Upload Debug APK & AAB Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: bcp-arena-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
+          name: bcp-arena-debug-artifacts
+          path: |
+            app/build/outputs/apk/debug/*.apk
+            app/build/outputs/bundle/debug/*.aab
           retention-days: 14
+
+      - name: Clean Up Decoded Firebase Config
+        if: always()
+        run: rm -f app/google-services.json
 
   build_release_apk_aab:
     name: Signed Release APK & Play Store AAB
@@ -79,19 +140,64 @@ jobs:
           distribution: temurin
           java-version: '21'
 
-      - name: Decode Release Keystore & Google Services
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Decode and Validate Firebase google-services.json
+        env:
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+        run: |
+          python3 - <<'PY'
+          import base64, json, os, re, sys
+
+          b64 = os.environ.get("GOOGLE_SERVICES_JSON_BASE64", "").strip()
+          if not b64:
+              sys.stderr.write("ERROR: GOOGLE_SERVICES_JSON_BASE64 secret is required for release builds.\n")
+              sys.exit(1)
+
+          try:
+              raw_bytes = base64.b64decode(re.sub(r"\s+", "", b64), validate=True)
+              data = json.loads(raw_bytes.decode("utf-8"))
+          except Exception as exc:
+              sys.stderr.write(f"ERROR: Invalid GOOGLE_SERVICES_JSON_BASE64 ({type(exc).__name__}).\n")
+              sys.exit(1)
+
+          gradle_text = open("app/build.gradle.kts", "r", encoding="utf-8").read()
+          m = re.search(r'applicationId\s*=\s*"([^"]+)"', gradle_text)
+          expected_pkg = m.group(1) if m else "com.aistudio.bcparena.qzkmvx"
+
+          clients = data.get("client", [])
+          matched_client = next(
+              (c for c in clients if c.get("client_info", {}).get("android_client_info", {}).get("package_name") == expected_pkg),
+              None,
+          )
+          if not matched_client:
+              sys.stderr.write(f"ERROR: google-services.json does not match applicationId '{expected_pkg}'.\n")
+              sys.exit(1)
+
+          has_web_client = any(
+              isinstance(o, dict) and o.get("client_type") == 3 and bool(o.get("client_id"))
+              for o in matched_client.get("oauth_client", [])
+          )
+          if not has_web_client:
+              sys.stderr.write("ERROR: google-services.json is missing Web OAuth Client (client_type == 3).\n")
+              sys.exit(1)
+
+          with open("app/google-services.json", "wb") as f:
+              f.write(raw_bytes)
+
+          print(f"Verified Firebase google-services.json for release package '{expected_pkg}'.")
+          PY
+
+      - name: Decode Release Keystore
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
         run: |
           if [ -z "$KEYSTORE_BASE64" ]; then
             echo "ERROR: KEYSTORE_BASE64 secret is required for release signing."
             exit 1
           fi
-          echo "$KEYSTORE_BASE64" | base64 --decode > my-upload-key.jks
-          if [ -n "$GOOGLE_SERVICES_JSON_BASE64" ]; then
-            echo "$GOOGLE_SERVICES_JSON_BASE64" | base64 --decode > app/google-services.json
-          fi
+          echo "$KEYSTORE_BASE64" | tr -d '\n\r' | base64 --decode > my-upload-key.jks
 
       - name: Write Runtime .env from Secrets
         env:
@@ -99,12 +205,15 @@ jobs:
         run: |
           echo "BACKEND_BASE_URL=${BACKEND_BASE_URL}" > .env
 
+      - name: Grant Gradle Execute Permission
+        run: chmod +x gradlew
+
       - name: Build Signed Release APK and AAB
         env:
           KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: gradle :app:assembleRelease :app:bundleRelease --no-daemon
+        run: ./gradlew :app:processReleaseGoogleServices :app:assembleRelease :app:bundleRelease --no-daemon
 
       - name: Upload Release APK & AAB Artifacts
         uses: actions/upload-artifact@v4
@@ -115,6 +224,6 @@ jobs:
             app/build/outputs/bundle/release/*.aab
           retention-days: 30
 
-      - name: Clean Up Ephemeral Keystore
+      - name: Clean Up Ephemeral Secrets & Firebase Config
         if: always()
-        run: rm -f my-upload-key.jks .env
+        run: rm -f my-upload-key.jks .env app/google-services.json

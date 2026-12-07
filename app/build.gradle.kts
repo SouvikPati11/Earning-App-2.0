@@ -81,7 +81,19 @@ secrets {
   ignoreList.add("FIREBASE_APPCHECK_DEBUG_TOKEN")
 }
 
-googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }
+googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.ERROR }
+
+tasks.matching { it.name.contains("GoogleServices") }.configureEach {
+  val gsFile = layout.projectDirectory.file("google-services.json").asFile
+  doFirst {
+    if (!gsFile.exists()) {
+      throw GradleException(
+        "Missing app/google-services.json. Local dev: place your Firebase google-services.json inside app/. " +
+          "GitHub Actions: configure the GOOGLE_SERVICES_JSON_BASE64 repository secret. See docs/FIREBASE_SETUP.md."
+      )
+    }
+  }
+}
 
 // Some unused dependencies are commented out below instead of being removed.
 // This makes it easy to add them back in the future if needed.
