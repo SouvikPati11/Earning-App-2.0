@@ -261,44 +261,76 @@ fun AuthScreen(
                     exit = fadeOut()
                 ) {
                     errorState?.let { err ->
+                        val isCancelBanner = err.isCancellation
+                        val containerColor = if (isCancelBanner) {
+                            MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.85f)
+                        } else {
+                            MaterialTheme.colorScheme.errorContainer
+                        }
+                        val accentColor = if (isCancelBanner) {
+                            MaterialTheme.colorScheme.onSecondaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.error
+                        }
+                        val textColor = if (isCancelBanner) {
+                            MaterialTheme.colorScheme.onSecondaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onErrorContainer
+                        }
+
                         Surface(
-                            color = if (err.isCancellation) {
-                                MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.85f)
-                            } else {
-                                MaterialTheme.colorScheme.errorContainer
-                            },
+                            color = containerColor,
                             shape = RoundedCornerShape(16.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(bottom = 14.dp)
                                 .testTag("auth_error_banner")
                         ) {
-                            Row(
-                                modifier = Modifier.padding(14.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.ErrorOutline,
-                                    contentDescription = null,
-                                    tint = if (err.isCancellation) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.error
-                                )
-                                Spacer(Modifier.width(10.dp))
+                            Column(modifier = Modifier.padding(14.dp)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.ErrorOutline,
+                                        contentDescription = null,
+                                        tint = accentColor
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = err.category.displayTitle,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = accentColor,
+                                            modifier = Modifier.testTag("auth_error_category")
+                                        )
+                                        if (err.diagnosticCode.isNotBlank()) {
+                                            Text(
+                                                text = "${err.category.badgeLabel} • ${err.diagnosticCode}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = textColor.copy(alpha = 0.78f),
+                                                modifier = Modifier.testTag("auth_error_diagnostic_code")
+                                            )
+                                        }
+                                    }
+                                    if (err.canRetry) {
+                                        TextButton(
+                                            onClick = { loginViewModel.signInWithGoogle(context) },
+                                            modifier = Modifier.testTag("auth_retry_button")
+                                        ) {
+                                            Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("Retry")
+                                        }
+                                    }
+                                }
+                                Spacer(Modifier.height(6.dp))
                                 Text(
                                     text = err.message,
                                     style = MaterialTheme.typography.bodyMedium,
-                                    color = if (err.isCancellation) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onErrorContainer,
-                                    modifier = Modifier.weight(1f)
+                                    color = textColor
                                 )
-                                if (err.canRetry) {
-                                    TextButton(
-                                        onClick = { loginViewModel.signInWithGoogle(context) },
-                                        modifier = Modifier.testTag("auth_retry_button")
-                                    ) {
-                                        Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(Modifier.width(4.dp))
-                                        Text("Retry")
-                                    }
-                                }
                             }
                         }
                     }

@@ -1,12 +1,12 @@
 package com.example.ui.auth
 
 import android.content.Context
-import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.core.PreferencesManager
 import com.example.data.repository.AuthRepository
-import com.example.data.repository.EnsureUserOutcome
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -20,6 +20,9 @@ sealed interface AuthUiState {
     data object SigningIn : AuthUiState
     data class Error(
         val message: String,
+        val category: AuthErrorCategory = AuthErrorCategory.UNKNOWN,
+        val diagnosticCode: String = "",
+        val stage: AuthStage = AuthStage.UNKNOWN,
         val isCancellation: Boolean = false,
         val canRetry: Boolean = true
     ) : AuthUiState
@@ -59,7 +62,8 @@ class LoginViewModel(
                     _uiState.value = AuthUiState.Idle
                 }
             } catch (e: Exception) {
-                Log.d(TAG, "Silent check finished without session (${e::class.java.simpleName})")
+                val resolution = AuthErrorMapper.map(e)
+                AuthDiagnosticLogger.logFailure(e, resolution)
                 if (_uiState.value is AuthUiState.CheckingSession) {
                     _uiState.value = AuthUiState.Idle
                 }
@@ -69,7 +73,10 @@ class LoginViewModel(
 
     fun signInWithGoogle(context: Context) {
         if (signInJob?.isActive == true) {
-            Log.d(TAG, "Ignoring duplicate Google Sign-In tap while request is in flight.")
+            AuthDiagnosticLogger.logWarning(
+                AuthStage.CREDENTIAL_REQUEST,
+                "Ignoring duplicate Google Sign-In tap while request is in flight"
+            )
             return
         }
 
@@ -83,15 +90,14 @@ class LoginViewModel(
                 CredentialManagerHelper.signInInteractive(context)
                 completeFirebaseUserSync(forceReturningIfExisting = false)
             } catch (e: CancellationException) {
-                throw e
+                val nonCancelCause = generateSequence(e.cause) { it.cause }
+                    .firstOrNull { it !is CancellationException }
+                if (nonCancelCause == null) {
+                    throw e
+                }
+                reportAuthFailure(nonCancelCause)
             } catch (e: Exception) {
-                val resolution = AuthErrorMapper.map(e)
-                Log.w(TAG, "Google Sign-In stopped [${resolution.diagnosticCode}]", e)
-                _uiState.value = AuthUiState.Error(
-                    message = resolution.userMessage,
-                    isCancellation = resolution.isCancellation,
-                    canRetry = resolution.canRetry
-                )
+                reportAuthFailure(e)
             }
         }
     }
@@ -102,20 +108,36 @@ class LoginViewModel(
         }
     }
 
+    private fun reportAuthFailure(throwable: Throwable) {
+        val resolution = AuthErrorMapper.map(throwable)
+        AuthDiagnosticLogger.logFailure(throwable, resolution)
+        _uiState.value = AuthUiState.Error(
+            message = resolution.userMessage,
+            category = resolution.category,
+            diagnosticCode = resolution.diagnosticCode,
+            stage = resolution.stage,
+            isCancellation = resolution.isCancellation,
+            canRetry = resolution.canRetry
+        )
+    }
+
     private suspend fun completeFirebaseUserSync(forceReturningIfExisting: Boolean) {
-        val outcome: EnsureUserOutcome? = authRepository.ensureUserInitialized().getOrElse { err ->
-            Log.e(TAG, "Firestore user initialization warning: ${err.message}", err)
-            null
+        AuthDiagnosticLogger.logStageStart(AuthStage.FIRESTORE_PROFILE_INIT)
+        val outcome = authRepository.ensureUserInitialized().getOrElse { err ->
+            // Prevent leaving a partially initialized Firebase session stuck without a Firestore profile/wallet
+            if (!forceReturningIfExisting) {
+                runCatching { Firebase.auth.signOut() }
+            }
+            throw AuthStageException(stage = AuthStage.FIRESTORE_PROFILE_INIT, cause = err)
         }
-        val isNewUser = outcome?.isNewUser ?: false
+        AuthDiagnosticLogger.logStageSuccess(
+            AuthStage.FIRESTORE_PROFILE_INIT,
+            "isNewUser=${outcome.isNewUser}"
+        )
+        val isNewUser = outcome.isNewUser
         if (!isNewUser && !forceReturningIfExisting) {
             preferencesManager.setOnboardingCompleted(true)
         }
-        Log.d(TAG, "Auth sync complete (isNewUser=$isNewUser).")
         _uiState.value = AuthUiState.Authenticated(isNewUser = isNewUser)
-    }
-
-    private companion object {
-        const val TAG = "BcpAuth"
     }
 }

@@ -3,8 +3,8 @@ package com.example.ui.auth
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
-import android.util.Log
 import androidx.credentials.ClearCredentialStateRequest
+import androidx.credentials.Credential
 import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
@@ -16,6 +16,7 @@ import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.Companion.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
+import com.google.android.libraries.identity.googleid.GoogleIdTokenParsingException
 import com.google.firebase.Firebase
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.auth
@@ -36,7 +37,6 @@ tailrec fun Context.findActivity(): Activity? = when (this) {
 }
 
 object CredentialManagerHelper {
-    private const val TAG = "BcpAuth"
 
     internal fun resolveWebClientId(context: Context): String = try {
         context.getString(R.string.default_web_client_id).trim()
@@ -50,13 +50,19 @@ object CredentialManagerHelper {
      */
     suspend fun attemptSilentSignIn(context: Context): Boolean {
         if (Firebase.auth.currentUser != null) {
-            Log.d(TAG, "Existing Firebase Auth session detected.")
+            AuthDiagnosticLogger.logStageSuccess(
+                AuthStage.FIREBASE_SIGN_IN,
+                "Existing Firebase Auth session active"
+            )
             return true
         }
         val activity = context.findActivity() ?: return false
         val clientId = resolveWebClientId(activity)
         if (clientId.isBlank()) {
-            Log.w(TAG, "Silent sign-in skipped: default_web_client_id unavailable.")
+            AuthDiagnosticLogger.logWarning(
+                AuthStage.CREDENTIAL_REQUEST,
+                "Silent sign-in skipped: default_web_client_id unavailable"
+            )
             return false
         }
 
@@ -70,15 +76,28 @@ object CredentialManagerHelper {
             .build()
 
         return try {
-            Log.d(TAG, "Checking returning-user Google credential silently.")
+            AuthDiagnosticLogger.logStageStart(AuthStage.CREDENTIAL_REQUEST, "mode=SILENT")
             val credentialManager = CredentialManager.create(activity)
             val cred = credentialManager.getCredential(activity, request).credential
+            AuthDiagnosticLogger.logStageSuccess(AuthStage.CREDENTIAL_REQUEST, "mode=SILENT")
             authenticateWithGoogleCredential(cred)
             true
         } catch (e: CancellationException) {
-            throw e
+            val nonCancelCause = generateSequence(e.cause) { it.cause }
+                .firstOrNull { it !is CancellationException }
+            if (nonCancelCause == null) {
+                throw e
+            }
+            AuthDiagnosticLogger.logWarning(
+                AuthStage.CREDENTIAL_REQUEST,
+                "Silent session skipped (${nonCancelCause::class.java.simpleName})"
+            )
+            false
         } catch (e: Exception) {
-            Log.d(TAG, "No silent Google session available (${e::class.java.simpleName}).")
+            AuthDiagnosticLogger.logWarning(
+                AuthStage.CREDENTIAL_REQUEST,
+                "No silent Google session available (${e::class.java.simpleName})"
+            )
             false
         }
     }
@@ -89,45 +108,49 @@ object CredentialManagerHelper {
      * report NoCredentialException / GetCredentialUnsupportedException for GetSignInWithGoogleOption.
      */
     suspend fun signInInteractive(context: Context) {
-        val activity = context.findActivity()
-            ?: throw IllegalStateException("Activity context required for Google Sign-In.")
+        val resultCredential = runAuthStage(
+            stage = AuthStage.CREDENTIAL_REQUEST,
+            details = "mode=INTERACTIVE package=${context.packageName}"
+        ) {
+            val activity = context.findActivity()
+                ?: throw IllegalStateException("Activity context required for Google Sign-In.")
 
-        val clientId = resolveWebClientId(activity)
-        if (clientId.isBlank()) {
-            throw IllegalStateException("Google Sign-In configuration missing: default_web_client_id not found.")
-        }
+            val clientId = resolveWebClientId(activity)
+            if (clientId.isBlank()) {
+                throw IllegalStateException("Google Sign-In configuration missing: default_web_client_id not found.")
+            }
 
-        val credentialManager = CredentialManager.create(activity)
-        Log.d(TAG, "Starting interactive Google Sign-In via CredentialManager (package=${activity.packageName}).")
+            val credentialManager = CredentialManager.create(activity)
+            val primaryOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
+            val primaryRequest = GetCredentialRequest.Builder()
+                .addCredentialOption(primaryOption)
+                .build()
 
-        val primaryOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
-        val primaryRequest = GetCredentialRequest.Builder()
-            .addCredentialOption(primaryOption)
-            .build()
-
-        val resultCredential = try {
-            credentialManager.getCredential(activity, primaryRequest).credential
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: GetCredentialCancellationException) {
-            throw e
-        } catch (e: NoCredentialException) {
-            Log.w(TAG, "Primary GetSignInWithGoogleOption returned NoCredentialException; trying unfiltered GetGoogleIdOption fallback.")
-            requestUnfilteredGoogleId(credentialManager, activity, clientId)
-        } catch (e: GetCredentialUnsupportedException) {
-            Log.w(TAG, "Primary GetSignInWithGoogleOption unsupported; trying unfiltered GetGoogleIdOption fallback.")
-            requestUnfilteredGoogleId(credentialManager, activity, clientId)
+            try {
+                credentialManager.getCredential(activity, primaryRequest).credential
+            } catch (e: NoCredentialException) {
+                AuthDiagnosticLogger.logWarning(
+                    AuthStage.CREDENTIAL_REQUEST,
+                    "GetSignInWithGoogleOption returned NoCredentialException; retrying unfiltered GetGoogleIdOption"
+                )
+                requestUnfilteredGoogleId(credentialManager, activity, clientId)
+            } catch (e: GetCredentialUnsupportedException) {
+                AuthDiagnosticLogger.logWarning(
+                    AuthStage.CREDENTIAL_REQUEST,
+                    "GetSignInWithGoogleOption unsupported; retrying unfiltered GetGoogleIdOption"
+                )
+                requestUnfilteredGoogleId(credentialManager, activity, clientId)
+            }
         }
 
         authenticateWithGoogleCredential(resultCredential)
-        Log.d(TAG, "Firebase Google authentication completed successfully.")
     }
 
     private suspend fun requestUnfilteredGoogleId(
         credentialManager: CredentialManager,
         activity: Activity,
         clientId: String
-    ): androidx.credentials.Credential {
+    ): Credential {
         val fallbackOption = GetGoogleIdOption.Builder()
             .setFilterByAuthorizedAccounts(false)
             .setServerClientId(clientId)
@@ -139,15 +162,59 @@ object CredentialManagerHelper {
         return credentialManager.getCredential(activity, fallbackRequest).credential
     }
 
-    private suspend fun authenticateWithGoogleCredential(cred: androidx.credentials.Credential) {
-        if (cred !is CustomCredential || cred.type != TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
-            throw IllegalStateException("Unexpected credential type received: ${cred.type}")
+    private suspend fun authenticateWithGoogleCredential(cred: Credential) {
+        val idToken = runAuthStage(
+            stage = AuthStage.GOOGLE_ID_TOKEN_RETRIEVAL,
+            details = "credentialType=${cred.type}"
+        ) {
+            if (cred !is CustomCredential || cred.type != TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
+                throw GoogleIdTokenParsingException(
+                    IllegalStateException("Unexpected credential type received: ${cred.type}")
+                )
+            }
+            val parsedToken = GoogleIdTokenCredential.createFrom(cred.data).idToken
+            if (parsedToken.isBlank()) {
+                throw GoogleIdTokenParsingException(
+                    IllegalStateException("Google ID token was empty.")
+                )
+            }
+            parsedToken
         }
-        val idToken = GoogleIdTokenCredential.createFrom(cred.data).idToken
-        if (idToken.isBlank()) {
-            throw IllegalStateException("Google ID token was empty.")
+
+        val firebaseCredential = runAuthStage(stage = AuthStage.FIREBASE_CREDENTIAL_CREATION) {
+            GoogleAuthProvider.getCredential(idToken, null)
         }
-        Firebase.auth.signInWithCredential(GoogleAuthProvider.getCredential(idToken, null)).await()
+
+        runAuthStage(stage = AuthStage.FIREBASE_SIGN_IN) {
+            val result = Firebase.auth.signInWithCredential(firebaseCredential).await()
+            if (result.user == null) {
+                throw IllegalStateException("FirebaseAuth returned null user after credential sign-in.")
+            }
+        }
+    }
+
+    private suspend inline fun <T> runAuthStage(
+        stage: AuthStage,
+        details: String? = null,
+        crossinline block: suspend () -> T
+    ): T {
+        AuthDiagnosticLogger.logStageStart(stage, details)
+        return try {
+            val value = block()
+            AuthDiagnosticLogger.logStageSuccess(stage)
+            value
+        } catch (e: CancellationException) {
+            val nonCancelCause = generateSequence(e.cause) { it.cause }
+                .firstOrNull { it !is CancellationException }
+            if (nonCancelCause != null) {
+                throw AuthStageException(stage = stage, cause = nonCancelCause)
+            }
+            throw e
+        } catch (e: AuthStageException) {
+            throw e
+        } catch (e: Throwable) {
+            throw AuthStageException(stage = stage, cause = e)
+        }
     }
 
     fun signOut(
@@ -160,7 +227,10 @@ object CredentialManagerHelper {
                 try {
                     credentialManager.clearCredentialState(ClearCredentialStateRequest())
                 } catch (e: Exception) {
-                    Log.w(TAG, "Failed to clear credential state: ${e.message}")
+                    AuthDiagnosticLogger.logWarning(
+                        AuthStage.CREDENTIAL_REQUEST,
+                        "Failed to clear credential state on sign-out (${e::class.java.simpleName})"
+                    )
                 } finally {
                     Firebase.auth.signOut()
                     onSignOutComplete()
