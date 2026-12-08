@@ -247,15 +247,55 @@ jobs:
           print(f"Verified Firebase google-services.json for release package '{expected_pkg}'.")
           PY
 
-      - name: Decode Release Keystore
+      - name: Decode and Validate Release Keystore
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          if [ -z "$KEYSTORE_BASE64" ]; then
-            echo "ERROR: KEYSTORE_BASE64 secret is required for release signing."
+          if [ -z "${KEYSTORE_BASE64//[$'\t\r\n ']}" ]; then
+            echo "ERROR: GitHub Actions secret 'KEYSTORE_BASE64' is missing or empty." >&2
             exit 1
           fi
-          echo "$KEYSTORE_BASE64" | tr -d '\n\r' | base64 --decode > my-upload-key.jks
+          if [ -z "$STORE_PASSWORD" ]; then
+            echo "ERROR: GitHub Actions secret 'STORE_PASSWORD' is missing or empty." >&2
+            exit 1
+          fi
+          if [ -z "$KEY_PASSWORD" ]; then
+            echo "ERROR: GitHub Actions secret 'KEY_PASSWORD' is missing or empty." >&2
+            exit 1
+          fi
+
+          if ! printf '%s' "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > my-upload-key.jks; then
+            echo "ERROR: Failed to decode GitHub secret 'KEYSTORE_BASE64' into 'my-upload-key.jks'." >&2
+            rm -f my-upload-key.jks
+            exit 1
+          fi
+
+          if [ ! -s my-upload-key.jks ]; then
+            echo "ERROR: Decoded 'my-upload-key.jks' is missing or empty." >&2
+            rm -f my-upload-key.jks
+            exit 1
+          fi
+
+          if ! KEYTOOL_OUT="$(keytool -list -v -keystore my-upload-key.jks -storepass:env STORE_PASSWORD 2>/dev/null)"; then
+            echo "ERROR: Failed to open 'my-upload-key.jks'. Verify KEYSTORE_BASE64 and STORE_PASSWORD." >&2
+            rm -f my-upload-key.jks
+            exit 1
+          fi
+
+          EXPECTED_ALIAS="upload"
+          FOUND_ALIASES="$(printf '%s\n' "$KEYTOOL_OUT" | sed -nE 's/^[[:space:]]*Alias name:[[:space:]]*(.+)$/\1/p' | paste -sd ',' -)"
+
+          if ! keytool -list -keystore my-upload-key.jks -alias "$EXPECTED_ALIAS" -storepass:env STORE_PASSWORD >/dev/null 2>&1; then
+            echo "ERROR: Release keystore 'my-upload-key.jks' does not contain expected alias '$EXPECTED_ALIAS'." >&2
+            echo "Discovered keystore alias(es): ${FOUND_ALIASES:-<none>}" >&2
+            echo "Update KEYSTORE_BASE64 (or align the keystore alias to '$EXPECTED_ALIAS' matching app/build.gradle.kts)." >&2
+            rm -f my-upload-key.jks
+            exit 1
+          fi
+
+          echo "Verified release keystore 'my-upload-key.jks' contains alias '$EXPECTED_ALIAS'."
 
       - name: Grant Gradle Execute Permission
         run: chmod +x gradlew
