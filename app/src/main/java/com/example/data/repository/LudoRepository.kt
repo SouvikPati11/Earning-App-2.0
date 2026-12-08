@@ -101,12 +101,10 @@ class LudoRepository(
 
         val effectiveFee = if (freePlay) 0L else entryFeeBcp.coerceAtLeast(0L)
         if (effectiveFee > 0L) {
-            walletRepository.atomicDebitBcp(
+            walletRepository.atomicDebitGamePoints(
                 userId = uid,
                 amount = effectiveFee,
-                type = TransactionType.LUDO_ENTRY,
-                source = TransactionSource.LUDO_MATCH,
-                description = "Ludo ${mode.label} room entry fee",
+                description = "Ludo ${mode.label} contest entry ($effectiveFee GP)",
                 referenceId = null
             ).onFailure { return Result.failure(it) }
         }
@@ -172,12 +170,10 @@ class LudoRepository(
             return Result.failure(IllegalStateException("Room is already full."))
         }
         if (room.entryFeeBcp > 0L && !room.freePlay) {
-            walletRepository.atomicDebitBcp(
+            walletRepository.atomicDebitGamePoints(
                 userId = uid,
                 amount = room.entryFeeBcp,
-                type = TransactionType.LUDO_ENTRY,
-                source = TransactionSource.LUDO_MATCH,
-                description = "Joined Ludo room ${room.roomCode}",
+                description = "Joined Ludo contest ${room.roomCode} (${room.entryFeeBcp} GP)",
                 referenceId = room.id
             ).onFailure { return Result.failure(it) }
         }
@@ -413,16 +409,44 @@ class LudoRepository(
             }.await()
 
             if (room.rewardBcp > 0L) {
-                walletRepository.atomicCreditBcp(
+                walletRepository.atomicCreditGamePoints(
                     userId = winnerUid,
                     amount = room.rewardBcp,
                     source = TransactionSource.LUDO_MATCH,
-                    withdrawableEligible = !room.freePlay,
-                    description = "Ludo Victory Reward (Room ${room.roomCode})",
+                    description = "Ludo Contest Victory (+${room.rewardBcp} Game Points • Room ${room.roomCode})",
                     idempotencyKey = "ludo_win_${room.id}_$winnerUid",
                     referenceId = room.id
                 )
             }
         } catch (_: Exception) { }
+    }
+
+    suspend fun claimDailyStarterGamePoints(
+        userId: String,
+        amountGp: Long,
+        dateKey: String
+    ): Result<Long> {
+        val safeAmount = amountGp.coerceIn(5L, 500L)
+        val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
+        if (uid != userId) return Result.failure(IllegalStateException("User mismatch"))
+        val idem = "gp_starter_${uid}_$dateKey"
+        val txRef = db.collection("transactions").document("tx_$idem")
+        return try {
+            val existing = txRef.get().await()
+            if (existing.exists()) {
+                return Result.failure(IllegalStateException("Daily Starter Game Points already claimed today!"))
+            }
+            walletRepository.atomicCreditGamePoints(
+                userId = uid,
+                amount = safeAmount,
+                source = TransactionSource.GAME_POINTS_BONUS,
+                description = "Daily Starter Game Points (+$safeAmount GP • Non-Cashable)",
+                idempotencyKey = idem,
+                referenceId = dateKey
+            )
+        } catch (e: CancellationException) { throw e } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, txRef.path)
+            Result.failure(e)
+        }
     }
 }

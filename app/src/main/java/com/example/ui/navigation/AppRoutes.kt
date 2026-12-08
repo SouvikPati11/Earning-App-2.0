@@ -10,6 +10,7 @@ sealed interface AppRoute {
     @Serializable data object Wallet : AppRoute
     @Serializable data object Profile : AppRoute
     @Serializable data object Tasks : AppRoute
+    @Serializable data object Referral : AppRoute
     @Serializable data object Withdraw : AppRoute
     @Serializable data object Notifications : AppRoute
     @Serializable data object Support : AppRoute

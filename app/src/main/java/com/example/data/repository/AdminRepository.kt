@@ -15,6 +15,9 @@ import com.example.data.model.Campaign
 import com.example.data.model.EarningTask
 import com.example.data.model.LudoRoom
 import com.example.data.model.LudoSettingsPayload
+import com.example.data.model.ReferralRecord
+import com.example.data.model.ReferralSettingsPayload
+import com.example.data.model.RemoveAdsSettingsPayload
 import com.example.data.model.RewardConfig
 import com.example.data.model.SubmissionStatus
 import com.example.data.model.SupportRequest
@@ -147,6 +150,28 @@ class AdminRepository(
             if (setting != null && setting.payloadJson.isNotBlank()) {
                 try { json.decodeFromString<AppConfigPayload>(setting.payloadJson) } catch (_: Exception) { AppConfigPayload() }
             } else AppConfigPayload()
+        }
+
+    fun observeReferralSettings(): Flow<ReferralSettingsPayload> =
+        db.collection("app_settings").document("referral").snapshots().map { snap ->
+            val setting = snap.toObject(AppSetting::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            if (setting != null && setting.payloadJson.isNotBlank()) {
+                try { json.decodeFromString<ReferralSettingsPayload>(setting.payloadJson) } catch (_: Exception) { ReferralSettingsPayload() }
+            } else ReferralSettingsPayload()
+        }
+
+    fun observeRemoveAdsSettings(): Flow<RemoveAdsSettingsPayload> =
+        db.collection("app_settings").document("remove_ads").snapshots().map { snap ->
+            val setting = snap.toObject(AppSetting::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            if (setting != null && setting.payloadJson.isNotBlank()) {
+                try { json.decodeFromString<RemoveAdsSettingsPayload>(setting.payloadJson) } catch (_: Exception) { RemoveAdsSettingsPayload() }
+            } else RemoveAdsSettingsPayload()
+        }
+
+    fun observeAllReferrals(): Flow<List<ReferralRecord>> =
+        db.collection("referrals").snapshots().map { snap ->
+            snap.toObjects(ReferralRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                .sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
         }
 
     private suspend fun writeAuditLog(
@@ -692,6 +717,98 @@ class AdminRepository(
         }
     }
 
+    suspend fun adjustUserGamePoints(
+        targetUserId: String,
+        amountGp: Long,
+        isCredit: Boolean,
+        reason: String
+    ): Result<Unit> {
+        if (amountGp <= 0L) return Result.failure(IllegalArgumentException("Amount must be positive."))
+        if (reason.trim().length < 3) return Result.failure(IllegalArgumentException("Audit reason required (min 3 chars)."))
+
+        val walletRef = db.collection("wallets").document(targetUserId)
+        val idem = "gp_adj_${UUID.randomUUID().toString().replace("-", "").take(14)}"
+        val txRef = db.collection("transactions").document("tx_$idem")
+
+        return try {
+            requireAdminActor()
+            db.runTransaction { tx ->
+                val snap = tx.get(walletRef)
+                val currentGp = snap.getLong("gamePointsBalance") ?: 0L
+                val newGp = if (isCredit) currentGp + amountGp else {
+                    if (currentGp < amountGp) throw IllegalStateException("User only has $currentGp GP.")
+                    currentGp - amountGp
+                }
+                if (!snap.exists()) {
+                    tx.set(
+                        walletRef,
+                        mapOf(
+                            "userId" to targetUserId,
+                            "totalBalance" to 0L,
+                            "eligibleBalance" to 0L,
+                            "nonCashableBalance" to 0L,
+                            "gamePointsBalance" to newGp,
+                            "pendingReserved" to 0L,
+                            "lifetimeEarned" to 0L,
+                            "lifetimeWithdrawn" to 0L,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                } else {
+                    tx.update(
+                        walletRef,
+                        mapOf("gamePointsBalance" to newGp, "updatedAt" to FieldValue.serverTimestamp())
+                    )
+                }
+                tx.set(
+                    txRef,
+                    mapOf(
+                        "userId" to targetUserId,
+                        "type" to (if (isCredit) TransactionType.GAME_POINTS_CREDIT.name else TransactionType.GAME_POINTS_DEBIT.name),
+                        "source" to TransactionSource.GAME_POINTS_BONUS.name,
+                        "amount" to amountGp,
+                        "withdrawableEligible" to false,
+                        "currencyBucket" to "GAME_POINTS",
+                        "status" to TransactionStatus.COMPLETED.name,
+                        "description" to "Admin Game Points ${if (isCredit) "grant" else "deduction"}: ${reason.trim()}".take(240),
+                        "idempotencyKey" to idem,
+                        "balanceAfter" to newGp,
+                        "adminReason" to reason.trim().take(240),
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }.await()
+            writeAuditLog(if (isCredit) "GAME_POINTS_GRANT" else "GAME_POINTS_DEBIT", "WALLET", targetUserId, "$amountGp GP: ${reason.trim()}")
+            Result.success(Unit)
+        } catch (e: CancellationException) { throw e } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, walletRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun setUserRemoveAds(targetUserId: String, unlocked: Boolean, reason: String): Result<Unit> {
+        if (reason.trim().length < 3) return Result.failure(IllegalArgumentException("Audit reason required (min 3 chars)."))
+        return try {
+            requireAdminActor()
+            db.collection("users").document(targetUserId).update(
+                mapOf("removeAdsUnlocked" to unlocked, "updatedAt" to FieldValue.serverTimestamp())
+            ).await()
+            notifyUser(
+                targetUserId,
+                if (unlocked) "Ad-Free Unlocked" else "Ad-Free Status Updated",
+                if (unlocked) "Admin enabled Ad-Free mode on your account." else "Ad-Free status updated (${reason.trim()}).",
+                "ANNOUNCEMENT",
+                "profile"
+            )
+            writeAuditLog("USER_REMOVE_ADS_${if (unlocked) "GRANT" else "REVOKE"}", "USER", targetUserId, reason.trim())
+            Result.success(Unit)
+        } catch (e: CancellationException) { throw e } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, "users/$targetUserId")
+            Result.failure(e)
+        }
+    }
+
     suspend fun saveRewardConfig(config: RewardConfig): Result<Unit> {
         val docId = config.featureKey.ifBlank { return Result.failure(IllegalArgumentException("Feature key required.")) }
         val ref = db.collection("reward_configs").document(docId)
@@ -705,11 +822,19 @@ class AdminRepository(
                 "withdrawableEligible" to config.withdrawableEligible,
                 "baseRewardBcp" to config.baseRewardBcp,
                 "streakBonusBcp" to config.streakBonusBcp,
+                "requireRewardedAd" to config.requireRewardedAd,
+                "cooldownMinutes" to config.cooldownMinutes,
+                "perUserTotalLimit" to config.perUserTotalLimit,
                 "optionsJson" to config.optionsJson.takeIf { it.isNotBlank() }?.take(4000),
                 "updatedAt" to FieldValue.serverTimestamp()
             ).filterValues { it != null } as Map<String, Any>
             ref.set(payload).await()
-            writeAuditLog("REWARD_CONFIG_UPDATE", "REWARD_CONFIG", docId, "Updated $docId (base=${config.baseRewardBcp}, limit=${config.dailyLimit})")
+            writeAuditLog(
+                "REWARD_CONFIG_UPDATE",
+                "REWARD_CONFIG",
+                docId,
+                "Updated $docId (base=${config.baseRewardBcp}, limit=${config.dailyLimit}, adGate=${config.requireRewardedAd})"
+            )
             Result.success(Unit)
         } catch (e: CancellationException) { throw e } catch (e: Exception) {
             handleFirestoreError(e, OperationType.WRITE, ref.path)
@@ -721,10 +846,16 @@ class AdminRepository(
         saveSetting("withdrawal", json.encodeToString(settings), "Updated withdrawal rails and exchange rates")
 
     suspend fun saveAdMobSettings(settings: AdMobSettingsPayload): Result<Unit> =
-        saveSetting("admob", json.encodeToString(settings), "Updated AdMob configuration (non-cashable locked)")
+        saveSetting("admob", json.encodeToString(settings), "Updated AdMob placements & limits (non-cashable locked)")
 
     suspend fun saveLudoSettings(settings: LudoSettingsPayload): Result<Unit> =
-        saveSetting("ludo", json.encodeToString(settings), "Updated Ludo game rules & modes")
+        saveSetting("ludo", json.encodeToString(settings), "Updated Ludo contest Game Points & modes")
+
+    suspend fun saveReferralSettings(settings: ReferralSettingsPayload): Result<Unit> =
+        saveSetting("referral", json.encodeToString(settings), "Updated Referral rewards & caps")
+
+    suspend fun saveRemoveAdsSettings(settings: RemoveAdsSettingsPayload): Result<Unit> =
+        saveSetting("remove_ads", json.encodeToString(settings), "Updated Remove Ads unlock rules")
 
     suspend fun saveAppConfig(config: AppConfigPayload): Result<Unit> =
         saveSetting("app_config", json.encodeToString(config), "Updated App Config (maintenance=${config.maintenanceMode}, theme=${config.accentThemePreset})")

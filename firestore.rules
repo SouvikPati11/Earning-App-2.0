@@ -60,6 +60,10 @@ service cloud.firestore {
              isOptionalString(data, 'photoUrl', 500) &&
              isOptionalString(data, 'fcmToken', 512) &&
              isOptionalString(data, 'referralCode', 32) &&
+             isOptionalString(data, 'referredBy', 128) &&
+             isOptionalString(data, 'referredByCode', 32) &&
+             (!('referralCount' in data) || (data.referralCount is int && data.referralCount >= 0)) &&
+             (!('removeAdsUnlocked' in data) || data.removeAdsUnlocked is bool) &&
              data.accountStatus in ['ACTIVE', 'SUSPENDED', 'BANNED'] &&
              data.ludoWins is int && data.ludoWins >= 0 &&
              data.ludoMatchesPlayed is int && data.ludoMatchesPlayed >= 0 &&
@@ -84,6 +88,7 @@ service cloud.firestore {
              data.eligibleBalance is int && data.eligibleBalance >= 0 &&
              data.nonCashableBalance is int && data.nonCashableBalance >= 0 &&
              data.totalBalance == data.eligibleBalance + data.nonCashableBalance &&
+             (!('gamePointsBalance' in data) || (data.gamePointsBalance is int && data.gamePointsBalance >= 0)) &&
              data.pendingReserved is int && data.pendingReserved >= 0 &&
              data.lifetimeEarned is int && data.lifetimeEarned >= 0 &&
              data.lifetimeWithdrawn is int && data.lifetimeWithdrawn >= 0 &&
@@ -92,11 +97,15 @@ service cloud.firestore {
 
     function isValidWalletTransaction(data) {
       return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
-             data.type in ['CREDIT', 'DEBIT', 'REVERSAL', 'ADJUSTMENT', 'WITHDRAWAL_RESERVE', 'WITHDRAWAL_RELEASE', 'WITHDRAWAL_PAID', 'LUDO_ENTRY', 'LUDO_REWARD'] &&
-             data.source in ['DAILY_CHECKIN', 'SCRATCH_CARD', 'SPIN_WHEEL', 'TASK_REWARD', 'ADMOB_REWARD', 'WITHDRAWAL', 'LUDO_MATCH', 'ADMIN_ADJUSTMENT', 'CAMPAIGN'] &&
+             data.type in ['CREDIT', 'DEBIT', 'REVERSAL', 'ADJUSTMENT', 'WITHDRAWAL_RESERVE', 'WITHDRAWAL_RELEASE', 'WITHDRAWAL_PAID', 'LUDO_ENTRY', 'LUDO_REWARD', 'GAME_POINTS_CREDIT', 'GAME_POINTS_DEBIT'] &&
+             data.source in ['DAILY_CHECKIN', 'SCRATCH_CARD', 'SPIN_WHEEL', 'TASK_REWARD', 'ADMOB_REWARD', 'WITHDRAWAL', 'LUDO_MATCH', 'ADMIN_ADJUSTMENT', 'CAMPAIGN', 'REFERRAL_BONUS', 'REMOVE_ADS', 'GAME_POINTS_BONUS'] &&
              data.amount is int && data.amount > 0 && data.amount <= 10000000 &&
              data.withdrawableEligible is bool &&
+             (!('currencyBucket' in data) || data.currencyBucket in ['BCP', 'GAME_POINTS']) &&
              (data.source != 'ADMOB_REWARD' || data.withdrawableEligible == false) &&
+             (data.source != 'LUDO_MATCH' || data.withdrawableEligible == false) &&
+             (data.source != 'GAME_POINTS_BONUS' || data.withdrawableEligible == false) &&
+             (!('currencyBucket' in data) || data.currencyBucket != 'GAME_POINTS' || data.withdrawableEligible == false) &&
              data.status in ['PENDING', 'COMPLETED', 'REVERSED', 'FAILED'] &&
              data.description is string && data.description.size() >= 1 && data.description.size() <= 240 &&
              isOptionalString(data, 'referenceId', 128) &&
@@ -182,6 +191,9 @@ service cloud.firestore {
              data.withdrawableEligible is bool &&
              data.baseRewardBcp is int && data.baseRewardBcp >= 0 && data.baseRewardBcp <= 10000 &&
              (!('streakBonusBcp' in data) || (data.streakBonusBcp is int && data.streakBonusBcp >= 0)) &&
+             (!('requireRewardedAd' in data) || data.requireRewardedAd is bool) &&
+             (!('cooldownMinutes' in data) || (data.cooldownMinutes is int && data.cooldownMinutes >= 0 && data.cooldownMinutes <= 10080)) &&
+             (!('perUserTotalLimit' in data) || (data.perUserTotalLimit is int && data.perUserTotalLimit >= 0 && data.perUserTotalLimit <= 100000)) &&
              isOptionalString(data, 'optionsJson', 4000) &&
              isValidTimestamp(data.updatedAt);
     }
@@ -336,6 +348,26 @@ service cloud.firestore {
              isValidTimestamp(data.createdAt);
     }
 
+    function isValidReferralCodeIndex(data) {
+      return data.referralCode is string && data.referralCode.size() >= 4 && data.referralCode.size() <= 32 &&
+             data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             isOptionalString(data, 'displayName', 80) &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    function isValidReferralRecord(data) {
+      return data.referrerUserId is string && data.referrerUserId.size() >= 1 && data.referrerUserId.size() <= 128 &&
+             data.referredUserId is string && data.referredUserId.size() >= 1 && data.referredUserId.size() <= 128 &&
+             data.referrerUserId != data.referredUserId &&
+             isOptionalString(data, 'referredUserName', 80) &&
+             data.referralCode is string && data.referralCode.size() >= 4 && data.referralCode.size() <= 32 &&
+             data.referrerRewardBcp is int && data.referrerRewardBcp >= 0 && data.referrerRewardBcp <= 10000 &&
+             data.refereeRewardBcp is int && data.refereeRewardBcp >= 0 && data.refereeRewardBcp <= 10000 &&
+             data.withdrawableEligible is bool &&
+             data.status in ['PENDING_REFERRER_CLAIM', 'CREDITED'] &&
+             isValidTimestamp(data.createdAt);
+    }
+
     // --- COLLECTION RULES ---
 
     match /users/{userId} {
@@ -347,8 +379,10 @@ service cloud.firestore {
                        incoming().ludoWins == 0 &&
                        incoming().ludoMatchesPlayed == 0 &&
                        incoming().totalBcpEarned == 0 &&
+                       (!('referralCount' in incoming()) || incoming().referralCount == 0) &&
+                       (!('removeAdsUnlocked' in incoming()) || incoming().removeAdsUnlocked == false) &&
                        incoming().keys().hasAll(['userId', 'displayName', 'accountStatus', 'ludoWins', 'ludoMatchesPlayed', 'totalBcpEarned', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['userId', 'displayName', 'email', 'photoUrl', 'fcmToken', 'referralCode', 'accountStatus', 'ludoWins', 'ludoMatchesPlayed', 'totalBcpEarned', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'displayName', 'email', 'photoUrl', 'fcmToken', 'referralCode', 'referredBy', 'referredByCode', 'referralCount', 'removeAdsUnlocked', 'accountStatus', 'ludoWins', 'ludoMatchesPlayed', 'totalBcpEarned', 'createdAt', 'updatedAt']) &&
                        isValidUserProfile(incoming());
       allow update: if isValidId(userId) && isValidUserProfile(incoming()) &&
                        incoming().userId == existing().userId &&
@@ -356,7 +390,9 @@ service cloud.firestore {
                          isAdmin() ||
                          (isOwner(userId) &&
                           incoming().accountStatus == existing().accountStatus &&
-                          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'photoUrl', 'fcmToken', 'ludoWins', 'ludoMatchesPlayed', 'totalBcpEarned', 'updatedAt']))
+                          (!('referredBy' in incoming().diff(existing()).affectedKeys()) || !('referredBy' in existing()) || existing().referredBy == '') &&
+                          (!('referredBy' in incoming()) || incoming().referredBy != userId) &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'photoUrl', 'fcmToken', 'referredBy', 'referredByCode', 'referralCount', 'removeAdsUnlocked', 'ludoWins', 'ludoMatchesPlayed', 'totalBcpEarned', 'updatedAt']))
                        );
       allow delete: if false;
 
@@ -442,17 +478,19 @@ service cloud.firestore {
                        incoming().totalBalance == 0 &&
                        incoming().eligibleBalance == 0 &&
                        incoming().nonCashableBalance == 0 &&
+                       (!('gamePointsBalance' in incoming()) || incoming().gamePointsBalance == 0) &&
                        incoming().pendingReserved == 0 &&
                        incoming().lifetimeEarned == 0 &&
                        incoming().lifetimeWithdrawn == 0 &&
                        incoming().keys().hasAll(['userId', 'totalBalance', 'eligibleBalance', 'nonCashableBalance', 'pendingReserved', 'lifetimeEarned', 'lifetimeWithdrawn', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['userId', 'totalBalance', 'eligibleBalance', 'nonCashableBalance', 'pendingReserved', 'lifetimeEarned', 'lifetimeWithdrawn', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'totalBalance', 'eligibleBalance', 'nonCashableBalance', 'gamePointsBalance', 'pendingReserved', 'lifetimeEarned', 'lifetimeWithdrawn', 'updatedAt']) &&
                        isValidBcpWallet(incoming());
       allow update: if isValidId(userId) && isValidBcpWallet(incoming()) &&
                        incoming().userId == existing().userId && (
                          isAdmin() ||
                          (isOwner(userId) &&
-                          incoming().diff(existing()).affectedKeys().hasOnly(['totalBalance', 'eligibleBalance', 'nonCashableBalance', 'pendingReserved', 'lifetimeEarned', 'lifetimeWithdrawn', 'updatedAt']) &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['totalBalance', 'eligibleBalance', 'nonCashableBalance', 'gamePointsBalance', 'pendingReserved', 'lifetimeEarned', 'lifetimeWithdrawn', 'updatedAt']) &&
+                          (!('gamePointsBalance' in incoming().diff(existing()).affectedKeys()) || incoming().eligibleBalance <= existing().eligibleBalance) &&
                           incoming().totalBalance - existing().totalBalance <= 1000 &&
                           existing().totalBalance - incoming().totalBalance <= 100000)
                        );
@@ -464,7 +502,7 @@ service cloud.firestore {
       allow list: if isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
       allow create: if isValidId(txId) && isSignedIn() && isValidWalletTransaction(incoming()) &&
                        incoming().keys().hasAll(['userId', 'type', 'source', 'amount', 'withdrawableEligible', 'status', 'description', 'idempotencyKey', 'balanceAfter', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['userId', 'type', 'source', 'amount', 'withdrawableEligible', 'status', 'description', 'referenceId', 'idempotencyKey', 'balanceAfter', 'adminReason', 'createdAt', 'updatedAt']) && (
+                       incoming().keys().hasOnly(['userId', 'type', 'source', 'amount', 'withdrawableEligible', 'currencyBucket', 'status', 'description', 'referenceId', 'idempotencyKey', 'balanceAfter', 'adminReason', 'createdAt', 'updatedAt']) && (
                          isAdmin() ||
                          (incoming().userId == request.auth.uid && incoming().type != 'ADJUSTMENT' && incoming().type != 'REVERSAL')
                        );
@@ -512,7 +550,7 @@ service cloud.firestore {
       allow list: if isSignedIn();
       allow create, update: if isValidId(configId) && isAdmin() && isValidRewardConfig(incoming()) &&
                                incoming().keys().hasAll(['featureKey', 'enabled', 'dailyLimit', 'dailyBudgetBcp', 'withdrawableEligible', 'baseRewardBcp', 'updatedAt']) &&
-                               incoming().keys().hasOnly(['featureKey', 'enabled', 'dailyLimit', 'dailyBudgetBcp', 'withdrawableEligible', 'baseRewardBcp', 'streakBonusBcp', 'optionsJson', 'updatedAt']);
+                               incoming().keys().hasOnly(['featureKey', 'enabled', 'dailyLimit', 'dailyBudgetBcp', 'withdrawableEligible', 'baseRewardBcp', 'streakBonusBcp', 'requireRewardedAd', 'cooldownMinutes', 'perUserTotalLimit', 'optionsJson', 'updatedAt']);
       allow delete: if isValidId(configId) && isAdmin();
     }
 
@@ -665,6 +703,48 @@ service cloud.firestore {
                          (existing().userId == request.auth.uid && incoming().status == 'CLOSED' &&
                           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
                        );
+      allow delete: if false;
+    }
+
+    match /referral_codes/{code} {
+      allow get: if isValidId(code) && isSignedIn();
+      allow list: if isAdmin();
+      allow create: if isValidId(code) && isSignedIn() &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().referralCode == code &&
+                       incoming().keys().hasAll(['referralCode', 'userId', 'createdAt']) &&
+                       incoming().keys().hasOnly(['referralCode', 'userId', 'displayName', 'createdAt']) &&
+                       isValidReferralCodeIndex(incoming());
+      allow update, delete: if false;
+    }
+
+    match /referrals/{referredUserId} {
+      allow get: if isValidId(referredUserId) && isSignedIn() && (
+        existing().referredUserId == request.auth.uid ||
+        existing().referrerUserId == request.auth.uid ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        existing().referredUserId == request.auth.uid ||
+        existing().referrerUserId == request.auth.uid ||
+        isAdmin()
+      );
+      allow create: if isValidId(referredUserId) && isOwner(referredUserId) &&
+                       incoming().referredUserId == request.auth.uid &&
+                       incoming().referrerUserId != request.auth.uid &&
+                       incoming().status == 'PENDING_REFERRER_CLAIM' &&
+                       exists(/databases/$(database)/documents/referral_codes/$(incoming().referralCode)) &&
+                       get(/databases/$(database)/documents/referral_codes/$(incoming().referralCode)).data.userId == incoming().referrerUserId &&
+                       incoming().keys().hasAll(['referrerUserId', 'referredUserId', 'referralCode', 'referrerRewardBcp', 'refereeRewardBcp', 'withdrawableEligible', 'status', 'createdAt']) &&
+                       incoming().keys().hasOnly(['referrerUserId', 'referredUserId', 'referredUserName', 'referralCode', 'referrerRewardBcp', 'refereeRewardBcp', 'withdrawableEligible', 'status', 'createdAt']) &&
+                       isValidReferralRecord(incoming());
+      allow update: if isValidId(referredUserId) && isSignedIn() && isValidReferralRecord(incoming()) && (
+        isAdmin() ||
+        (existing().referrerUserId == request.auth.uid &&
+         existing().status == 'PENDING_REFERRER_CLAIM' &&
+         incoming().status == 'CREDITED' &&
+         incoming().diff(existing()).affectedKeys().hasOnly(['status']))
+      );
       allow delete: if false;
     }
 

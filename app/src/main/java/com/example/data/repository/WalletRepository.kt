@@ -216,6 +216,7 @@ class WalletRepository(
                     "source" to source.name,
                     "amount" to amount,
                     "withdrawableEligible" to (fromEligible > 0L),
+                    "currencyBucket" to "BCP",
                     "status" to TransactionStatus.COMPLETED.name,
                     "description" to description.take(240),
                     "referenceId" to referenceId?.take(128),
@@ -229,6 +230,149 @@ class WalletRepository(
                 newTotal
             }.await()
             Result.success(updatedTotal)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, walletRef.path)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Strictly isolated Game Points credit (non-cashable, non-withdrawable).
+     * Never modifies eligibleBalance, nonCashableBalance, or totalBalance.
+     */
+    suspend fun atomicCreditGamePoints(
+        userId: String,
+        amount: Long,
+        source: TransactionSource,
+        description: String,
+        idempotencyKey: String,
+        referenceId: String? = null
+    ): Result<Long> {
+        if (amount <= 0L) return Result.failure(IllegalArgumentException("Game Points amount must be positive."))
+        val safeKey = WalletLedgerPolicy.sanitizeKey(idempotencyKey)
+        val txRef = db.collection("transactions").document(WalletLedgerPolicy.txDocId(safeKey))
+        val walletRef = db.collection("wallets").document(userId)
+
+        return try {
+            requireUserId()
+            val newGp = db.runTransaction { tx ->
+                val existingTx = tx.get(txRef)
+                val walletSnap = tx.get(walletRef)
+                if (existingTx.exists()) {
+                    return@runTransaction walletSnap.getLong("gamePointsBalance") ?: 0L
+                }
+                val currentGp = walletSnap.getLong("gamePointsBalance") ?: 0L
+                val updatedGp = currentGp + amount
+
+                if (!walletSnap.exists()) {
+                    tx.set(
+                        walletRef,
+                        mapOf(
+                            "userId" to userId,
+                            "totalBalance" to 0L,
+                            "eligibleBalance" to 0L,
+                            "nonCashableBalance" to 0L,
+                            "gamePointsBalance" to updatedGp,
+                            "pendingReserved" to 0L,
+                            "lifetimeEarned" to 0L,
+                            "lifetimeWithdrawn" to 0L,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                } else {
+                    tx.update(
+                        walletRef,
+                        mapOf(
+                            "gamePointsBalance" to updatedGp,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+
+                val payload = mapOf(
+                    "userId" to userId,
+                    "type" to TransactionType.GAME_POINTS_CREDIT.name,
+                    "source" to source.name,
+                    "amount" to amount,
+                    "withdrawableEligible" to false,
+                    "currencyBucket" to "GAME_POINTS",
+                    "status" to TransactionStatus.COMPLETED.name,
+                    "description" to description.take(240),
+                    "referenceId" to referenceId?.take(128),
+                    "idempotencyKey" to safeKey,
+                    "balanceAfter" to updatedGp,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                ).filterValues { it != null } as Map<String, Any>
+
+                tx.set(txRef, payload)
+                updatedGp
+            }.await()
+            Result.success(newGp)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, txRef.path)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Strictly isolated Game Points debit for Ludo Contests.
+     * Never touches withdrawable or cashable BCP balances.
+     */
+    suspend fun atomicDebitGamePoints(
+        userId: String,
+        amount: Long,
+        description: String,
+        referenceId: String? = null
+    ): Result<Long> {
+        if (amount <= 0L) return Result.failure(IllegalArgumentException("Game Points debit must be positive."))
+        val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
+        if (uid != userId) return Result.failure(IllegalStateException("Cross-user Game Points debit blocked."))
+
+        val idempotencyKey = "gp_debit_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+        val walletRef = db.collection("wallets").document(userId)
+        val txRef = db.collection("transactions").document("tx_$idempotencyKey")
+
+        return try {
+            val newGp = db.runTransaction { tx ->
+                val walletSnap = tx.get(walletRef)
+                val currentGp = walletSnap.getLong("gamePointsBalance") ?: 0L
+                if (currentGp < amount) {
+                    throw IllegalStateException("Insufficient Game Points. Need $amount GP, available $currentGp GP.")
+                }
+                val updatedGp = currentGp - amount
+                tx.update(
+                    walletRef,
+                    mapOf(
+                        "gamePointsBalance" to updatedGp,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+
+                val payload = mapOf(
+                    "userId" to userId,
+                    "type" to TransactionType.GAME_POINTS_DEBIT.name,
+                    "source" to TransactionSource.LUDO_MATCH.name,
+                    "amount" to amount,
+                    "withdrawableEligible" to false,
+                    "currencyBucket" to "GAME_POINTS",
+                    "status" to TransactionStatus.COMPLETED.name,
+                    "description" to description.take(240),
+                    "referenceId" to referenceId?.take(128),
+                    "idempotencyKey" to idempotencyKey,
+                    "balanceAfter" to updatedGp,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                ).filterValues { it != null } as Map<String, Any>
+
+                tx.set(txRef, payload)
+                updatedGp
+            }.await()
+            Result.success(newGp)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

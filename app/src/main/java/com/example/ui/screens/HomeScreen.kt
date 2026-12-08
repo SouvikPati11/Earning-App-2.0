@@ -4,7 +4,6 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,6 +28,7 @@ import androidx.compose.material.icons.filled.Assignment
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CalendarToday
 import androidx.compose.material.icons.filled.Campaign
+import androidx.compose.material.icons.filled.CardGiftcard
 import androidx.compose.material.icons.filled.Casino
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Group
@@ -37,10 +37,7 @@ import androidx.compose.material.icons.filled.OndemandVideo
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.TouchApp
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -50,9 +47,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
@@ -69,12 +66,16 @@ import com.example.data.model.BcpWallet
 import com.example.data.model.Campaign
 import com.example.data.model.EarningTask
 import com.example.data.model.LudoMode
+import com.example.data.model.ReferralSettingsPayload
 import com.example.data.model.RewardConfig
 import com.example.data.model.TaskLifecycleStatus
 import com.example.data.model.TaskSubmission
 import com.example.data.model.UserProfile
 import com.example.data.model.WalletTransaction
 import com.example.domain.TaskFilterLogic
+import com.example.ui.components.Arena3dCard
+import com.example.ui.components.Arena3dIconBadge
+import com.example.ui.components.ArenaRadialRingCanvas
 import com.example.ui.components.BcpWalletHeroCard
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.SectionHeader
@@ -83,9 +84,11 @@ import com.example.ui.components.StatusPill
 import com.example.ui.components.StudentTipBanner
 import com.example.ui.components.formatBcp
 import com.example.ui.components.formatTimestamp
-import com.example.ui.components.pressableScale
-import com.example.ui.components.rememberMotionEnabled
+import com.example.ui.theme.CoralDanger
+import com.example.ui.theme.EmeraldBright
 import com.example.ui.theme.EmeraldPrimary
+import com.example.ui.theme.GamePointsTeal
+import com.example.ui.theme.GoldAccent
 import com.example.ui.theme.GoldDeepLight
 import com.example.ui.theme.WalletNavyStart
 import java.util.Calendar
@@ -107,6 +110,7 @@ fun HomeScreen(
     announcements: List<Announcement>,
     appConfig: AppConfigPayload,
     rewardConfigs: Map<String, RewardConfig>,
+    referralSettings: ReferralSettingsPayload = ReferralSettingsPayload(),
     checkedInToday: Boolean,
     scratchUsedToday: Int,
     spinUsedToday: Int,
@@ -114,6 +118,7 @@ fun HomeScreen(
     unreadNotifications: Int,
     onNavigateEarnTab: (EarnTab) -> Unit,
     onNavigateTasks: () -> Unit,
+    onNavigateReferral: () -> Unit = {},
     onNavigateWithdraw: () -> Unit,
     onNavigateLudo: () -> Unit,
     onStartLocalPractice: (LudoMode) -> Unit,
@@ -148,7 +153,7 @@ fun HomeScreen(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp)
     ) {
-        // Welcome Header
+        // 3D Welcome Header
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -165,14 +170,16 @@ fun HomeScreen(
                             contentDescription = "Profile Avatar",
                             contentScale = ContentScale.Crop,
                             modifier = Modifier
-                                .size(48.dp)
+                                .size(50.dp)
+                                .shadow(6.dp, CircleShape)
                                 .clip(CircleShape)
-                                .border(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f), CircleShape)
+                                .border(2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f), CircleShape)
                         )
                     } else {
                         Box(
                             modifier = Modifier
-                                .size(48.dp)
+                                .size(50.dp)
+                                .shadow(6.dp, CircleShape)
                                 .clip(CircleShape)
                                 .background(MaterialTheme.colorScheme.primaryContainer),
                             contentAlignment = Alignment.Center
@@ -208,6 +215,7 @@ fun HomeScreen(
                 Surface(
                     color = MaterialTheme.colorScheme.surface,
                     shape = RoundedCornerShape(999.dp),
+                    shadowElevation = 4.dp,
                     modifier = Modifier
                         .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(999.dp))
                         .clip(RoundedCornerShape(999.dp))
@@ -238,10 +246,10 @@ fun HomeScreen(
             }
         }
 
-        // Unified BCP Wallet Hero Card
+        // 3D Metallic BCP Wallet Vault Card
         item {
             if (walletState is UiState.Loading) {
-                ShimmerPlaceholder(height = 200.dp, cornerRadius = 26.dp)
+                ShimmerPlaceholder(height = 220.dp, cornerRadius = 28.dp)
             } else {
                 BcpWalletHeroCard(
                     wallet = wallet,
@@ -252,44 +260,90 @@ fun HomeScreen(
             }
         }
 
-        // Daily Earning Strip & Progress
+        // Asymmetric 3D Bento Row: Daily Quest Ring + Invite & Earn Referral Card
         item {
-            Surface(
-                color = MaterialTheme.colorScheme.surface,
-                shape = RoundedCornerShape(20.dp),
-                tonalElevation = 1.dp,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(20.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Column(modifier = Modifier.padding(16.dp)) {
+                Arena3dCard(
+                    modifier = Modifier.weight(1.1f),
+                    cornerRadius = 22.dp,
+                    elevation = 5.dp,
+                    accentColor = EmeraldPrimary,
+                    contentPadding = PaddingValues(14.dp),
+                    onClick = { onNavigateEarnTab(EarnTab.CHECKIN) }
+                ) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
+                        ArenaRadialRingCanvas(
+                            progress = dailyActivitiesCompleted / 4f,
+                            centerLabel = "$dailyActivitiesCompleted/4",
+                            centerSubLabel = "TODAY",
+                            primaryColor = EmeraldBright,
+                            size = 66.dp,
+                            strokeWidth = 7.dp
+                        )
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Daily Activity Progress", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                             Text(
-                                text = if (dailyActivitiesCompleted == 4) "All 4 daily earning modules completed today!"
-                                else "Keep your streak going — check-in, scratch, spin & ads",
+                                text = "Daily Quest",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1
+                            )
+                            Text(
+                                text = if (dailyActivitiesCompleted == 4) "All completed!" else "Check-in, scratch, spin & ad",
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
-                        StatusPill(
-                            text = "$dailyActivitiesCompleted / 4",
-                            containerColor = MaterialTheme.colorScheme.primaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer
-                        )
                     }
-                    Spacer(Modifier.height(10.dp))
-                    LinearProgressIndicator(
-                        progress = { dailyActivitiesCompleted / 4f },
-                        strokeCap = StrokeCap.Round,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(8.dp)
+                }
+
+                Arena3dCard(
+                    modifier = Modifier
+                        .weight(0.95f)
+                        .testTag("home_referral_card"),
+                    cornerRadius = 22.dp,
+                    elevation = 5.dp,
+                    accentColor = GoldDeepLight,
+                    contentPadding = PaddingValues(14.dp),
+                    onClick = onNavigateReferral
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Arena3dIconBadge(
+                            icon = Icons.Filled.CardGiftcard,
+                            accent = GoldDeepLight,
+                            size = 38.dp,
+                            iconSize = 20.dp
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Invite",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1
+                            )
+                            Text(
+                                text = "+${referralSettings.referrerRewardBcp} BCP",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = GoldDeepLight,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = "${profile?.referralCount ?: 0} friends joined",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1
                     )
                 }
             }
@@ -299,30 +353,20 @@ fun HomeScreen(
         if (announcements.isNotEmpty()) {
             item {
                 val ann = announcements.first()
-                Surface(
-                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
-                    shape = RoundedCornerShape(18.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .border(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.25f), RoundedCornerShape(18.dp))
+                Arena3dCard(
+                    cornerRadius = 20.dp,
+                    elevation = 4.dp,
+                    accentColor = GoldAccent,
+                    containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f),
+                    contentPadding = PaddingValues(14.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(38.dp)
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.secondary.copy(alpha = 0.18f)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Campaign,
-                                contentDescription = "Announcement",
-                                tint = MaterialTheme.colorScheme.onSecondaryContainer
-                            )
-                        }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Arena3dIconBadge(
+                            icon = Icons.Filled.Campaign,
+                            accent = GoldDeepLight,
+                            size = 40.dp,
+                            iconSize = 20.dp
+                        )
                         Spacer(Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
@@ -344,7 +388,7 @@ fun HomeScreen(
             }
         }
 
-        // Quick Launch Grid (6 Core Modules)
+        // 3D Extruded Quick Launch Grid (6 Core Modules)
         item {
             val scratchLimit = rewardConfigs["scratch_card"]?.dailyLimit ?: 3L
             val spinLimit = rewardConfigs["spin_wheel"]?.dailyLimit ?: 3L
@@ -355,27 +399,28 @@ fun HomeScreen(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    QuickActionTile(
+                    QuickAction3dTile(
                         icon = if (checkedInToday) Icons.Filled.CheckCircle else Icons.Filled.CalendarToday,
                         label = if (checkedInToday) "Checked In" else "Check-In",
                         badge = when {
                             !appConfig.checkinEnabled -> "Paused"
                             checkedInToday -> "Done"
-                            else -> "Claim Daily"
+                            rewardConfigs["daily_checkin"]?.requireRewardedAd == true -> "Ad Unlock"
+                            else -> "Claim"
                         },
                         accent = EmeraldPrimary,
                         modifier = Modifier.weight(1f).testTag("home_checkin_tile"),
                         onClick = { if (checkedInToday) onNavigateEarnTab(EarnTab.CHECKIN) else onQuickCheckin() }
                     )
-                    QuickActionTile(
+                    QuickAction3dTile(
                         icon = Icons.Filled.TouchApp,
                         label = "Scratch",
-                        badge = if (!appConfig.scratchEnabled) "Paused" else "$scratchUsedToday/$scratchLimit left",
+                        badge = if (!appConfig.scratchEnabled) "Paused" else "$scratchUsedToday/$scratchLimit used",
                         accent = GoldDeepLight,
                         modifier = Modifier.weight(1f).testTag("home_scratch_tile"),
                         onClick = { onNavigateEarnTab(EarnTab.SCRATCH) }
                     )
-                    QuickActionTile(
+                    QuickAction3dTile(
                         icon = Icons.Filled.AutoAwesome,
                         label = "Spin Wheel",
                         badge = if (!appConfig.spinEnabled) "Paused" else "$spinUsedToday/$spinLimit spun",
@@ -388,15 +433,15 @@ fun HomeScreen(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    QuickActionTile(
+                    QuickAction3dTile(
                         icon = Icons.Filled.Assignment,
                         label = "Tasks",
                         badge = if (!appConfig.tasksEnabled) "Paused" else "${openTasks.size} open",
-                        accent = Color(0xFFE11D48),
+                        accent = CoralDanger,
                         modifier = Modifier.weight(1f).testTag("home_tasks_tile"),
                         onClick = onNavigateTasks
                     )
-                    QuickActionTile(
+                    QuickAction3dTile(
                         icon = Icons.Filled.OndemandVideo,
                         label = "Watch Ads",
                         badge = if (!appConfig.adsEnabled) "Paused" else "$adsWatchedToday watched",
@@ -404,11 +449,11 @@ fun HomeScreen(
                         modifier = Modifier.weight(1f).testTag("home_ads_tile"),
                         onClick = { onNavigateEarnTab(EarnTab.WATCH_AD) }
                     )
-                    QuickActionTile(
+                    QuickAction3dTile(
                         icon = Icons.Filled.Casino,
-                        label = "Ludo Arena",
-                        badge = "${profile?.ludoWins ?: 0} wins",
-                        accent = EmeraldPrimary,
+                        label = "Ludo 3D",
+                        badge = "${formatBcp(wallet.gamePointsBalance)} GP",
+                        accent = GamePointsTeal,
                         modifier = Modifier.weight(1f).testTag("home_ludo_tile"),
                         onClick = onNavigateLudo
                     )
@@ -423,155 +468,170 @@ fun HomeScreen(
                 Spacer(Modifier.height(10.dp))
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     items(campaigns, key = { it.id }) { cmp ->
-                        Surface(
-                            color = MaterialTheme.colorScheme.surface,
-                            shape = RoundedCornerShape(18.dp),
-                            tonalElevation = 1.dp,
-                            modifier = Modifier
-                                .width(260.dp)
-                                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(18.dp))
-                                .clickable { onNavigateEarnTab(EarnTab.CHECKIN) }
+                        Arena3dCard(
+                            modifier = Modifier.width(264.dp),
+                            cornerRadius = 20.dp,
+                            elevation = 4.dp,
+                            accentColor = MaterialTheme.colorScheme.primary,
+                            contentPadding = PaddingValues(14.dp),
+                            onClick = { onNavigateEarnTab(EarnTab.CHECKIN) }
                         ) {
-                            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    StatusPill(
-                                        text = cmp.sponsorName.uppercase(),
-                                        containerColor = MaterialTheme.colorScheme.primaryContainer,
-                                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer
-                                    )
-                                    StatusPill(
-                                        text = "+${cmp.rewardPerUserBcp} BCP",
-                                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer
-                                    )
-                                }
-                                Text(cmp.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(
-                                    text = cmp.description,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // Gaming Arena Banner + Quick Mode Chips
-        item {
-            Card(
-                shape = RoundedCornerShape(22.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(22.dp))
-            ) {
-                Column {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(148.dp)
-                            .clickable(onClick = onNavigateLudo)
-                            .testTag("home_ludo_banner")
-                    ) {
-                        Image(
-                            painter = painterResource(id = R.drawable.img_ludo_arena_banner),
-                            contentDescription = "Ludo Arena",
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(
-                                    Brush.verticalGradient(
-                                        colors = listOf(
-                                            WalletNavyStart.copy(alpha = 0.25f),
-                                            WalletNavyStart.copy(alpha = 0.85f)
-                                        )
-                                    )
-                                )
-                        )
-                        Column(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(16.dp),
-                            verticalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            StatusPill(
-                                text = "AI PRACTICE • PASS & PLAY • ONLINE ROOMS",
-                                containerColor = Color(0xFF10B981).copy(alpha = 0.28f),
-                                contentColor = Color(0xFFA7F3D0)
-                            )
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.Bottom
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = "Gaming Arena — Ludo",
-                                        style = MaterialTheme.typography.headlineMedium,
-                                        color = Color.White,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                    Text(
-                                        text = "Challenge bots, pass-and-play with friends, or host 2P–4P rooms.",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = Color(0xFFE2E8F0)
-                                    )
-                                }
-                                Icon(
-                                    imageVector = Icons.Filled.PlayCircle,
-                                    contentDescription = "Open Ludo",
-                                    tint = Color(0xFFFBBF24),
-                                    modifier = Modifier.size(40.dp)
+                                StatusPill(
+                                    text = cmp.sponsorName.uppercase(),
+                                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                                StatusPill(
+                                    text = "+${cmp.rewardPerUserBcp} BCP",
+                                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer
                                 )
                             }
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(12.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        OutlinedButton(
-                            onClick = {
-                                onStartLocalPractice(LudoMode.TWO_PLAYER)
-                                onNavigateLudo()
-                            },
-                            modifier = Modifier.weight(1f).testTag("home_quick_ai_ludo")
-                        ) {
-                            Icon(Icons.Filled.SmartToy, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Play vs AI", maxLines = 1)
-                        }
-                        OutlinedButton(
-                            onClick = {
-                                onStartLocalPassAndPlay(LudoMode.TWO_PLAYER)
-                                onNavigateLudo()
-                            },
-                            modifier = Modifier.weight(1f).testTag("home_quick_pass_play_ludo")
-                        ) {
-                            Icon(Icons.Filled.Group, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Pass & Play", maxLines = 1)
+                            Spacer(Modifier.height(8.dp))
+                            Text(cmp.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = cmp.description,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
                 }
             }
         }
 
-        // Featured Available Tasks (excludes already completed/pending tasks!)
+        // 3D Ludo Contest Hero Banner + Quick Modes
+        item {
+            Arena3dCard(
+                cornerRadius = 24.dp,
+                elevation = 8.dp,
+                accentColor = GamePointsTeal,
+                contentPadding = PaddingValues(0.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(166.dp)
+                        .clickable(onClick = onNavigateLudo)
+                        .testTag("home_ludo_banner")
+                ) {
+                    Image(
+                        painter = painterResource(id = R.drawable.img_ludo_contest_3d_1796726237105),
+                        contentDescription = "3D Ludo Contest Arena",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.verticalGradient(
+                                    colors = listOf(
+                                        WalletNavyStart.copy(alpha = 0.18f),
+                                        WalletNavyStart.copy(alpha = 0.88f)
+                                    )
+                                )
+                            )
+                    )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            StatusPill(
+                                text = "CONTESTS • AI • PASS & PLAY",
+                                containerColor = EmeraldBright.copy(alpha = 0.28f),
+                                contentColor = Color.White
+                            )
+                            StatusPill(
+                                text = "${formatBcp(wallet.gamePointsBalance)} GP",
+                                containerColor = GamePointsTeal,
+                                contentColor = Color.White
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.Bottom
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "3D Ludo Arena",
+                                    style = MaterialTheme.typography.headlineMedium,
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "Play Game Points contests or free practice vs AI.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = Color(0xFFE2E8F0)
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.Filled.PlayCircle,
+                                contentDescription = "Open Ludo",
+                                tint = GoldAccent,
+                                modifier = Modifier.size(42.dp)
+                            )
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            onStartLocalPractice(LudoMode.TWO_PLAYER)
+                            onNavigateLudo()
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("home_quick_ai_ludo")
+                    ) {
+                        Icon(Icons.Filled.SmartToy, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Play vs AI", maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            onStartLocalPassAndPlay(LudoMode.TWO_PLAYER)
+                            onNavigateLudo()
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("home_quick_pass_play_ludo")
+                    ) {
+                        Icon(Icons.Filled.Group, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Pass & Play", maxLines = 1)
+                    }
+                }
+            }
+        }
+
+        // Open Missions
         item {
             SectionHeader(
                 title = "Open Missions",
@@ -592,32 +652,20 @@ fun HomeScreen(
             }
         } else {
             items(featuredTasks, key = { it.id }) { task ->
-                Surface(
-                    color = MaterialTheme.colorScheme.surface,
-                    shape = RoundedCornerShape(18.dp),
-                    tonalElevation = 1.dp,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(18.dp))
-                        .clickable(onClick = onNavigateTasks)
+                Arena3dCard(
+                    cornerRadius = 18.dp,
+                    elevation = 4.dp,
+                    accentColor = MaterialTheme.colorScheme.primary,
+                    contentPadding = PaddingValues(14.dp),
+                    onClick = onNavigateTasks
                 ) {
-                    Row(
-                        modifier = Modifier.padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(44.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(MaterialTheme.colorScheme.primaryContainer),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Assignment,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary
-                            )
-                        }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Arena3dIconBadge(
+                            icon = Icons.Filled.Assignment,
+                            accent = MaterialTheme.colorScheme.primary,
+                            size = 42.dp,
+                            iconSize = 20.dp
+                        )
                         Spacer(Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(task.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
@@ -640,11 +688,11 @@ fun HomeScreen(
             }
         }
 
-        // Recent Transactions
+        // Recent Activity
         item {
             SectionHeader(
                 title = "Recent Activity",
-                subtitle = "Latest verified BCP credits & debits",
+                subtitle = "Latest audited BCP & Game Points entries",
                 actionText = "Full Ledger",
                 onActionClick = onNavigateWallet
             )
@@ -661,35 +709,21 @@ fun HomeScreen(
         } else {
             items(recentTx, key = { it.id }) { tx ->
                 val isDebit = tx.type.contains("DEBIT") || tx.type.contains("RESERVE") || tx.type.contains("ENTRY") || tx.type == "REVERSAL"
-                Surface(
-                    color = MaterialTheme.colorScheme.surface,
-                    shape = RoundedCornerShape(16.dp),
-                    tonalElevation = 1.dp,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(16.dp))
+                val unit = if (tx.currencyBucket == "GAME_POINTS") "GP" else "BCP"
+                Arena3dCard(
+                    cornerRadius = 18.dp,
+                    elevation = 3.dp,
+                    accentColor = if (isDebit) MaterialTheme.colorScheme.error else EmeraldPrimary,
+                    contentPadding = PaddingValues(14.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(38.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    if (isDebit) MaterialTheme.colorScheme.errorContainer
-                                    else MaterialTheme.colorScheme.primaryContainer
-                                ),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = if (isDebit) Icons.AutoMirrored.Filled.CallMade else Icons.AutoMirrored.Filled.CallReceived,
-                                contentDescription = if (isDebit) "Debit" else "Credit",
-                                tint = if (isDebit) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Arena3dIconBadge(
+                            icon = if (isDebit) Icons.AutoMirrored.Filled.CallMade else Icons.AutoMirrored.Filled.CallReceived,
+                            accent = if (isDebit) MaterialTheme.colorScheme.error else EmeraldPrimary,
+                            contentDescription = if (isDebit) "Debit" else "Credit",
+                            size = 38.dp,
+                            iconSize = 18.dp
+                        )
                         Spacer(Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(tx.description, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -700,9 +734,9 @@ fun HomeScreen(
                             )
                         }
                         Text(
-                            text = "${if (isDebit) "-" else "+"}${formatBcp(tx.amount)} BCP",
+                            text = "${if (isDebit) "-" else "+"}${formatBcp(tx.amount)} $unit",
                             style = MaterialTheme.typography.labelLarge,
-                            color = if (isDebit) MaterialTheme.colorScheme.error else EmeraldPrimary,
+                            color = if (isDebit) MaterialTheme.colorScheme.error else if (unit == "GP") GamePointsTeal else EmeraldPrimary,
                             fontWeight = FontWeight.Bold
                         )
                     }
@@ -713,14 +747,14 @@ fun HomeScreen(
         item {
             StudentTipBanner(
                 title = "Smart Student Tip",
-                tip = "Prioritize Approved Tasks for withdrawal-eligible BCP, protect your 7-day check-in streak, and double-check reference IDs before submitting."
+                tip = "Approved Tasks grow withdrawal-eligible BCP, Daily Starter GP lets you enter Ludo Contests free every day, and Referral invites build bonus rewards."
             )
         }
     }
 }
 
 @Composable
-private fun QuickActionTile(
+private fun QuickAction3dTile(
     icon: ImageVector,
     label: String,
     badge: String,
@@ -728,33 +762,26 @@ private fun QuickActionTile(
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
-    val motionEnabled = rememberMotionEnabled()
-    val interaction = remember { MutableInteractionSource() }
-    Surface(
-        color = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(18.dp),
-        tonalElevation = 1.dp,
-        modifier = modifier
-            .height(108.dp)
-            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(18.dp))
-            .pressableScale(interaction, motionEnabled = motionEnabled)
-            .clip(RoundedCornerShape(18.dp))
-            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
+    Arena3dCard(
+        modifier = modifier.height(114.dp),
+        cornerRadius = 20.dp,
+        elevation = 5.dp,
+        accentColor = accent,
+        contentPadding = PaddingValues(10.dp),
+        onClick = onClick
     ) {
         Column(
-            modifier = Modifier.padding(10.dp),
+            modifier = Modifier.fillMaxSize(),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(CircleShape)
-                    .background(accent.copy(alpha = 0.14f)),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(icon, contentDescription = label, tint = accent, modifier = Modifier.size(20.dp))
-            }
+            Arena3dIconBadge(
+                icon = icon,
+                accent = accent,
+                contentDescription = label,
+                size = 40.dp,
+                iconSize = 20.dp
+            )
             Spacer(Modifier.height(6.dp))
             Text(
                 text = label,

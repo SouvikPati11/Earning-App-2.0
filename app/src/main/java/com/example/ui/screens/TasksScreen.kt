@@ -1,7 +1,5 @@
 package com.example.ui.screens
 
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -48,11 +46,14 @@ import com.example.data.model.SubmissionStatus
 import com.example.data.model.TaskLifecycleStatus
 import com.example.data.model.TaskSubmission
 import com.example.domain.TaskFilterLogic
+import com.example.ui.components.Arena3dCard
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.ShimmerPlaceholder
 import com.example.ui.components.StatusPill
+import com.example.ui.components.Tactile3dButton
 import com.example.ui.components.formatTimestamp
+import com.example.ui.theme.BrandBlueSkirt
 import com.example.ui.theme.EmeraldPrimary
 
 private enum class TaskFilter(val label: String) {
@@ -159,70 +160,70 @@ fun TasksScreen(
                     items(availableTasks, key = { it.id }) { task ->
                         val lifecycleStatus = TaskFilterLogic.classifyTaskStatus(task.id, submissions)
                         val wasRejected = lifecycleStatus == TaskLifecycleStatus.REJECTED
-                        Surface(
-                            color = MaterialTheme.colorScheme.surface,
-                            shape = RoundedCornerShape(18.dp),
-                            tonalElevation = 1.dp,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(18.dp))
-                                .clickable(enabled = tasksEnabled) { activeTask = task }
-                                .testTag("task_card_${task.id}")
+                        Arena3dCard(
+                            cornerRadius = 20.dp,
+                            elevation = 5.dp,
+                            accentColor = MaterialTheme.colorScheme.primary,
+                            contentPadding = PaddingValues(16.dp),
+                            enabled = tasksEnabled,
+                            onClick = { activeTask = task },
+                            modifier = Modifier.testTag("task_card_${task.id}")
                         ) {
-                            Column(modifier = Modifier.padding(16.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        StatusPill(
-                                            text = task.category,
-                                            containerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                                            contentColor = MaterialTheme.colorScheme.onTertiaryContainer
-                                        )
-                                        if (wasRejected) {
-                                            StatusPill(
-                                                text = "RETRY ALLOWED",
-                                                containerColor = MaterialTheme.colorScheme.errorContainer,
-                                                contentColor = MaterialTheme.colorScheme.onErrorContainer
-                                            )
-                                        }
-                                    }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     StatusPill(
-                                        text = "+${task.rewardBcp} BCP",
-                                        containerColor = MaterialTheme.colorScheme.primaryContainer,
-                                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                        text = task.category,
+                                        containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                                        contentColor = MaterialTheme.colorScheme.onTertiaryContainer
                                     )
-                                }
-                                Spacer(Modifier.height(10.dp))
-                                Text(task.title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                                Spacer(Modifier.height(4.dp))
-                                Text(
-                                    text = task.description,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Spacer(Modifier.height(10.dp))
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = if (task.withdrawableEligible) "Withdrawal Eligible" else "In-App Bonus",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = EmeraldPrimary,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                    Button(
-                                        onClick = { activeTask = task },
-                                        enabled = tasksEnabled,
-                                        shape = RoundedCornerShape(12.dp)
-                                    ) {
-                                        Text(if (wasRejected) "Resubmit" else "View & Submit")
+                                    if (wasRejected) {
+                                        StatusPill(
+                                            text = "RETRY ALLOWED",
+                                            containerColor = MaterialTheme.colorScheme.errorContainer,
+                                            contentColor = MaterialTheme.colorScheme.onErrorContainer
+                                        )
                                     }
                                 }
+                                StatusPill(
+                                    text = "+${task.rewardBcp} BCP",
+                                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                            }
+                            Spacer(Modifier.height(10.dp))
+                            Text(task.title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = task.description,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(Modifier.height(12.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = if (task.withdrawableEligible) "Withdrawal Eligible" else "In-App Bonus",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = EmeraldPrimary,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Tactile3dButton(
+                                    text = if (wasRejected) "Resubmit" else "View & Submit",
+                                    onClick = { activeTask = task },
+                                    enabled = tasksEnabled,
+                                    containerColor = MaterialTheme.colorScheme.primary,
+                                    skirtColor = BrandBlueSkirt,
+                                    height = 42.dp,
+                                    cornerRadius = 12.dp,
+                                    modifier = Modifier.width(156.dp)
+                                )
                             }
                         }
                     }
@@ -366,15 +367,12 @@ private fun SubmissionCard(
         SubmissionStatus.REJECTED.name -> MaterialTheme.colorScheme.errorContainer to MaterialTheme.colorScheme.onErrorContainer
         else -> MaterialTheme.colorScheme.secondaryContainer to MaterialTheme.colorScheme.onSecondaryContainer
     }
-    Surface(
-        color = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(16.dp),
-        tonalElevation = 1.dp,
-        modifier = Modifier
-            .fillMaxWidth()
-            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(16.dp))
+    Arena3dCard(
+        cornerRadius = 18.dp,
+        elevation = 4.dp,
+        contentPadding = PaddingValues(14.dp)
     ) {
-        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,

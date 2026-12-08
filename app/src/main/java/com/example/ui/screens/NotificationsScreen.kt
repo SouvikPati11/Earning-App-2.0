@@ -5,8 +5,6 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -19,7 +17,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.DoneAll
@@ -28,7 +25,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -46,10 +42,13 @@ import androidx.core.content.ContextCompat
 import com.example.core.UserPreferences
 import com.example.data.model.Announcement
 import com.example.data.model.UserNotification
+import com.example.ui.components.Arena3dCard
+import com.example.ui.components.Arena3dIconBadge
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.StatusPill
 import com.example.ui.components.formatTimestamp
+import com.example.ui.theme.GoldDeepLight
 
 @Composable
 fun NotificationsScreen(
@@ -100,21 +99,20 @@ fun NotificationsScreen(
 
         if (!permissionGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             item {
-                Surface(
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.fillMaxWidth()
+                Arena3dCard(
+                    cornerRadius = 18.dp,
+                    elevation = 4.dp,
+                    containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
+                    contentPadding = PaddingValues(14.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(Icons.Filled.NotificationsActive, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Arena3dIconBadge(icon = Icons.Filled.NotificationsActive, accent = MaterialTheme.colorScheme.primary)
                         Spacer(Modifier.width(10.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text("Enable Push Alerts", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                             Text("Stay notified on check-in streaks, task approvals, withdrawals, and Ludo invites.", style = MaterialTheme.typography.bodyMedium)
                         }
+                        Spacer(Modifier.width(8.dp))
                         Button(onClick = { permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }) {
                             Text("Allow")
                         }
@@ -126,15 +124,15 @@ fun NotificationsScreen(
         if (announcements.isNotEmpty()) {
             item { SectionHeader(title = "App Announcements") }
             items(announcements, key = { it.id }) { ann ->
-                Surface(
-                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .border(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.25f), RoundedCornerShape(16.dp))
+                Arena3dCard(
+                    cornerRadius = 18.dp,
+                    elevation = 4.dp,
+                    accentColor = GoldDeepLight,
+                    containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.62f),
+                    contentPadding = PaddingValues(14.dp)
                 ) {
-                    Row(modifier = Modifier.padding(14.dp), verticalAlignment = Alignment.Top) {
-                        Icon(Icons.Filled.Campaign, contentDescription = null, tint = MaterialTheme.colorScheme.onSecondaryContainer)
+                    Row(verticalAlignment = Alignment.Top) {
+                        Arena3dIconBadge(icon = Icons.Filled.Campaign, accent = GoldDeepLight, size = 38.dp, iconSize = 18.dp)
                         Spacer(Modifier.width(10.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Row(
@@ -168,19 +166,17 @@ fun NotificationsScreen(
             }
         } else {
             items(notifications, key = { it.id }) { notif ->
-                Surface(
-                    color = if (notif.read) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f),
-                    shape = RoundedCornerShape(16.dp),
-                    tonalElevation = if (notif.read) 1.dp else 2.dp,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(16.dp))
-                        .clickable {
-                            if (!notif.read) onMarkRead(notif.id)
-                            if (notif.deepLinkRoute.isNotBlank()) onDeepLink(notif.deepLinkRoute)
-                        }
+                Arena3dCard(
+                    cornerRadius = 18.dp,
+                    elevation = if (notif.read) 3.dp else 6.dp,
+                    containerColor = if (notif.read) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.3f),
+                    contentPadding = PaddingValues(14.dp),
+                    onClick = {
+                        if (!notif.read) onMarkRead(notif.id)
+                        if (notif.deepLinkRoute.isNotBlank()) onDeepLink(notif.deepLinkRoute)
+                    }
                 ) {
-                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -205,15 +201,12 @@ fun NotificationsScreen(
         item {
             SectionHeader(title = "Notification Preferences")
             Spacer(Modifier.height(8.dp))
-            Surface(
-                color = MaterialTheme.colorScheme.surface,
-                shape = RoundedCornerShape(18.dp),
-                tonalElevation = 1.dp,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(18.dp))
+            Arena3dCard(
+                cornerRadius = 20.dp,
+                elevation = 4.dp,
+                contentPadding = PaddingValues(14.dp)
             ) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     PrefToggleRow("Daily Check-in Reminders", preferences.notifyCheckinReminders, "pref_checkin_reminders") {
                         onUpdatePrefs(null, null, null, null, it)
                     }

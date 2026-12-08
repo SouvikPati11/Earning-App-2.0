@@ -17,11 +17,13 @@ enum class AdminRoleType { SUPER_ADMIN, MODERATOR, FINANCE_ADMIN }
 enum class TransactionType {
     CREDIT, DEBIT, REVERSAL, ADJUSTMENT,
     WITHDRAWAL_RESERVE, WITHDRAWAL_RELEASE, WITHDRAWAL_PAID,
-    LUDO_ENTRY, LUDO_REWARD
+    LUDO_ENTRY, LUDO_REWARD,
+    GAME_POINTS_CREDIT, GAME_POINTS_DEBIT
 }
 enum class TransactionSource {
     DAILY_CHECKIN, SCRATCH_CARD, SPIN_WHEEL, TASK_REWARD,
-    ADMOB_REWARD, WITHDRAWAL, LUDO_MATCH, ADMIN_ADJUSTMENT, CAMPAIGN
+    ADMOB_REWARD, WITHDRAWAL, LUDO_MATCH, ADMIN_ADJUSTMENT, CAMPAIGN,
+    REFERRAL_BONUS, REMOVE_ADS, GAME_POINTS_BONUS
 }
 enum class TransactionStatus { PENDING, COMPLETED, REVERSED, FAILED }
 enum class SubmissionStatus { PENDING, APPROVED, REJECTED }
@@ -54,6 +56,10 @@ data class UserProfile(
     val photoUrl: String = "",
     val fcmToken: String = "",
     val referralCode: String = "",
+    val referredBy: String = "",
+    val referredByCode: String = "",
+    val referralCount: Long = 0L,
+    val removeAdsUnlocked: Boolean = false,
     val accountStatus: String = AccountStatus.ACTIVE.name,
     val ludoWins: Long = 0L,
     val ludoMatchesPlayed: Long = 0L,
@@ -85,6 +91,7 @@ data class BcpWallet(
     val totalBalance: Long = 0L,
     val eligibleBalance: Long = 0L,
     val nonCashableBalance: Long = 0L,
+    val gamePointsBalance: Long = 0L,
     val pendingReserved: Long = 0L,
     val lifetimeEarned: Long = 0L,
     val lifetimeWithdrawn: Long = 0L,
@@ -100,6 +107,7 @@ data class WalletTransaction(
     val source: String = TransactionSource.DAILY_CHECKIN.name,
     val amount: Long = 0L,
     val withdrawableEligible: Boolean = false,
+    val currencyBucket: String = "BCP",
     val status: String = TransactionStatus.COMPLETED.name,
     val description: String = "",
     val referenceId: String = "",
@@ -158,6 +166,9 @@ data class RewardConfig(
     val withdrawableEligible: Boolean = false,
     val baseRewardBcp: Long = 20L,
     val streakBonusBcp: Long = 5L,
+    val requireRewardedAd: Boolean = false,
+    val cooldownMinutes: Long = 0L,
+    val perUserTotalLimit: Long = 0L,
     val optionsJson: String = "",
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
@@ -401,29 +412,79 @@ data class WithdrawalSettingsPayload(
     }
 }
 
+@Keep
+@IgnoreExtraProperties
+data class ReferralRecord(
+    @DocumentId val id: String = "",
+    val referrerUserId: String = "",
+    val referredUserId: String = "",
+    val referredUserName: String = "",
+    val referralCode: String = "",
+    val referrerRewardBcp: Long = 0L,
+    val refereeRewardBcp: Long = 0L,
+    val withdrawableEligible: Boolean = false,
+    val status: String = "CREDITED",
+    @ServerTimestamp val createdAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class ReferralCodeIndex(
+    @DocumentId val id: String = "",
+    val referralCode: String = "",
+    val userId: String = "",
+    val displayName: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null
+)
+
 @Serializable
 data class AdMobSettingsPayload(
     val adsEnabled: Boolean = true,
     val bannerEnabled: Boolean = true,
+    val homeBannerEnabled: Boolean = true,
+    val earnBannerEnabled: Boolean = true,
     val interstitialEnabled: Boolean = true,
+    val ludoInterstitialEnabled: Boolean = true,
     val rewardedUnitId: String = "",
     val bannerUnitId: String = "",
     val interstitialUnitId: String = "",
     val rewardBcpPerAd: Long = 20L,
-    val dailyAdLimit: Long = 5L
+    val dailyAdLimit: Long = 5L,
+    val perUserTotalAdLimit: Long = 0L
 )
 
 @Serializable
 data class LudoSettingsPayload(
+    val contestModeEnabled: Boolean = true,
     val freePlayEnabled: Boolean = true,
-    val entryFeesEnabled: Boolean = false,
+    val entryFeesEnabled: Boolean = true,
     val twoPlayerEnabled: Boolean = true,
     val threePlayerEnabled: Boolean = true,
     val fourPlayerEnabled: Boolean = true,
-    val defaultEntryFeeBcp: Long = 0L,
-    val defaultWinRewardBcp: Long = 25L,
+    val defaultEntryFeeBcp: Long = 10L,
+    val defaultWinRewardBcp: Long = 20L,
+    val threePlayerWinRewardGp: Long = 30L,
+    val fourPlayerWinRewardGp: Long = 40L,
+    val dailyStarterGamePoints: Long = 25L,
     val extraTurnOnCapture: Boolean = true,
     val extraTurnOnSix: Boolean = true
+)
+
+@Serializable
+data class ReferralSettingsPayload(
+    val enabled: Boolean = true,
+    val referrerRewardBcp: Long = 30L,
+    val refereeRewardBcp: Long = 20L,
+    val rewardWithdrawableEligible: Boolean = false,
+    val maxReferralsPerUser: Long = 25L
+)
+
+@Serializable
+data class RemoveAdsSettingsPayload(
+    val enabled: Boolean = true,
+    val unlockCostBcp: Long = 500L,
+    val allowSelfUnlockWithBcp: Boolean = true,
+    val featureDescription: String = "Removes passive Banner & Interstitial ads across BCP Arena. Rewarded Video bonuses remain optional."
 )
 
 @Serializable
@@ -443,6 +504,8 @@ data class AppConfigPayload(
     val tasksEnabled: Boolean = true,
     val adsEnabled: Boolean = true,
     val withdrawalsEnabled: Boolean = true,
-    val ludoEnabled: Boolean = true
+    val ludoEnabled: Boolean = true,
+    val referralsEnabled: Boolean = true
 )
+
 

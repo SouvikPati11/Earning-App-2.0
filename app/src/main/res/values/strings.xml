@@ -6,4 +6,27 @@
     <string name="wallet_title">BCP Wallet</string>
     <string name="admob_compliance_note">Watch Ad rewards grant non-cashable in-app BCP for entertainment &amp; arena play only and cannot be withdrawn or converted.</string>
     <string name="student_tagline">Learn, Play &amp; Earn Rewards</string>
+    <string name="game_points_note">Game Points are exclusively for Ludo contests and never convert to withdrawable cash or BCP.</string>
+    <string name="auth_brand_bcp">BCP</string>
+    <string name="auth_brand_arena">Arena</string>
+    <string name="auth_headline_prefix">Learn, Play &amp; </string>
+    <string name="auth_headline_highlight">Earn Rewards</string>
+    <string name="auth_subheadline">Complete Tasks • Play Games • Get BCP Points</string>
+    <string name="auth_badge_earn_more">Earn More</string>
+    <string name="auth_badge_play_win">Play &amp; Win</string>
+    <string name="auth_feature_daily_rewards">Daily\nRewards</string>
+    <string name="auth_feature_fun_games">Fun\nGames</string>
+    <string name="auth_feature_exciting_tasks">Exciting\nTasks</string>
+    <string name="auth_feature_your_wallet">Your\nWallet</string>
+    <string name="auth_security_note">Your data is safe and secure with us</string>
+    <string name="auth_legal_prefix">By continuing, you agree to our</string>
+    <string name="auth_legal_terms">Terms of Service</string>
+    <string name="auth_legal_and"> and </string>
+    <string name="auth_legal_privacy">Privacy Policy</string>
+    <string name="auth_footer_tagline">Your Student Rewards Platform</string>
+    <string name="auth_checking_session">Checking Google Session...</string>
+    <string name="auth_opening_google">Opening Google Account...</string>
+    <string name="auth_retry">Retry</string>
+    <string name="auth_legal_close">Close</string>
+    <string name="auth_hero_cd">Happy student holding a smartphone surrounded by reward coins, trophy, and gift box</string>
 </resources>

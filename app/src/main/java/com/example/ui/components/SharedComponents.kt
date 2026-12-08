@@ -52,6 +52,9 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.example.R
 import com.example.data.model.BcpWallet
 import com.example.ui.theme.EmeraldBright
+import com.example.ui.theme.EmeraldSkirt
+import com.example.ui.theme.GamePointsTeal
+import com.example.ui.theme.GamePointsTealBright
 import com.example.ui.theme.GoldAccent
 import com.example.ui.theme.IndigoAccentDark
 import com.example.ui.theme.WalletNavyEnd
@@ -93,32 +96,55 @@ fun BcpWalletHeroCard(
         formatBcp(animatedTotal.toLong())
     }
 
-    val earnInteraction = remember { MutableInteractionSource() }
-    val withdrawInteraction = remember { MutableInteractionSource() }
+    val shape = RoundedCornerShape(28.dp)
 
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .shadow(10.dp, RoundedCornerShape(26.dp), ambientColor = WalletNavyMid.copy(alpha = 0.25f))
-            .clip(RoundedCornerShape(26.dp))
+            .shadow(
+                elevation = 14.dp,
+                shape = shape,
+                ambientColor = WalletNavyMid.copy(alpha = 0.35f),
+                spotColor = EmeraldBright.copy(alpha = 0.25f)
+            )
+            .clip(shape)
             .background(
                 Brush.linearGradient(
                     colors = listOf(WalletNavyStart, WalletNavyMid, WalletNavyEnd)
                 )
             )
             .border(
-                width = 1.dp,
+                width = 1.25.dp,
                 brush = Brush.linearGradient(
                     colors = listOf(
-                        Color.White.copy(alpha = 0.22f),
-                        EmeraldBright.copy(alpha = 0.45f)
+                        Color.White.copy(alpha = 0.42f),
+                        EmeraldBright.copy(alpha = 0.45f),
+                        Color.White.copy(alpha = 0.14f)
                     )
                 ),
-                shape = RoundedCornerShape(26.dp)
+                shape = shape
             )
-            .padding(20.dp)
     ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
+        // Subtle 3D vault specular reflection orb in top-right
+        Box(
+            modifier = Modifier
+                .size(160.dp)
+                .align(Alignment.TopEnd)
+                .background(
+                    Brush.radialGradient(
+                        colors = listOf(
+                            Color.White.copy(alpha = 0.14f),
+                            Color.Transparent
+                        )
+                    )
+                )
+        )
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(20.dp)
+        ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -127,9 +153,17 @@ fun BcpWalletHeroCard(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
                         modifier = Modifier
-                            .size(40.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(Color.White.copy(alpha = 0.14f)),
+                            .size(42.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(
+                                Brush.linearGradient(
+                                    colors = listOf(
+                                        Color.White.copy(alpha = 0.22f),
+                                        Color.White.copy(alpha = 0.08f)
+                                    )
+                                )
+                            )
+                            .border(1.dp, Color.White.copy(alpha = 0.28f), RoundedCornerShape(14.dp)),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
@@ -142,14 +176,14 @@ fun BcpWalletHeroCard(
                     Spacer(Modifier.width(12.dp))
                     Column {
                         Text(
-                            text = "BCP STUDENT WALLET",
+                            text = "BCP 3D VAULT",
                             style = MaterialTheme.typography.labelMedium,
                             color = Color(0xFFBFDBFE)
                         )
                         Text(
-                            text = "Auditable Unified Ledger",
+                            text = "Auditable Student Ledger",
                             style = MaterialTheme.typography.bodyMedium,
-                            color = Color.White.copy(alpha = 0.88f)
+                            color = Color.White.copy(alpha = 0.85f)
                         )
                     }
                 }
@@ -175,23 +209,58 @@ fun BcpWalletHeroCard(
                 }
             }
 
-            Spacer(Modifier.height(18.dp))
+            Spacer(Modifier.height(16.dp))
 
-            Row(verticalAlignment = Alignment.Bottom) {
-                Text(
-                    text = displayTotal,
-                    style = MaterialTheme.typography.displayLarge,
-                    color = Color.White,
-                    modifier = Modifier.testTag("wallet_total_balance")
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    text = "BCP",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = GoldAccent,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(bottom = 6.dp)
-                )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Bottom
+            ) {
+                Row(verticalAlignment = Alignment.Bottom) {
+                    Text(
+                        text = displayTotal,
+                        style = MaterialTheme.typography.displayLarge,
+                        color = Color.White,
+                        modifier = Modifier.testTag("wallet_total_balance")
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "BCP",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = GoldAccent,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(bottom = 6.dp)
+                    )
+                }
+
+                // Clearly separated Ludo Contest Game Points badge
+                Surface(
+                    color = GamePointsTeal.copy(alpha = 0.28f),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.border(
+                        1.dp,
+                        GamePointsTealBright.copy(alpha = 0.48f),
+                        RoundedCornerShape(14.dp)
+                    )
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        horizontalAlignment = Alignment.End
+                    ) {
+                        Text(
+                            text = "CONTEST POINTS",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = GamePointsTealBright
+                        )
+                        Text(
+                            text = "${formatBcp(wallet.gamePointsBalance)} GP",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.testTag("wallet_game_points_balance")
+                        )
+                    }
+                }
             }
 
             Spacer(Modifier.height(14.dp))
@@ -226,36 +295,29 @@ fun BcpWalletHeroCard(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Button(
+                Tactile3dButton(
+                    text = "Earn BCP",
+                    icon = Icons.Filled.Bolt,
                     onClick = onEarnClick,
-                    interactionSource = earnInteraction,
-                    shape = RoundedCornerShape(14.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = EmeraldBright,
-                        contentColor = Color(0xFF022C22)
-                    ),
+                    containerColor = EmeraldBright,
+                    contentColor = Color(0xFF022C22),
+                    skirtColor = EmeraldSkirt,
+                    height = 46.dp,
+                    cornerRadius = 14.dp,
                     modifier = Modifier
                         .weight(1f)
-                        .height(48.dp)
-                        .pressableScale(earnInteraction, motionEnabled = motionEnabled)
                         .testTag("hero_earn_button")
-                ) {
-                    Icon(Icons.Filled.Bolt, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Earn BCP", fontWeight = FontWeight.Bold)
-                }
+                )
                 OutlinedButton(
                     onClick = onWithdrawClick,
-                    interactionSource = withdrawInteraction,
                     shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.outlinedButtonColors(
                         contentColor = Color.White,
-                        containerColor = Color.White.copy(alpha = 0.08f)
+                        containerColor = Color.White.copy(alpha = 0.12f)
                     ),
                     modifier = Modifier
                         .weight(1f)
-                        .height(48.dp)
-                        .pressableScale(withdrawInteraction, motionEnabled = motionEnabled)
+                        .height(50.dp)
                         .testTag("hero_withdraw_button")
                 ) {
                     Icon(Icons.Filled.ArrowOutward, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -276,8 +338,8 @@ private fun WalletMetricChip(
 ) {
     Surface(
         color = Color.White.copy(alpha = 0.10f),
-        shape = RoundedCornerShape(12.dp),
-        modifier = modifier
+        shape = RoundedCornerShape(14.dp),
+        modifier = modifier.border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(14.dp))
     ) {
         Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
             Text(

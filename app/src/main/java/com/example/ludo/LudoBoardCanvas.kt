@@ -18,6 +18,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -27,9 +28,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Casino
+import androidx.compose.material.icons.filled.EmojiEvents
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -56,12 +60,28 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.model.LudoMode
+import com.example.ui.components.Arena3dCard
+import com.example.ui.components.Arena3dIconBadge
 import com.example.ui.components.ArenaFeedback
 import com.example.ui.components.StatusPill
+import com.example.ui.components.Tactile3dButton
 import com.example.ui.components.rememberMotionEnabled
+import com.example.ui.theme.BrandBlueSkirt
+import com.example.ui.theme.EmeraldBright
+import com.example.ui.theme.EmeraldSkirt
+import com.example.ui.theme.GoldAccent
+import com.example.ui.theme.GoldSkirt
 import com.example.ui.theme.LudoBlue
+import com.example.ui.theme.LudoBoardFrameBottom
+import com.example.ui.theme.LudoBoardFrameTop
+import com.example.ui.theme.LudoBoardTrimGold
+import com.example.ui.theme.LudoDiceBottom
+import com.example.ui.theme.LudoDiceTop
 import com.example.ui.theme.LudoGreen
+import com.example.ui.theme.LudoPipInk
 import com.example.ui.theme.LudoRed
+import com.example.ui.theme.LudoTileDark
+import com.example.ui.theme.LudoTileHighlight
 import com.example.ui.theme.LudoYellow
 import kotlin.math.cos
 import kotlin.math.hypot
@@ -94,7 +114,6 @@ fun LudoBoardView(
     val activeTokens = tokens[activeUid] ?: emptyList()
     val legalIndices = if (isMyTurn && awaitingMove) LudoEngine.legalTokenIndices(activeTokens, lastDiceValue) else emptyList()
 
-    // Trigger subtle audio/vibration feedback on match win
     LaunchedEffect(winnerName) {
         if (!winnerName.isNullOrBlank()) {
             ArenaFeedback.playTone(context, soundEnabled, ArenaFeedback.CueType.WIN)
@@ -112,7 +131,6 @@ fun LudoBoardView(
         ).value
     } else 1f
 
-    // Smoothly interpolated visual grid coordinates for every token on the board
     val animatedCoords: Map<Pair<Int, Int>, Pair<Float, Float>> = buildMap {
         playerIds.forEachIndexed { pIdx, uid ->
             val seat = seats.getOrElse(pIdx) { pIdx }
@@ -142,7 +160,7 @@ fun LudoBoardView(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Player Turn Roster
+        // 3D Player Turn Roster + Home Progress Pips
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -150,52 +168,124 @@ fun LudoBoardView(
             playerIds.forEachIndexed { idx, uid ->
                 val seatColor = SEAT_COLORS[seats.getOrElse(idx) { idx } % 4]
                 val isTurn = idx == currentTurnIndex && winnerName == null
+                val homeCount = (tokens[uid] ?: emptyList()).count { it == LudoEngine.HOME_GOAL }
                 Surface(
-                    color = if (isTurn) seatColor.copy(alpha = 0.22f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                    shape = RoundedCornerShape(12.dp),
+                    color = if (isTurn) seatColor.copy(alpha = 0.20f) else MaterialTheme.colorScheme.surface,
+                    shape = RoundedCornerShape(14.dp),
+                    shadowElevation = if (isTurn) 6.dp else 1.dp,
                     modifier = Modifier
                         .weight(1f)
                         .border(
-                            width = if (isTurn) 1.5.dp else 0.5.dp,
-                            color = if (isTurn) seatColor else MaterialTheme.colorScheme.outline.copy(alpha = 0.4f),
-                            shape = RoundedCornerShape(12.dp)
+                            width = if (isTurn) 1.75.dp else 0.75.dp,
+                            color = if (isTurn) seatColor else MaterialTheme.colorScheme.outline.copy(alpha = 0.55f),
+                            shape = RoundedCornerShape(14.dp)
                         )
                 ) {
                     Column(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Text(
                             text = playerNames[uid] ?: "P${idx + 1}",
                             style = MaterialTheme.typography.labelLarge,
                             color = if (isTurn) seatColor else MaterialTheme.colorScheme.onSurface,
+                            fontWeight = if (isTurn) FontWeight.Bold else FontWeight.SemiBold,
                             maxLines = 1
                         )
-                        val homeCount = (tokens[uid] ?: emptyList()).count { it == LudoEngine.HOME_GOAL }
+                        Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                            repeat(4) { pip ->
+                                Box(
+                                    modifier = Modifier
+                                        .size(7.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            if (pip < homeCount) seatColor else MaterialTheme.colorScheme.surfaceVariant
+                                        )
+                                        .border(
+                                            0.5.dp,
+                                            if (pip < homeCount) seatColor else MaterialTheme.colorScheme.outline,
+                                            CircleShape
+                                        )
+                                )
+                            }
+                        }
                         Text(
-                            text = "$homeCount/4 Home",
+                            text = if (isTurn) "ACTIVE TURN" else "$homeCount/4 Home",
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = if (isTurn) seatColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1
                         )
                     }
                 }
             }
         }
 
-        // Ludo Board Canvas
+        // 3D Victory Podium Banner
+        AnimatedVisibility(visible = !winnerName.isNullOrBlank(), enter = fadeIn(), exit = fadeOut()) {
+            Arena3dCard(
+                accentColor = GoldAccent,
+                containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                contentPadding = PaddingValues(14.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Arena3dIconBadge(
+                        icon = Icons.Filled.EmojiEvents,
+                        accent = GoldAccent,
+                        contentDescription = "Winner Trophy",
+                        size = 48.dp,
+                        iconSize = 26.dp
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "ARENA CHAMPION",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = GoldSkirt,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "${winnerName ?: "Winner"} claimed victory!",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                    }
+                }
+            }
+        }
+
+        // 3D Sculpted Ludo Tabletop Board
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(1f)
-                .shadow(14.dp, RoundedCornerShape(22.dp))
-                .clip(RoundedCornerShape(22.dp))
+                .shadow(
+                    elevation = 18.dp,
+                    shape = RoundedCornerShape(26.dp),
+                    ambientColor = LudoBoardTrimGold.copy(alpha = 0.25f),
+                    spotColor = LudoBoardFrameBottom.copy(alpha = 0.55f)
+                )
+                .clip(RoundedCornerShape(26.dp))
                 .background(
-                    Brush.linearGradient(
-                        listOf(Color(0xFF151E33), Color(0xFF0A101E))
+                    Brush.verticalGradient(
+                        listOf(LudoBoardFrameTop, LudoBoardFrameBottom)
                     )
                 )
-                .border(2.dp, Color(0xFFF5B700).copy(alpha = 0.48f), RoundedCornerShape(22.dp))
-                .padding(8.dp)
+                .border(
+                    width = 2.5.dp,
+                    brush = Brush.linearGradient(
+                        listOf(
+                            LudoBoardTrimGold.copy(alpha = 0.78f),
+                            LudoBoardTrimGold.copy(alpha = 0.28f),
+                            LudoBoardTrimGold.copy(alpha = 0.65f)
+                        )
+                    ),
+                    shape = RoundedCornerShape(26.dp)
+                )
+                .padding(10.dp)
         ) {
             Canvas(
                 modifier = Modifier
@@ -248,7 +338,7 @@ fun LudoBoardView(
                         val isLegal = (pIdx == currentTurnIndex) && (tIdx in legalIndices)
                         draw3dToken(
                             center = center,
-                            radius = cell * 0.38f,
+                            radius = cell * 0.39f,
                             color = baseColor,
                             isLegal = isLegal,
                             pulse = pulse
@@ -259,16 +349,11 @@ fun LudoBoardView(
         }
 
         // Capture / Extra-Turn Callout & 3D Dice Controls
-        Surface(
-            color = MaterialTheme.colorScheme.surface,
-            shape = RoundedCornerShape(18.dp),
-            tonalElevation = 2.dp,
-            modifier = Modifier.fillMaxWidth()
+        Arena3dCard(
+            accentColor = SEAT_COLORS[seats.getOrElse(currentTurnIndex) { 0 } % 4],
+            contentPadding = PaddingValues(14.dp)
         ) {
-            Column(
-                modifier = Modifier.padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 AnimatedVisibility(visible = isCaptureOrBonusEvent && winnerName == null, enter = fadeIn(), exit = fadeOut()) {
                     StatusPill(
                         text = if (statusMessage.contains("CAPTURED", ignoreCase = true)) {
@@ -286,7 +371,8 @@ fun LudoBoardView(
                 Text(
                     text = winnerName?.let { "$it won the match!" } ?: statusMessage,
                     style = MaterialTheme.typography.titleMedium,
-                    color = if (winnerName != null) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurface
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (winnerName != null) EmeraldBright else MaterialTheme.colorScheme.onSurface
                 )
 
                 Row(
@@ -314,44 +400,43 @@ fun LudoBoardView(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 legalIndices.forEach { tIdx ->
-                                    Button(
+                                    Tactile3dButton(
+                                        text = "#${tIdx + 1}",
                                         onClick = {
                                             ArenaFeedback.playTone(context, soundEnabled, ArenaFeedback.CueType.MOVE)
                                             ArenaFeedback.vibrate(context, hapticsEnabled)
                                             onSelectToken(tIdx)
                                         },
-                                        shape = RoundedCornerShape(12.dp),
+                                        containerColor = EmeraldBright,
+                                        contentColor = LudoPipInk,
+                                        skirtColor = EmeraldSkirt,
+                                        height = 46.dp,
+                                        cornerRadius = 12.dp,
                                         modifier = Modifier
                                             .weight(1f)
-                                            .height(48.dp)
                                             .testTag("ludo_move_token_$tIdx")
-                                    ) {
-                                        Text("#${tIdx + 1}", fontWeight = FontWeight.Bold)
-                                    }
+                                    )
                                 }
                             }
                         } else {
-                            Button(
+                            Tactile3dButton(
+                                text = if (isMyTurn) "Roll 3D Dice" else "Waiting for Turn...",
+                                icon = if (isMyTurn) Icons.Filled.Casino else null,
                                 onClick = {
                                     ArenaFeedback.playTone(context, soundEnabled, ArenaFeedback.CueType.DICE)
                                     ArenaFeedback.vibrate(context, hapticsEnabled)
                                     onRollDice()
                                 },
                                 enabled = isMyTurn && !awaitingMove,
-                                shape = RoundedCornerShape(14.dp),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = MaterialTheme.colorScheme.primary
-                                ),
+                                containerColor = MaterialTheme.colorScheme.primary,
+                                contentColor = MaterialTheme.colorScheme.onPrimary,
+                                skirtColor = BrandBlueSkirt,
+                                height = 48.dp,
+                                cornerRadius = 14.dp,
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(50.dp)
                                     .testTag("ludo_roll_dice_button")
-                            ) {
-                                Text(
-                                    text = if (isMyTurn) "Roll Dice" else "Waiting for Turn...",
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
+                            )
                         }
                     }
                 }
@@ -373,35 +458,34 @@ private fun Dice3DView(
         label = "dice_spin"
     )
     val bounce by animateFloatAsState(
-        targetValue = if (enabled) 1.05f else 1f,
+        targetValue = if (enabled) 1.07f else 1f,
         animationSpec = if (motionEnabled) spring(dampingRatio = 0.55f, stiffness = 320f) else tween(0),
         label = "dice_scale"
     )
 
     Box(
         modifier = Modifier
-            .size(56.dp)
+            .size(58.dp)
             .scale(bounce)
             .rotate(spin)
-            .shadow(8.dp, RoundedCornerShape(14.dp))
-            .clip(RoundedCornerShape(14.dp))
+            .shadow(10.dp, RoundedCornerShape(16.dp), ambientColor = LudoBoardTrimGold.copy(alpha = 0.45f))
+            .clip(RoundedCornerShape(16.dp))
             .background(
                 Brush.linearGradient(
-                    listOf(Color(0xFFFFFBEB), Color(0xFFE2E8F0))
+                    listOf(LudoDiceTop, LudoDiceBottom)
                 )
             )
             .border(
-                2.dp,
-                if (enabled) Color(0xFFF5B700) else Color(0xFF94A3B8),
-                RoundedCornerShape(14.dp)
+                2.2.dp,
+                if (enabled) LudoBoardTrimGold else MaterialTheme.colorScheme.outline,
+                RoundedCornerShape(16.dp)
             )
             .clickable(enabled = enabled, onClick = onClick)
             .testTag("ludo_dice_box"),
         contentAlignment = Alignment.Center
     ) {
         Canvas(modifier = Modifier.fillMaxSize().padding(10.dp)) {
-            val pipColor = Color(0xFF0F172A)
-            val r = size.minDimension * 0.12f
+            val r = size.minDimension * 0.125f
             val l = size.width * 0.2f
             val c = size.width * 0.5f
             val ri = size.width * 0.8f
@@ -419,7 +503,12 @@ private fun Dice3DView(
                 else -> listOf(Offset(c, m))
             }
             pips.forEach { pt ->
-                drawCircle(color = pipColor, radius = r, center = pt)
+                drawCircle(
+                    color = Color.White.copy(alpha = 0.7f),
+                    radius = r,
+                    center = Offset(pt.x + 0.8f, pt.y + 1.2f)
+                )
+                drawCircle(color = LudoPipInk, radius = r, center = pt)
             }
         }
     }
@@ -434,24 +523,37 @@ private fun DrawScope.drawBoardBase(cell: Float) {
             if (inYard || inCenter) continue
 
             val tileColor = when {
-                (row == 7 && col in 1..5) || (row == 6 && col == 1) -> LudoRed.copy(alpha = 0.85f)
-                (col == 7 && row in 1..5) || (col == 8 && row == 1) -> LudoGreen.copy(alpha = 0.85f)
-                (row == 7 && col in 9..13) || (row == 8 && col == 13) -> LudoYellow.copy(alpha = 0.85f)
-                (col == 7 && row in 9..13) || (col == 6 && row == 13) -> LudoBlue.copy(alpha = 0.85f)
-                else -> Color(0xFF1E293B)
+                (row == 7 && col in 1..5) || (row == 6 && col == 1) -> LudoRed.copy(alpha = 0.88f)
+                (col == 7 && row in 1..5) || (col == 8 && row == 1) -> LudoGreen.copy(alpha = 0.88f)
+                (row == 7 && col in 9..13) || (row == 8 && col == 13) -> LudoYellow.copy(alpha = 0.88f)
+                (col == 7 && row in 9..13) || (col == 6 && row == 13) -> LudoBlue.copy(alpha = 0.88f)
+                else -> LudoTileDark
             }
 
+            val topLeft = Offset(col * cell + 1.2f, row * cell + 1.2f)
+            val tileSize = Size(cell - 2.4f, cell - 2.4f)
+            // Subtle 3D underside lip
             drawRoundRect(
-                color = tileColor,
-                topLeft = Offset(col * cell + 1f, row * cell + 1f),
-                size = Size(cell - 2f, cell - 2f),
-                cornerRadius = CornerRadius(4f, 4f)
+                color = Color.Black.copy(alpha = 0.45f),
+                topLeft = Offset(topLeft.x, topLeft.y + 1.6f),
+                size = tileSize,
+                cornerRadius = CornerRadius(5f, 5f)
             )
+            // Sculpted tile top face
             drawRoundRect(
-                color = Color(0xFF334155),
-                topLeft = Offset(col * cell + 1f, row * cell + 1f),
-                size = Size(cell - 2f, cell - 2f),
-                cornerRadius = CornerRadius(4f, 4f),
+                brush = Brush.verticalGradient(
+                    listOf(tileColor, tileColor.copy(alpha = 0.82f))
+                ),
+                topLeft = topLeft,
+                size = tileSize,
+                cornerRadius = CornerRadius(5f, 5f)
+            )
+            // Top-left bevel highlight
+            drawRoundRect(
+                color = LudoTileHighlight.copy(alpha = 0.7f),
+                topLeft = topLeft,
+                size = tileSize,
+                cornerRadius = CornerRadius(5f, 5f),
                 style = Stroke(width = 1f)
             )
         }
@@ -468,24 +570,37 @@ private fun DrawScope.drawYards(cell: Float) {
     yards.forEach { (x, y, col) ->
         drawRoundRect(
             brush = Brush.linearGradient(
-                listOf(col.copy(alpha = 0.9f), col.copy(alpha = 0.65f)),
+                listOf(col, col.copy(alpha = 0.68f)),
                 start = Offset(x, y),
                 end = Offset(x + 6f * cell, y + 6f * cell)
             ),
             topLeft = Offset(x + 2f, y + 2f),
             size = Size(6f * cell - 4f, 6f * cell - 4f),
-            cornerRadius = CornerRadius(18f, 18f)
+            cornerRadius = CornerRadius(20f, 20f)
         )
         drawRoundRect(
-            color = Color(0xFF0F172A),
-            topLeft = Offset(x + cell * 0.75f, y + cell * 0.75f),
-            size = Size(cell * 4.5f, cell * 4.5f),
-            cornerRadius = CornerRadius(14f, 14f)
+            color = Color.White.copy(alpha = 0.35f),
+            topLeft = Offset(x + 2f, y + 2f),
+            size = Size(6f * cell - 4f, 6f * cell - 4f),
+            cornerRadius = CornerRadius(20f, 20f),
+            style = Stroke(width = 1.5f)
+        )
+        // Recessed 3D yard basin
+        drawRoundRect(
+            color = LudoBoardFrameBottom,
+            topLeft = Offset(x + cell * 0.72f, y + cell * 0.72f),
+            size = Size(cell * 4.56f, cell * 4.56f),
+            cornerRadius = CornerRadius(15f, 15f)
         )
         val spots = listOf(1.9f to 1.9f, 3.7f to 1.9f, 1.9f to 3.7f, 3.7f to 3.7f)
         spots.forEach { (sx, sy) ->
             drawCircle(
-                color = col.copy(alpha = 0.28f),
+                color = Color.Black.copy(alpha = 0.4f),
+                radius = cell * 0.67f,
+                center = Offset(x + sx * cell, y + sy * cell + 2f)
+            )
+            drawCircle(
+                color = col.copy(alpha = 0.30f),
                 radius = cell * 0.65f,
                 center = Offset(x + sx * cell, y + sy * cell)
             )
@@ -493,7 +608,7 @@ private fun DrawScope.drawYards(cell: Float) {
                 color = col,
                 radius = cell * 0.65f,
                 center = Offset(x + sx * cell, y + sy * cell),
-                style = Stroke(width = 2f)
+                style = Stroke(width = 2.2f)
             )
         }
     }
@@ -520,10 +635,21 @@ private fun DrawScope.drawHomeTriangles(cell: Float) {
             lineTo(pts[2].x, pts[2].y)
             close()
         }
-        drawPath(p, color = col.copy(alpha = 0.88f))
+        drawPath(
+            p,
+            brush = Brush.radialGradient(
+                colors = listOf(col.copy(alpha = 0.96f), col.copy(alpha = 0.72f)),
+                center = Offset(cx, cy),
+                radius = cell * 2.2f
+            )
+        )
+        drawPath(p, color = Color.White.copy(alpha = 0.28f), style = Stroke(width = 1.2f))
     }
-    drawCircle(color = Color(0xFFF5B700), radius = cell * 0.42f, center = Offset(cx, cy))
-    drawCircle(color = Color(0xFF0F172A), radius = cell * 0.25f, center = Offset(cx, cy))
+    // 3D Gold Crown Center Medallion
+    drawCircle(color = Color.Black.copy(alpha = 0.45f), radius = cell * 0.46f, center = Offset(cx, cy + 2f))
+    drawCircle(color = LudoBoardTrimGold, radius = cell * 0.45f, center = Offset(cx, cy))
+    drawCircle(color = LudoBoardFrameBottom, radius = cell * 0.27f, center = Offset(cx, cy))
+    drawCircle(color = Color.White.copy(alpha = 0.55f), radius = cell * 0.12f, center = Offset(cx - cell * 0.08f, cy - cell * 0.08f))
 }
 
 private fun DrawScope.drawSafeStars(cell: Float) {
@@ -541,7 +667,7 @@ private fun DrawScope.drawSafeStars(cell: Float) {
             if (i == 0) starPath.moveTo(px, py) else starPath.lineTo(px, py)
         }
         starPath.close()
-        drawPath(starPath, color = Color.White.copy(alpha = 0.65f))
+        drawPath(starPath, color = Color.White.copy(alpha = 0.72f))
     }
 }
 
@@ -554,34 +680,49 @@ private fun DrawScope.draw3dToken(
 ) {
     if (isLegal) {
         drawCircle(
-            color = Color(0xFFF5B700).copy(alpha = 0.4f),
-            radius = radius * 1.45f * pulse,
+            color = LudoBoardTrimGold.copy(alpha = 0.44f),
+            radius = radius * 1.48f * pulse,
             center = center
         )
+        drawCircle(
+            color = Color.White.copy(alpha = 0.65f),
+            radius = radius * 1.24f * pulse,
+            center = center,
+            style = Stroke(width = 1.6f)
+        )
     }
+    // Soft tabletop drop shadow
     drawCircle(
-        color = Color.Black.copy(alpha = 0.55f),
-        radius = radius,
-        center = Offset(center.x + 2.5f, center.y + 4f)
+        color = Color.Black.copy(alpha = 0.58f),
+        radius = radius * 1.04f,
+        center = Offset(center.x + 2.5f, center.y + 4.5f)
     )
+    // Extruded porcelain pedestal rim
     drawCircle(
         color = Color.White,
         radius = radius,
         center = center
     )
+    // Jewel glossy 3D dome
     drawCircle(
         brush = Brush.radialGradient(
-            colors = listOf(Color.White.copy(alpha = 0.85f), color, color.copy(alpha = 0.7f)),
-            center = Offset(center.x - radius * 0.25f, center.y - radius * 0.25f),
-            radius = radius * 1.1f
+            colors = listOf(Color.White.copy(alpha = 0.92f), color, color.copy(alpha = 0.72f)),
+            center = Offset(center.x - radius * 0.28f, center.y - radius * 0.28f),
+            radius = radius * 1.15f
         ),
-        radius = radius * 0.84f,
+        radius = radius * 0.85f,
         center = center
     )
+    // Inner jewel bevel ring & top-left specular crescent
     drawCircle(
-        color = Color.White.copy(alpha = 0.7f),
-        radius = radius * 0.36f,
+        color = Color.White.copy(alpha = 0.76f),
+        radius = radius * 0.38f,
         center = center,
         style = Stroke(width = 1.5f)
+    )
+    drawCircle(
+        color = Color.White.copy(alpha = 0.88f),
+        radius = radius * 0.14f,
+        center = Offset(center.x - radius * 0.25f, center.y - radius * 0.25f)
     )
 }

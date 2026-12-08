@@ -14,6 +14,9 @@ import com.example.data.model.Campaign
 import com.example.data.model.EarningTask
 import com.example.data.model.LudoRoom
 import com.example.data.model.LudoSettingsPayload
+import com.example.data.model.ReferralRecord
+import com.example.data.model.ReferralSettingsPayload
+import com.example.data.model.RemoveAdsSettingsPayload
 import com.example.data.model.RewardConfig
 import com.example.data.model.SupportRequest
 import com.example.data.model.SupportStatus
@@ -101,6 +104,18 @@ class AdminViewModel(
         .catch { unwrapFirestoreError(it); emit(AppConfigPayload()) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), AppConfigPayload())
 
+    val referralSettings: StateFlow<ReferralSettingsPayload> = repo.observeReferralSettings()
+        .catch { unwrapFirestoreError(it); emit(ReferralSettingsPayload()) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), ReferralSettingsPayload())
+
+    val removeAdsSettings: StateFlow<RemoveAdsSettingsPayload> = repo.observeRemoveAdsSettings()
+        .catch { unwrapFirestoreError(it); emit(RemoveAdsSettingsPayload()) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), RemoveAdsSettingsPayload())
+
+    val allReferrals: StateFlow<List<ReferralRecord>> = repo.observeAllReferrals()
+        .catch { unwrapFirestoreError(it); emit(emptyList()) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
     fun observeUserTransactions(userId: String): Flow<List<WalletTransaction>> =
         repo.observeUserTransactions(userId)
             .catch { unwrapFirestoreError(it); emit(emptyList()) }
@@ -181,9 +196,35 @@ class AdminViewModel(
             .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Save failed.") }
     }
 
+    fun adjustGamePoints(userId: String, amountGp: Long, isCredit: Boolean, reason: String) =
+        viewModelScope.launch {
+            repo.adjustUserGamePoints(userId, amountGp, isCredit, reason)
+                .onSuccess { _adminEvents.tryEmit("Game Points updated & audited.") }
+                .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Game Points update failed.") }
+        }
+
+    fun setUserRemoveAds(userId: String, unlocked: Boolean, reason: String) =
+        viewModelScope.launch {
+            repo.setUserRemoveAds(userId, unlocked, reason)
+                .onSuccess { _adminEvents.tryEmit("Ad-Free access ${if (unlocked) "granted" else "revoked"}.") }
+                .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Update failed.") }
+        }
+
     fun saveAppConfig(config: AppConfigPayload) = viewModelScope.launch {
         repo.saveAppConfig(config)
             .onSuccess { _adminEvents.tryEmit("App configuration saved.") }
+            .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Save failed.") }
+    }
+
+    fun saveReferralSettings(settings: ReferralSettingsPayload) = viewModelScope.launch {
+        repo.saveReferralSettings(settings)
+            .onSuccess { _adminEvents.tryEmit("Referral settings saved.") }
+            .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Save failed.") }
+    }
+
+    fun saveRemoveAdsSettings(settings: RemoveAdsSettingsPayload) = viewModelScope.launch {
+        repo.saveRemoveAdsSettings(settings)
+            .onSuccess { _adminEvents.tryEmit("Remove Ads settings saved.") }
             .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Save failed.") }
     }
 

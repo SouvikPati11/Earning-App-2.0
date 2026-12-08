@@ -25,6 +25,9 @@ import com.example.data.model.LudoRoom
 import com.example.data.model.LudoSettingsPayload
 import com.example.data.model.LudoVisibility
 import com.example.data.model.PaymentMethodRule
+import com.example.data.model.ReferralRecord
+import com.example.data.model.ReferralSettingsPayload
+import com.example.data.model.RemoveAdsSettingsPayload
 import com.example.data.model.RewardConfig
 import com.example.data.model.ScratchConfigPayload
 import com.example.data.model.ScratchSession
@@ -43,6 +46,7 @@ import com.example.data.repository.NotificationRepository
 import com.example.data.repository.WalletRepository
 import com.example.data.repository.WithdrawalRepository
 import com.example.domain.AdminAccessPolicy
+import com.example.domain.GamePointsPolicy
 import com.example.ludo.LudoEngine
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.DocumentSnapshot
@@ -248,6 +252,21 @@ class MainViewModel(
             .catch { unwrapFirestoreError(it); emit(emptyList()) }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_MS), emptyList())
 
+    val referralSettings: StateFlow<ReferralSettingsPayload> =
+        authRepo.observeReferralSettings()
+            .catch { unwrapFirestoreError(it); emit(ReferralSettingsPayload()) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_MS), ReferralSettingsPayload())
+
+    val removeAdsSettings: StateFlow<RemoveAdsSettingsPayload> =
+        authRepo.observeRemoveAdsSettings()
+            .catch { unwrapFirestoreError(it); emit(RemoveAdsSettingsPayload()) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_MS), RemoveAdsSettingsPayload())
+
+    val myReferrals: StateFlow<List<ReferralRecord>> =
+        authRepo.observeMyReferrals(currentUserId)
+            .catch { unwrapFirestoreError(it); emit(emptyList()) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_MS), emptyList())
+
     init {
         viewModelScope.launch {
             authRepo.ensureUserInitialized()
@@ -257,6 +276,24 @@ class MainViewModel(
                 if (!token.isNullOrBlank()) authRepo.syncFcmToken(currentUserId, token)
             } catch (e: Exception) {
                 Log.d(TAG, "FCM token registration deferred: ${e.message}")
+            }
+        }
+        viewModelScope.launch {
+            myReferrals.collect { records ->
+                val pending = records.filter { it.status == "PENDING_REFERRER_CLAIM" }
+                if (pending.isNotEmpty() && acquireActionLock("claim_referrals")) {
+                    try {
+                        authRepo.claimPendingReferrerRewards(currentUserId, pending)
+                            .onSuccess { credited ->
+                                if (credited > 0L) {
+                                    walletRepo.fetchWalletSnapshot(currentUserId)
+                                    emitMessage("Invite reward settled! +$credited BCP credited.")
+                                }
+                            }
+                    } finally {
+                        releaseActionLock("claim_referrals")
+                    }
+                }
             }
         }
     }
@@ -330,8 +367,48 @@ class MainViewModel(
             .onFailure { emitMessage(it.localizedMessage ?: "Failed to update name.") }
     }
 
+    // --- REFERRAL & REMOVE ADS ---
+    fun redeemReferralCode(rawCode: String, onDone: () -> Unit = {}) = viewModelScope.launch {
+        if (!appConfig.value.referralsEnabled) {
+            emitMessage("Referral program is temporarily paused by Admin.")
+            return@launch
+        }
+        if (!acquireActionLock("redeem_referral")) return@launch
+        try {
+            val profile = (userProfile.value as? UiState.Success)?.data
+            val name = profile?.displayName ?: auth.currentUser?.displayName ?: "Student"
+            authRepo.redeemReferralCode(currentUserId, rawCode, name, referralSettings.value)
+                .onSuccess { rec ->
+                    walletRepo.fetchWalletSnapshot(currentUserId)
+                    emitMessage("Invite code applied! +${rec.refereeRewardBcp} BCP credited.")
+                    onDone()
+                }
+                .onFailure { emitMessage(it.localizedMessage ?: "Could not apply referral code.") }
+        } finally {
+            releaseActionLock("redeem_referral")
+        }
+    }
+
+    fun unlockRemoveAds(onDone: () -> Unit = {}) = viewModelScope.launch {
+        if (!acquireActionLock("unlock_remove_ads")) return@launch
+        try {
+            authRepo.unlockRemoveAdsWithBcp(currentUserId, removeAdsSettings.value)
+                .onSuccess {
+                    walletRepo.fetchWalletSnapshot(currentUserId)
+                    emitMessage("Ad-Free Experience unlocked across BCP Arena!")
+                    onDone()
+                }
+                .onFailure { emitMessage(it.localizedMessage ?: "Unlock failed.") }
+        } finally {
+            releaseActionLock("unlock_remove_ads")
+        }
+    }
+
     // --- EARNING ---
-    fun claimDailyCheckin(onResult: (Result<DailyCheckinRecord>) -> Unit = {}) = viewModelScope.launch {
+    fun claimDailyCheckin(
+        verifiedAdClaimId: String? = null,
+        onResult: (Result<DailyCheckinRecord>) -> Unit = {}
+    ) = viewModelScope.launch {
         if (!appConfig.value.checkinEnabled) {
             val err = IllegalStateException("Daily check-in is temporarily disabled.")
             emitMessage(err.message!!)
@@ -343,7 +420,8 @@ class MainViewModel(
             val res = earningRepo.claimDailyCheckin(
                 userId = currentUserId,
                 config = rewardConfigs.value["daily_checkin"],
-                pastCheckins = checkins.value
+                pastCheckins = checkins.value,
+                verifiedAdClaimId = verifiedAdClaimId
             )
             res.onSuccess {
                 walletRepo.fetchWalletSnapshot(currentUserId)
@@ -355,7 +433,10 @@ class MainViewModel(
         }
     }
 
-    fun playScratchCard(onResult: (Result<ScratchSession>) -> Unit) = viewModelScope.launch {
+    fun playScratchCard(
+        verifiedAdClaimId: String? = null,
+        onResult: (Result<ScratchSession>) -> Unit
+    ) = viewModelScope.launch {
         if (!appConfig.value.scratchEnabled) {
             val err = IllegalStateException("Scratch Card is temporarily disabled.")
             emitMessage(err.message!!)
@@ -369,7 +450,9 @@ class MainViewModel(
             val res = earningRepo.playScratchCard(
                 userId = currentUserId,
                 config = rewardConfigs.value["scratch_card"],
-                todayCount = count
+                todayCount = count,
+                totalCount = scratchSessions.value.size,
+                verifiedAdClaimId = verifiedAdClaimId
             )
             res.onSuccess {
                 walletRepo.fetchWalletSnapshot(currentUserId)
@@ -381,7 +464,10 @@ class MainViewModel(
         }
     }
 
-    fun playSpinWheel(onResult: (Result<SpinSession>) -> Unit) = viewModelScope.launch {
+    fun playSpinWheel(
+        verifiedAdClaimId: String? = null,
+        onResult: (Result<SpinSession>) -> Unit
+    ) = viewModelScope.launch {
         if (!appConfig.value.spinEnabled) {
             val err = IllegalStateException("Spin Wheel is temporarily disabled.")
             emitMessage(err.message!!)
@@ -395,7 +481,9 @@ class MainViewModel(
             val res = earningRepo.playSpinWheel(
                 userId = currentUserId,
                 config = rewardConfigs.value["spin_wheel"],
-                todayCount = count
+                todayCount = count,
+                totalCount = spinSessions.value.size,
+                verifiedAdClaimId = verifiedAdClaimId
             )
             res.onSuccess {
                 walletRepo.fetchWalletSnapshot(currentUserId)
@@ -409,7 +497,7 @@ class MainViewModel(
 
     fun onAdDismissedWithoutReward() {
         _adVerificationState.value = AdRewardVerificationState.Incomplete(
-            "Ad closed early — watch the complete video to earn non-cashable BCP."
+            "Ad closed early — watch the complete video to unlock rewards."
         )
         emitMessage("Ad closed before completion. No BCP credited.")
     }
@@ -440,7 +528,9 @@ class MainViewModel(
                 claimId = claimId,
                 rewardBcp = cfg.rewardBcpPerAd,
                 dailyLimit = cfg.dailyAdLimit,
-                todayCount = count
+                todayCount = count,
+                perUserTotalLimit = cfg.perUserTotalAdLimit,
+                totalCount = adRewards.value.size
             ).onSuccess {
                 walletRepo.fetchWalletSnapshot(currentUserId)
                 _adVerificationState.value = AdRewardVerificationState.Credited(it.rewardBcp, it.idempotencyKey)
@@ -549,11 +639,26 @@ class MainViewModel(
     fun observeRoom(roomId: String): Flow<LudoRoom?> =
         ludoRepo.observeRoom(roomId).catch { unwrapFirestoreError(it); emit(null) }
 
+    fun claimDailyStarterGamePoints() = viewModelScope.launch {
+        if (!acquireActionLock("starter_gp")) return@launch
+        try {
+            val gpAmount = ludoSettings.value.dailyStarterGamePoints
+            ludoRepo.claimDailyStarterGamePoints(currentUserId, gpAmount, todayKey())
+                .onSuccess { newGp ->
+                    walletRepo.fetchWalletSnapshot(currentUserId)
+                    emitMessage("Starter Game Points claimed! Balance: $newGp GP")
+                }
+                .onFailure { emitMessage(it.localizedMessage ?: "Starter GP already claimed today.") }
+        } finally {
+            releaseActionLock("starter_gp")
+        }
+    }
+
     fun createLudoRoom(
         mode: LudoMode,
         visibility: LudoVisibility,
         freePlay: Boolean,
-        entryFeeBcp: Long,
+        entryFeeGp: Long,
         onCreated: (String) -> Unit
     ) = viewModelScope.launch {
         if (!appConfig.value.ludoEnabled) {
@@ -563,11 +668,20 @@ class MainViewModel(
         val profile = (userProfile.value as? UiState.Success)?.data
         val name = profile?.displayName ?: auth.currentUser?.displayName ?: "Player"
         val settings = ludoSettings.value
-        val fee = if (freePlay || !settings.entryFeesEnabled) 0L else entryFeeBcp
-        val reward = if (freePlay) settings.defaultWinRewardBcp else (fee * mode.playerCount)
-        ludoRepo.createRoom(currentUserId, name, mode, visibility, freePlay || fee == 0L, fee, reward)
+        val useContestPoints = !freePlay && settings.contestModeEnabled && settings.entryFeesEnabled
+        val fee = if (useContestPoints) entryFeeGp.coerceAtLeast(0L) else 0L
+        val currentGp = (wallet.value as? UiState.Success)?.data?.gamePointsBalance ?: 0L
+        if (fee > 0L) {
+            GamePointsPolicy.validateContestEntry(currentGp, fee).onFailure {
+                emitMessage(it.localizedMessage ?: "Insufficient Game Points.")
+                return@launch
+            }
+        }
+        val rewardGp = GamePointsPolicy.computeContestPrize(mode, fee, settings)
+        ludoRepo.createRoom(currentUserId, name, mode, visibility, fee == 0L, fee, rewardGp)
             .onSuccess { roomId ->
-                emitMessage("Room created!")
+                walletRepo.fetchWalletSnapshot(currentUserId)
+                emitMessage(if (fee > 0L) "Contest room created ($fee GP entry -> $rewardGp GP prize)!" else "Free-Play room created!")
                 onCreated(roomId)
             }
             .onFailure { emitMessage(it.localizedMessage ?: "Failed to create room.") }
@@ -578,6 +692,7 @@ class MainViewModel(
         val name = profile?.displayName ?: auth.currentUser?.displayName ?: "Player"
         ludoRepo.joinRoomByCode(currentUserId, name, code)
             .onSuccess { roomId ->
+                walletRepo.fetchWalletSnapshot(currentUserId)
                 emitMessage("Joined room!")
                 onJoined(roomId)
             }
@@ -588,7 +703,10 @@ class MainViewModel(
         val profile = (userProfile.value as? UiState.Success)?.data
         val name = profile?.displayName ?: auth.currentUser?.displayName ?: "Player"
         ludoRepo.joinRoom(currentUserId, name, room)
-            .onSuccess { onJoined(room.id) }
+            .onSuccess {
+                walletRepo.fetchWalletSnapshot(currentUserId)
+                onJoined(room.id)
+            }
             .onFailure { emitMessage(it.localizedMessage ?: "Could not join room.") }
     }
 

@@ -22,6 +22,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.AdminPanelSettings
+import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.filled.CardGiftcard
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PrivacyTip
@@ -46,6 +49,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -54,13 +58,22 @@ import coil.compose.AsyncImage
 import com.example.core.ThemePreference
 import com.example.core.UiState
 import com.example.core.UserPreferences
+import com.example.data.model.RemoveAdsSettingsPayload
 import com.example.data.model.SupportRequest
 import com.example.data.model.UserProfile
+import com.example.ui.components.Arena3dCard
+import com.example.ui.components.Arena3dIconBadge
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.StatusPill
+import com.example.ui.components.Tactile3dButton
 import com.example.ui.components.formatBcp
 import com.example.ui.components.formatTimestamp
+import com.example.ui.theme.BrandBlueSkirt
+import com.example.ui.theme.EmeraldPrimary
+import com.example.ui.theme.EmeraldSkirt
+import com.example.ui.theme.GoldDeepLight
+import com.example.ui.theme.GoldSkirt
 
 private enum class ProfileLegalDoc { TERMS, PRIVACY }
 
@@ -69,10 +82,14 @@ fun ProfileScreen(
     profileState: UiState<UserProfile?>,
     isAdmin: Boolean,
     preferences: UserPreferences,
+    removeAdsSettings: RemoveAdsSettingsPayload = RemoveAdsSettingsPayload(),
+    inFlightActions: Set<String> = emptySet(),
     onUpdateName: (String) -> Unit,
     onSetTheme: (ThemePreference) -> Unit,
     onSetHaptics: (Boolean) -> Unit,
     onSetSoundEffects: (Boolean) -> Unit,
+    onUnlockRemoveAds: () -> Unit = {},
+    onOpenReferral: () -> Unit = {},
     onOpenSupport: () -> Unit,
     onOpenAdminPanel: () -> Unit,
     onSignOut: () -> Unit
@@ -80,22 +97,22 @@ fun ProfileScreen(
     val profile = (profileState as? UiState.Success)?.data
     var editingName by remember(profile?.displayName) { mutableStateOf(profile?.displayName ?: "") }
     var legalDoc by remember { mutableStateOf<ProfileLegalDoc?>(null) }
+    val isUnlockingAds = "unlock_remove_ads" in inFlightActions
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
+        // 3D Student Passport Card
         item {
-            Surface(
-                color = MaterialTheme.colorScheme.surface,
-                shape = RoundedCornerShape(22.dp),
-                tonalElevation = 1.dp,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(22.dp))
+            Arena3dCard(
+                cornerRadius = 24.dp,
+                elevation = 7.dp,
+                accentColor = MaterialTheme.colorScheme.primary,
+                contentPadding = PaddingValues(18.dp)
             ) {
-                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         if (!profile?.photoUrl.isNullOrBlank()) {
                             AsyncImage(
@@ -104,13 +121,15 @@ fun ProfileScreen(
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier
                                     .size(64.dp)
+                                    .shadow(6.dp, CircleShape)
                                     .clip(CircleShape)
-                                    .border(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.3f), CircleShape)
+                                    .border(2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f), CircleShape)
                             )
                         } else {
                             Box(
                                 modifier = Modifier
                                     .size(64.dp)
+                                    .shadow(6.dp, CircleShape)
                                     .clip(CircleShape)
                                     .background(MaterialTheme.colorScheme.primaryContainer),
                                 contentAlignment = Alignment.Center
@@ -146,11 +165,11 @@ fun ProfileScreen(
                     ) {
                         ProfileStatBadge("Total Earned", "${formatBcp(profile?.totalBcpEarned ?: 0L)} BCP", Modifier.weight(1f))
                         ProfileStatBadge("Ludo Wins", "${profile?.ludoWins ?: 0L}", Modifier.weight(1f))
-                        ProfileStatBadge("Matches", "${profile?.ludoMatchesPlayed ?: 0L}", Modifier.weight(1f))
+                        ProfileStatBadge("Invites", "${profile?.referralCount ?: 0L}", Modifier.weight(1f))
                     }
 
                     Text(
-                        text = "Member since: ${formatTimestamp(profile?.createdAt)} • Referral: ${profile?.referralCode ?: "--"}",
+                        text = "Member since: ${formatTimestamp(profile?.createdAt)} • Code: ${profile?.referralCode ?: "--"}",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -163,7 +182,7 @@ fun ProfileScreen(
                             singleLine = true,
                             modifier = Modifier.weight(1f)
                         )
-                        Button(onClick = { onUpdateName(editingName) }, modifier = Modifier.height(54.dp)) {
+                        Button(onClick = { onUpdateName(editingName) }, shape = RoundedCornerShape(14.dp), modifier = Modifier.height(54.dp)) {
                             Text("Save")
                         }
                     }
@@ -171,34 +190,114 @@ fun ProfileScreen(
             }
         }
 
-        if (isAdmin) {
-            item {
-                Button(
-                    onClick = onOpenAdminPanel,
-                    shape = RoundedCornerShape(16.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.primary,
-                        contentColor = MaterialTheme.colorScheme.onPrimary
-                    ),
-                    modifier = Modifier.fillMaxWidth().height(54.dp).testTag("open_admin_panel_button")
+        // Referral Hub 3D Card
+        item {
+            Arena3dCard(
+                cornerRadius = 20.dp,
+                elevation = 5.dp,
+                accentColor = GoldDeepLight,
+                contentPadding = PaddingValues(16.dp),
+                onClick = onOpenReferral,
+                modifier = Modifier.testTag("profile_referral_button")
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Icon(Icons.Filled.AdminPanelSettings, contentDescription = null)
-                    Spacer(Modifier.width(8.dp))
-                    Text("Open In-App Admin Panel", fontWeight = FontWeight.Bold)
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                        Arena3dIconBadge(icon = Icons.Filled.CardGiftcard, accent = GoldDeepLight)
+                        Spacer(Modifier.width(12.dp))
+                        Column {
+                            Text("Referral & Invite Hub", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            Text("Share code ${profile?.referralCode ?: "--"} or redeem a friend's invite", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                    StatusPill(
+                        text = "${profile?.referralCount ?: 0} JOINED",
+                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                    )
                 }
             }
         }
 
+        // Remove Ads / Ad-Free Experience Card
+        if (removeAdsSettings.enabled || profile?.removeAdsUnlocked == true) {
+            item {
+                val unlocked = profile?.removeAdsUnlocked == true
+                Arena3dCard(
+                    cornerRadius = 20.dp,
+                    elevation = 5.dp,
+                    accentColor = if (unlocked) EmeraldPrimary else GoldDeepLight,
+                    contentPadding = PaddingValues(16.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Arena3dIconBadge(
+                            icon = if (unlocked) Icons.Filled.CheckCircle else Icons.Filled.Block,
+                            accent = if (unlocked) EmeraldPrimary else GoldDeepLight
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (unlocked) "Ad-Free Mode Unlocked" else "Remove Passive Ads",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = removeAdsSettings.featureDescription,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        StatusPill(
+                            text = if (unlocked) "ACTIVE" else "${formatBcp(removeAdsSettings.unlockCostBcp)} BCP",
+                            containerColor = if (unlocked) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.secondaryContainer,
+                            contentColor = if (unlocked) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                    }
+                    if (!unlocked && removeAdsSettings.allowSelfUnlockWithBcp) {
+                        Spacer(Modifier.height(12.dp))
+                        Tactile3dButton(
+                            text = if (isUnlockingAds) "Unlocking Ad-Free..." else "Unlock Ad-Free (${formatBcp(removeAdsSettings.unlockCostBcp)} BCP)",
+                            onClick = onUnlockRemoveAds,
+                            enabled = !isUnlockingAds,
+                            isLoading = isUnlockingAds,
+                            containerColor = GoldDeepLight,
+                            skirtColor = GoldSkirt,
+                            height = 46.dp,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("unlock_remove_ads_button")
+                        )
+                    }
+                }
+            }
+        }
+
+        if (isAdmin) {
+            item {
+                Tactile3dButton(
+                    text = "Open In-App Admin Control Center",
+                    icon = Icons.Filled.AdminPanelSettings,
+                    onClick = onOpenAdminPanel,
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    skirtColor = BrandBlueSkirt,
+                    height = 50.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("open_admin_panel_button")
+                )
+            }
+        }
+
         item {
-            Surface(
-                color = MaterialTheme.colorScheme.surface,
-                shape = RoundedCornerShape(18.dp),
-                tonalElevation = 1.dp,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(18.dp))
+            Arena3dCard(
+                cornerRadius = 20.dp,
+                elevation = 4.dp,
+                contentPadding = PaddingValues(16.dp)
             ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("Appearance & Controls", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         ThemePreference.entries.forEach { t ->
@@ -231,15 +330,12 @@ fun ProfileScreen(
         }
 
         item {
-            Surface(
-                color = MaterialTheme.colorScheme.surface,
-                shape = RoundedCornerShape(18.dp),
-                tonalElevation = 1.dp,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(18.dp))
+            Arena3dCard(
+                cornerRadius = 20.dp,
+                elevation = 4.dp,
+                contentPadding = PaddingValues(16.dp)
             ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("Legal & Transparency", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(
@@ -302,7 +398,7 @@ fun ProfileScreen(
                 Text(
                     text = if (doc == ProfileLegalDoc.TERMS) {
                         "• One verified Google account per student/player; automated farming or multi-account abuse results in suspension.\n\n" +
-                            "• Approved task rewards credit Withdrawal-Eligible BCP. Google AdMob rewarded video points are strictly non-cashable and for in-app entertainment only.\n\n" +
+                            "• Approved task rewards credit Withdrawal-Eligible BCP. Google AdMob rewarded video points & Ludo Game Points are strictly non-cashable and for in-app entertainment only.\n\n" +
                             "• Withdrawals require meeting minimum thresholds and admin verification."
                     } else {
                         "• BCP Arena authenticates via Google Sign-In and Firebase Authentication.\n\n" +
@@ -323,7 +419,7 @@ fun ProfileScreen(
 private fun ProfileStatBadge(label: String, value: String, modifier: Modifier = Modifier) {
     Surface(
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(14.dp),
         modifier = modifier
     ) {
         Column(modifier = Modifier.padding(10.dp)) {
@@ -353,15 +449,12 @@ fun SupportScreen(
         }
 
         item {
-            Surface(
-                color = MaterialTheme.colorScheme.surface,
-                shape = RoundedCornerShape(20.dp),
-                tonalElevation = 1.dp,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(20.dp))
+            Arena3dCard(
+                cornerRadius = 20.dp,
+                elevation = 5.dp,
+                contentPadding = PaddingValues(16.dp)
             ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(listOf("WALLET", "WITHDRAWAL", "TASKS", "LUDO", "ACCOUNT")) { cat ->
                             FilterChip(selected = category == cat, onClick = { category = cat }, label = { Text(cat) })
@@ -381,15 +474,19 @@ fun SupportScreen(
                         minLines = 3,
                         modifier = Modifier.fillMaxWidth()
                     )
-                    Button(
+                    Tactile3dButton(
+                        text = "Submit Support Ticket",
                         onClick = {
                             onSubmitSupport(subject, category, message) {
                                 subject = ""
                                 message = ""
                             }
                         },
-                        modifier = Modifier.fillMaxWidth().height(48.dp)
-                    ) { Text("Submit Support Ticket", fontWeight = FontWeight.Bold) }
+                        containerColor = EmeraldPrimary,
+                        skirtColor = EmeraldSkirt,
+                        height = 46.dp,
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
             }
         }
@@ -400,15 +497,12 @@ fun SupportScreen(
             item { EmptyStateCard(title = "No Tickets", message = "Your submitted support requests and admin replies will appear here.") }
         } else {
             items(requests, key = { it.id }) { req ->
-                Surface(
-                    color = MaterialTheme.colorScheme.surface,
-                    shape = RoundedCornerShape(16.dp),
-                    tonalElevation = 1.dp,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(16.dp))
+                Arena3dCard(
+                    cornerRadius = 18.dp,
+                    elevation = 3.dp,
+                    contentPadding = PaddingValues(14.dp)
                 ) {
-                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Text(req.subject, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                             StatusPill(

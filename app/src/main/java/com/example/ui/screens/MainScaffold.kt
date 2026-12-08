@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
@@ -35,6 +34,7 @@ import androidx.compose.material.icons.filled.Person
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -60,6 +60,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -78,7 +79,9 @@ import androidx.navigation.toRoute
 import com.example.core.AdMobManager
 import com.example.core.UiState
 import com.example.data.model.BcpWallet
+import com.example.domain.RemoveAdsPolicy
 import com.example.ui.components.AdMobBannerBar
+import com.example.ui.components.GamePointsPill
 import com.example.ui.components.formatBcp
 import com.example.ui.components.rememberMotionEnabled
 import com.example.ui.navigation.AppRoute
@@ -97,7 +100,7 @@ private data class TopLevelNavItem(
 private val topLevelNavItems = listOf(
     TopLevelNavItem(AppRoute.Home, "Home", Icons.Filled.Home, "nav_home"),
     TopLevelNavItem(AppRoute.Earn, "Earn", Icons.Filled.AutoAwesome, "nav_earn"),
-    TopLevelNavItem(AppRoute.Ludo, "Games", Icons.Filled.Casino, "nav_ludo"),
+    TopLevelNavItem(AppRoute.Ludo, "Arena", Icons.Filled.Casino, "nav_ludo"),
     TopLevelNavItem(AppRoute.Wallet, "Wallet", Icons.Filled.AccountBalanceWallet, "nav_wallet"),
     TopLevelNavItem(AppRoute.Profile, "Profile", Icons.Filled.Person, "nav_profile")
 )
@@ -136,6 +139,9 @@ fun AuthenticatedAppScaffold(
     val withdrawals by mainViewModel.withdrawals.collectAsState()
     val adMobSettings by mainViewModel.adMobSettings.collectAsState()
     val ludoSettings by mainViewModel.ludoSettings.collectAsState()
+    val referralSettings by mainViewModel.referralSettings.collectAsState()
+    val removeAdsSettings by mainViewModel.removeAdsSettings.collectAsState()
+    val myReferrals by mainViewModel.myReferrals.collectAsState()
     val publicRooms by mainViewModel.publicRooms.collectAsState()
     val myRooms by mainViewModel.myRooms.collectAsState()
     val matchHistory by mainViewModel.matchHistory.collectAsState()
@@ -150,6 +156,8 @@ fun AuthenticatedAppScaffold(
     var openWalletInWithdrawMode by remember { mutableStateOf(false) }
     var selectedEarnTab by remember { mutableStateOf(EarnTab.CHECKIN) }
 
+    val userProfile = (userProfileState as? UiState.Success)?.data
+    val removeAdsUnlocked = userProfile?.removeAdsUnlocked == true
     val isAdmin = mainViewModel.isBootstrapAdminEmail() || (adminRole?.active == true)
     val wallet = (walletState as? UiState.Success)?.data ?: BcpWallet()
     val unreadCount = notifications.count { !it.read }
@@ -239,6 +247,7 @@ fun AuthenticatedAppScaffold(
                 navigateTopLevel(AppRoute.Wallet)
             }
             routeStr == "tasks" -> navController.navigate(AppRoute.Tasks)
+            routeStr == "referral" -> navController.navigate(AppRoute.Referral)
             routeStr == "earn" -> {
                 selectedEarnTab = EarnTab.CHECKIN
                 navigateTopLevel(AppRoute.Earn)
@@ -259,6 +268,11 @@ fun AuthenticatedAppScaffold(
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = backStackEntry?.destination
     val showPrimaryChrome = currentDestination?.hasRoute<AppRoute.Admin>() != true
+
+    val showHomeBanner = RemoveAdsPolicy.shouldShowPassiveAds(
+        placementEnabled = appConfig.adsEnabled && adMobSettings.adsEnabled && adMobSettings.bannerEnabled && adMobSettings.homeBannerEnabled,
+        userRemoveAdsUnlocked = removeAdsUnlocked
+    )
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val useRail = maxWidth >= 600.dp
@@ -297,10 +311,19 @@ fun AuthenticatedAppScaffold(
                                     )
                                 },
                                 actions = {
+                                    GamePointsPill(
+                                        gamePoints = wallet.gamePointsBalance,
+                                        onClick = { navigateTopLevel(AppRoute.Ludo) },
+                                        modifier = Modifier
+                                            .padding(end = 6.dp)
+                                            .testTag("topbar_gp_chip")
+                                    )
+
                                     Surface(
                                         color = MaterialTheme.colorScheme.primaryContainer,
                                         shape = RoundedCornerShape(999.dp),
                                         modifier = Modifier
+                                            .shadow(3.dp, RoundedCornerShape(999.dp))
                                             .clip(RoundedCornerShape(999.dp))
                                             .clickable {
                                                 openWalletInWithdrawMode = false
@@ -309,16 +332,16 @@ fun AuthenticatedAppScaffold(
                                             .testTag("topbar_wallet_chip")
                                     ) {
                                         Row(
-                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
                                             Icon(
                                                 imageVector = Icons.Filled.AccountBalanceWallet,
                                                 contentDescription = "BCP Wallet",
                                                 tint = MaterialTheme.colorScheme.primary,
-                                                modifier = Modifier.size(16.dp)
+                                                modifier = Modifier.size(15.dp)
                                             )
-                                            Spacer(Modifier.width(6.dp))
+                                            Spacer(Modifier.width(5.dp))
                                             Text(
                                                 text = "${formatBcp(wallet.totalBalance)} BCP",
                                                 style = MaterialTheme.typography.labelMedium,
@@ -383,7 +406,7 @@ fun AuthenticatedAppScaffold(
                 },
                 bottomBar = {
                     Column(modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background)) {
-                        if (showPrimaryChrome && appConfig.adsEnabled && adMobSettings.adsEnabled && adMobSettings.bannerEnabled) {
+                        if (showPrimaryChrome && showHomeBanner) {
                             AdMobBannerBar(
                                 unitId = adMobManager.resolveBannerUnitId(adMobSettings.bannerUnitId),
                                 enabled = true,
@@ -391,14 +414,17 @@ fun AuthenticatedAppScaffold(
                             )
                         }
                         if (!useRail && showPrimaryChrome) {
-                            NavigationBar {
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.65f))
+                            NavigationBar(
+                                containerColor = MaterialTheme.colorScheme.surface
+                            ) {
                                 topLevelNavItems.forEach { item ->
                                     val selected = currentDestination?.hasRoute(item.route::class) == true
                                     NavigationBarItem(
                                         selected = selected,
                                         onClick = { navigateTopLevel(item.route) },
                                         icon = { Icon(item.icon, contentDescription = item.label) },
-                                        label = { Text(item.label) },
+                                        label = { Text(item.label, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium) },
                                         modifier = Modifier.testTag(item.tag)
                                     )
                                 }
@@ -430,6 +456,7 @@ fun AuthenticatedAppScaffold(
                                 announcements = announcements,
                                 appConfig = appConfig,
                                 rewardConfigs = rewardConfigs,
+                                referralSettings = referralSettings,
                                 checkedInToday = checkedInToday,
                                 scratchUsedToday = scratchUsedToday,
                                 spinUsedToday = spinUsedToday,
@@ -440,6 +467,7 @@ fun AuthenticatedAppScaffold(
                                     navigateTopLevel(AppRoute.Earn)
                                 },
                                 onNavigateTasks = { navController.navigate(AppRoute.Tasks) },
+                                onNavigateReferral = { navController.navigate(AppRoute.Referral) },
                                 onNavigateWithdraw = {
                                     openWalletInWithdrawMode = true
                                     navigateTopLevel(AppRoute.Wallet)
@@ -452,7 +480,15 @@ fun AuthenticatedAppScaffold(
                                     navigateTopLevel(AppRoute.Wallet)
                                 },
                                 onNavigateNotifications = { navController.navigate(AppRoute.Notifications) },
-                                onQuickCheckin = { mainViewModel.claimDailyCheckin() }
+                                onQuickCheckin = {
+                                    if (rewardConfigs["daily_checkin"]?.requireRewardedAd == true) {
+                                        selectedEarnTab = EarnTab.CHECKIN
+                                        navigateTopLevel(AppRoute.Earn)
+                                        mainViewModel.emitMessage("Watch the short Rewarded Ad to unlock today's Check-In.")
+                                    } else {
+                                        mainViewModel.claimDailyCheckin()
+                                    }
+                                }
                             )
                         }
 
@@ -469,6 +505,7 @@ fun AuthenticatedAppScaffold(
                                 adRewards = adRewards,
                                 campaigns = campaigns,
                                 adMobSettings = adMobSettings,
+                                removeAdsUnlocked = removeAdsUnlocked,
                                 adMobManager = adMobManager,
                                 scratchConfig = mainViewModel.parseScratchConfig(),
                                 spinSegments = mainViewModel.parseSpinSegments(),
@@ -476,9 +513,9 @@ fun AuthenticatedAppScaffold(
                                 inFlightActions = inFlightActions,
                                 soundEnabled = prefs.soundEffectsEnabled,
                                 hapticsEnabled = prefs.hapticsEnabled,
-                                onClaimCheckin = { mainViewModel.claimDailyCheckin() },
-                                onPlayScratch = { cb -> mainViewModel.playScratchCard(cb) },
-                                onPlaySpin = { cb -> mainViewModel.playSpinWheel(cb) },
+                                onClaimCheckin = { claimId -> mainViewModel.claimDailyCheckin(claimId) },
+                                onPlayScratch = { claimId, cb -> mainViewModel.playScratchCard(claimId, cb) },
+                                onPlaySpin = { claimId, cb -> mainViewModel.playSpinWheel(claimId, cb) },
                                 onAdRewardEarned = { unitId, claimId ->
                                     mainViewModel.recordAdMobReward(unitId, claimId)
                                 },
@@ -499,6 +536,20 @@ fun AuthenticatedAppScaffold(
                                 onSubmitTask = { task, ans, ref, url, onDone ->
                                     mainViewModel.submitTask(task, ans, ref, url, onDone)
                                 }
+                            )
+                        }
+
+                        composable<AppRoute.Referral> {
+                            ReferralScreen(
+                                profile = userProfile,
+                                referralSettings = referralSettings,
+                                referralsEnabled = appConfig.referralsEnabled,
+                                myReferrals = myReferrals,
+                                inFlightActions = inFlightActions,
+                                onRedeemCode = { code, onDone ->
+                                    mainViewModel.redeemReferralCode(code, onDone)
+                                },
+                                onShowMessage = { msg -> mainViewModel.emitMessage(msg) }
                             )
                         }
 
@@ -527,6 +578,7 @@ fun AuthenticatedAppScaffold(
                                 currentUserId = currentUserId,
                                 ludoSettings = ludoSettings,
                                 ludoEnabled = appConfig.ludoEnabled,
+                                gamePointsBalance = wallet.gamePointsBalance,
                                 publicRooms = publicRooms,
                                 myRooms = myRooms,
                                 matchHistory = matchHistory,
@@ -536,6 +588,7 @@ fun AuthenticatedAppScaffold(
                                 hapticsEnabled = prefs.hapticsEnabled,
                                 onToggleSound = { mainViewModel.setSoundEffectsEnabled(it) },
                                 onToggleHaptics = { mainViewModel.setHapticsEnabled(it) },
+                                onClaimStarterGp = { mainViewModel.claimDailyStarterGamePoints() },
                                 onCreateRoom = { mode, vis, freePlay, fee, onCreated ->
                                     mainViewModel.createLudoRoom(mode, vis, freePlay, fee, onCreated)
                                 },
@@ -566,6 +619,10 @@ fun AuthenticatedAppScaffold(
                                 room = room,
                                 soundEnabled = prefs.soundEffectsEnabled,
                                 hapticsEnabled = prefs.hapticsEnabled,
+                                adsGloballyEnabled = appConfig.adsEnabled,
+                                adMobSettings = adMobSettings,
+                                removeAdsUnlocked = removeAdsUnlocked,
+                                adMobManager = adMobManager,
                                 onToggleSound = { mainViewModel.setSoundEffectsEnabled(it) },
                                 onToggleHaptics = { mainViewModel.setHapticsEnabled(it) },
                                 onStartRoom = { r -> mainViewModel.startWaitingRoom(r) },
@@ -594,10 +651,14 @@ fun AuthenticatedAppScaffold(
                                 profileState = userProfileState,
                                 isAdmin = isAdmin,
                                 preferences = prefs,
+                                removeAdsSettings = removeAdsSettings,
+                                inFlightActions = inFlightActions,
                                 onUpdateName = { name -> mainViewModel.updateDisplayName(name) },
                                 onSetTheme = { t -> mainViewModel.setThemePreference(t) },
                                 onSetHaptics = { h -> mainViewModel.setHapticsEnabled(h) },
                                 onSetSoundEffects = { s -> mainViewModel.setSoundEffectsEnabled(s) },
+                                onUnlockRemoveAds = { mainViewModel.unlockRemoveAds() },
+                                onOpenReferral = { navController.navigate(AppRoute.Referral) },
                                 onOpenSupport = { navController.navigate(AppRoute.Support) },
                                 onOpenAdminPanel = {
                                     if (isAdmin) navController.navigate(AppRoute.Admin)

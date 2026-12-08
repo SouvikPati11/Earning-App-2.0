@@ -1,9 +1,7 @@
 package com.example.ui.screens
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -17,14 +15,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.CallMade
 import androidx.compose.material.icons.automirrored.filled.CallReceived
+import androidx.compose.material.icons.filled.Casino
 import androidx.compose.material.icons.filled.Info
-import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -39,7 +36,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -51,13 +47,19 @@ import com.example.data.model.WalletTransaction
 import com.example.data.model.WithdrawalRequest
 import com.example.data.model.WithdrawalSettingsPayload
 import com.example.data.model.WithdrawalStatus
+import com.example.ui.components.Arena3dCard
+import com.example.ui.components.Arena3dIconBadge
 import com.example.ui.components.BcpWalletHeroCard
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.StatusPill
+import com.example.ui.components.Tactile3dButton
+import com.example.ui.components.WalletSplitGaugeBar
 import com.example.ui.components.formatBcp
 import com.example.ui.components.formatTimestamp
+import com.example.ui.theme.BrandBlueSkirt
 import com.example.ui.theme.EmeraldPrimary
+import com.example.ui.theme.GamePointsTeal
 import java.util.Locale
 
 @Composable
@@ -79,10 +81,10 @@ fun WalletWithdrawScreen(
     val wallet = (walletState as? UiState.Success)?.data ?: BcpWallet()
     val allTransactions = (transactionsState as? UiState.Success)?.data ?: emptyList()
     val filteredTx = when (txFilter) {
-        "CREDITS" -> allTransactions.filter { it.type == "CREDIT" || it.type == "LUDO_REWARD" || it.type == "ADJUSTMENT" }
+        "CREDITS" -> allTransactions.filter { it.currencyBucket != "GAME_POINTS" && (it.type == "CREDIT" || it.type == "LUDO_REWARD" || it.type == "ADJUSTMENT") }
         "WITHDRAWALS" -> allTransactions.filter { it.source == "WITHDRAWAL" }
         "ADMOB" -> allTransactions.filter { it.source == "ADMOB_REWARD" }
-        "LUDO" -> allTransactions.filter { it.source == "LUDO_MATCH" }
+        "GAME POINTS" -> allTransactions.filter { it.currencyBucket == "GAME_POINTS" || it.source == "LUDO_MATCH" || it.source == "GAME_POINTS_BONUS" }
         else -> allTransactions
     }
 
@@ -100,31 +102,59 @@ fun WalletWithdrawScreen(
             )
         }
 
-        // Wallet Balance Transparency Card
+        // 3D Wallet Balance Split & Isolated Game Points Card
         item {
-            Surface(
-                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),
-                shape = RoundedCornerShape(16.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.18f), RoundedCornerShape(16.dp))
+            Arena3dCard(
+                cornerRadius = 20.dp,
+                elevation = 4.dp,
+                accentColor = MaterialTheme.colorScheme.primary,
+                contentPadding = PaddingValues(16.dp)
             ) {
-                Row(
-                    modifier = Modifier.padding(14.dp),
-                    verticalAlignment = Alignment.Top
-                ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(
                         imageVector = Icons.Filled.Info,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(18.dp)
                     )
-                    Spacer(Modifier.width(10.dp))
+                    Spacer(Modifier.width(8.dp))
                     Text(
-                        text = "Your unified BCP Wallet splits Withdrawal-Eligible BCP (${formatBcp(wallet.eligibleBalance)}) from approved tasks and Non-Cashable In-App BCP (${formatBcp(wallet.nonCashableBalance)}) from AdMob rewarded videos.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurface
+                        text = "BCP Vault Split & Contest Isolation",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
                     )
+                }
+                Spacer(Modifier.height(10.dp))
+                WalletSplitGaugeBar(
+                    eligibleBalance = wallet.eligibleBalance,
+                    nonCashableBalance = wallet.nonCashableBalance
+                )
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    text = "Withdrawable (${formatBcp(wallet.eligibleBalance)} BCP) comes from approved tasks. In-App Bonus (${formatBcp(wallet.nonCashableBalance)} BCP) is non-cashable.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(10.dp))
+                Surface(
+                    color = GamePointsTeal.copy(alpha = 0.12f),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, GamePointsTeal.copy(alpha = 0.3f), RoundedCornerShape(14.dp))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Filled.Casino, contentDescription = null, tint = GamePointsTeal, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "Ludo Game Points (${formatBcp(wallet.gamePointsBalance)} GP) stay 100% inside Ludo contests and never convert to cashable BCP.",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = GamePointsTeal
+                        )
+                    }
                 }
             }
         }
@@ -149,7 +179,7 @@ fun WalletWithdrawScreen(
         if (!showWithdrawTab) {
             item {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(listOf("ALL", "CREDITS", "WITHDRAWALS", "ADMOB", "LUDO")) { f ->
+                    items(listOf("ALL", "CREDITS", "WITHDRAWALS", "ADMOB", "GAME POINTS")) { f ->
                         FilterChip(
                             selected = txFilter == f,
                             onClick = { txFilter = f },
@@ -163,86 +193,81 @@ fun WalletWithdrawScreen(
                 item {
                     EmptyStateCard(
                         title = "No Ledger Entries",
-                        message = "Every check-in, scratch, spin, task reward, AdMob reward, Ludo match, and withdrawal creates an immutable audit record here.",
+                        message = "Every check-in, scratch, spin, task reward, AdMob reward, Ludo contest, and withdrawal creates an immutable audit record here.",
                         showArtwork = true
                     )
                 }
             } else {
                 items(filteredTx, key = { it.id }) { tx ->
                     val isDebit = tx.type.contains("DEBIT") || tx.type.contains("RESERVE") || tx.type.contains("ENTRY") || tx.type == "REVERSAL"
-                    Surface(
-                        color = MaterialTheme.colorScheme.surface,
-                        shape = RoundedCornerShape(16.dp),
-                        tonalElevation = 1.dp,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(16.dp))
+                    val unit = if (tx.currencyBucket == "GAME_POINTS") "GP" else "BCP"
+                    Arena3dCard(
+                        cornerRadius = 18.dp,
+                        elevation = 3.dp,
+                        accentColor = if (isDebit) MaterialTheme.colorScheme.error else if (unit == "GP") GamePointsTeal else EmeraldPrimary,
+                        contentPadding = PaddingValues(14.dp)
                     ) {
-                        Column(modifier = Modifier.padding(14.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.weight(1f)
                             ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(34.dp)
-                                            .clip(CircleShape)
-                                            .background(
-                                                if (isDebit) MaterialTheme.colorScheme.errorContainer
-                                                else MaterialTheme.colorScheme.primaryContainer
-                                            ),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            imageVector = if (isDebit) Icons.AutoMirrored.Filled.CallMade else Icons.AutoMirrored.Filled.CallReceived,
-                                            contentDescription = if (isDebit) "Debit" else "Credit",
-                                            tint = if (isDebit) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                    }
-                                    Spacer(Modifier.width(10.dp))
-                                    Text(
-                                        text = tx.description,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                }
+                                Arena3dIconBadge(
+                                    icon = if (isDebit) Icons.AutoMirrored.Filled.CallMade else Icons.AutoMirrored.Filled.CallReceived,
+                                    accent = if (isDebit) MaterialTheme.colorScheme.error else if (unit == "GP") GamePointsTeal else MaterialTheme.colorScheme.primary,
+                                    contentDescription = if (isDebit) "Debit" else "Credit",
+                                    size = 36.dp,
+                                    iconSize = 16.dp
+                                )
+                                Spacer(Modifier.width(10.dp))
                                 Text(
-                                    text = "${if (isDebit) "-" else "+"}${formatBcp(tx.amount)} BCP",
+                                    text = tx.description,
                                     style = MaterialTheme.typography.titleMedium,
-                                    color = if (isDebit) MaterialTheme.colorScheme.error else EmeraldPrimary,
-                                    fontWeight = FontWeight.Bold
+                                    fontWeight = FontWeight.SemiBold
                                 )
                             }
-                            Spacer(Modifier.height(6.dp))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = "${tx.source} • ${tx.status}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                StatusPill(
-                                    text = if (tx.withdrawableEligible) "ELIGIBLE" else "IN-APP ONLY",
-                                    containerColor = if (tx.withdrawableEligible) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
-                                    contentColor = if (tx.withdrawableEligible) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Spacer(Modifier.height(4.dp))
                             Text(
-                                text = "ID: ${tx.idempotencyKey} • Bal: ${formatBcp(tx.balanceAfter)} BCP • ${formatTimestamp(tx.createdAt)}",
+                                text = "${if (isDebit) "-" else "+"}${formatBcp(tx.amount)} $unit",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = if (isDebit) MaterialTheme.colorScheme.error else if (unit == "GP") GamePointsTeal else EmeraldPrimary,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "${tx.source} • ${tx.status}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                            StatusPill(
+                                text = if (unit == "GP") "CONTEST GP" else if (tx.withdrawableEligible) "ELIGIBLE" else "IN-APP ONLY",
+                                containerColor = when {
+                                    unit == "GP" -> GamePointsTeal.copy(alpha = 0.16f)
+                                    tx.withdrawableEligible -> MaterialTheme.colorScheme.primaryContainer
+                                    else -> MaterialTheme.colorScheme.surfaceVariant
+                                },
+                                contentColor = when {
+                                    unit == "GP" -> GamePointsTeal
+                                    tx.withdrawableEligible -> MaterialTheme.colorScheme.onPrimaryContainer
+                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                }
+                            )
                         }
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "ID: ${tx.idempotencyKey} • Bal: ${formatBcp(tx.balanceAfter)} $unit • ${formatTimestamp(tx.createdAt)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
             }
@@ -299,15 +324,13 @@ private fun WithdrawalRequestForm(
     val netBcp = (amountBcp - feeBcp).coerceAtLeast(0L)
     val estPayout = netBcp * selectedMethod.exchangeRatePerBcp
 
-    Surface(
-        color = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(20.dp),
-        tonalElevation = 1.dp,
-        modifier = Modifier
-            .fillMaxWidth()
-            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(20.dp))
+    Arena3dCard(
+        cornerRadius = 22.dp,
+        elevation = 6.dp,
+        accentColor = EmeraldPrimary,
+        contentPadding = PaddingValues(16.dp)
     ) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("Request Payout", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
             Text(
                 text = "Available Withdrawable BCP: ${formatBcp(eligibleBalance)} BCP",
@@ -382,7 +405,12 @@ private fun WithdrawalRequestForm(
                 )
             }
 
-            Button(
+            Tactile3dButton(
+                text = when {
+                    !withdrawalsEnabled -> "Withdrawals Paused by Admin"
+                    isSubmitting -> "Reserving & Submitting..."
+                    else -> "Submit Withdrawal Request"
+                },
                 onClick = {
                     onRequestWithdrawal(selectedMethod, amountBcp, detailsText) {
                         amountText = ""
@@ -390,21 +418,14 @@ private fun WithdrawalRequestForm(
                     }
                 },
                 enabled = withdrawalsEnabled && !isSubmitting && selectedMethod.enabled && amountBcp > 0L && detailsText.trim().length >= 3,
-                shape = RoundedCornerShape(14.dp),
+                isLoading = isSubmitting,
+                containerColor = MaterialTheme.colorScheme.primary,
+                skirtColor = BrandBlueSkirt,
+                height = 48.dp,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(50.dp)
                     .testTag("submit_withdrawal_button")
-            ) {
-                Text(
-                    text = when {
-                        !withdrawalsEnabled -> "Withdrawals Paused by Admin"
-                        isSubmitting -> "Reserving & Submitting..."
-                        else -> "Submit Withdrawal Request"
-                    },
-                    fontWeight = FontWeight.Bold
-                )
-            }
+            )
         }
     }
 }
@@ -423,15 +444,12 @@ private fun WithdrawalHistoryCard(
         else -> MaterialTheme.colorScheme.secondaryContainer to MaterialTheme.colorScheme.onSecondaryContainer
     }
 
-    Surface(
-        color = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(16.dp),
-        tonalElevation = 1.dp,
-        modifier = Modifier
-            .fillMaxWidth()
-            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(16.dp))
+    Arena3dCard(
+        cornerRadius = 18.dp,
+        elevation = 3.dp,
+        contentPadding = PaddingValues(14.dp)
     ) {
-        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,

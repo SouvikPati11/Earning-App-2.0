@@ -18,6 +18,7 @@ import com.example.data.model.TransactionStatus
 import com.example.data.model.TransactionType
 import com.example.data.remote.BackendClientProvider
 import com.example.data.remote.IdempotentActionRequest
+import com.example.domain.AdGatePolicy
 import com.example.domain.RewardEngineLogic
 import com.example.domain.TaskFilterLogic
 import com.example.domain.WalletLedgerPolicy
@@ -219,13 +220,18 @@ class EarningRepository(
     suspend fun claimDailyCheckin(
         userId: String,
         config: RewardConfig?,
-        pastCheckins: List<DailyCheckinRecord>
+        pastCheckins: List<DailyCheckinRecord>,
+        verifiedAdClaimId: String? = null
     ): Result<DailyCheckinRecord> {
         val dateKey = todayKey()
         RewardEngineLogic.canClaimCheckinToday(
             configEnabled = config?.enabled ?: true,
             dateKey = dateKey,
             existingDateKeys = pastCheckins.map { it.dateKey }
+        ).onFailure { return Result.failure(it) }
+        AdGatePolicy.canCreditRewardedAction(
+            requireRewardedAd = config?.requireRewardedAd ?: false,
+            verifiedClaimId = verifiedAdClaimId
         ).onFailure { return Result.failure(it) }
 
         val safeKey = WalletLedgerPolicy.sanitizeKey("checkin_${userId}_$dateKey")
@@ -336,14 +342,22 @@ class EarningRepository(
     suspend fun playScratchCard(
         userId: String,
         config: RewardConfig?,
-        todayCount: Int
+        todayCount: Int,
+        totalCount: Int = 0,
+        verifiedAdClaimId: String? = null
     ): Result<ScratchSession> {
         val limit = (config?.dailyLimit ?: 3L)
         RewardEngineLogic.canAttemptDailyFeature(
             featureLabel = "Scratch Card",
             enabled = config?.enabled ?: true,
             dailyLimit = limit,
-            todayCount = todayCount
+            todayCount = todayCount,
+            perUserTotalLimit = config?.perUserTotalLimit ?: 0L,
+            totalCount = totalCount
+        ).onFailure { return Result.failure(it) }
+        AdGatePolicy.canCreditRewardedAction(
+            requireRewardedAd = config?.requireRewardedAd ?: false,
+            verifiedClaimId = verifiedAdClaimId
         ).onFailure { return Result.failure(it) }
 
         val dateKey = todayKey()
@@ -446,14 +460,22 @@ class EarningRepository(
     suspend fun playSpinWheel(
         userId: String,
         config: RewardConfig?,
-        todayCount: Int
+        todayCount: Int,
+        totalCount: Int = 0,
+        verifiedAdClaimId: String? = null
     ): Result<SpinSession> {
         val limit = (config?.dailyLimit ?: 3L)
         RewardEngineLogic.canAttemptDailyFeature(
             featureLabel = "Spin Wheel",
             enabled = config?.enabled ?: true,
             dailyLimit = limit,
-            todayCount = todayCount
+            todayCount = todayCount,
+            perUserTotalLimit = config?.perUserTotalLimit ?: 0L,
+            totalCount = totalCount
+        ).onFailure { return Result.failure(it) }
+        AdGatePolicy.canCreditRewardedAction(
+            requireRewardedAd = config?.requireRewardedAd ?: false,
+            verifiedClaimId = verifiedAdClaimId
         ).onFailure { return Result.failure(it) }
 
         val segments = parseSpinSegments(config?.optionsJson)
@@ -570,11 +592,17 @@ class EarningRepository(
         claimId: String,
         rewardBcp: Long,
         dailyLimit: Long,
-        todayCount: Int
+        todayCount: Int,
+        perUserTotalLimit: Long = 0L,
+        totalCount: Int = 0
     ): Result<AdRewardRecord> {
-        if (todayCount >= dailyLimit) {
-            return Result.failure(IllegalStateException("Daily Watch Ad reward limit ($dailyLimit) reached."))
-        }
+        AdGatePolicy.canWatchRewardedAd(
+            adsEnabled = true,
+            dailyLimit = dailyLimit,
+            todayCount = todayCount,
+            perUserTotalLimit = perUserTotalLimit,
+            totalCount = totalCount
+        ).onFailure { return Result.failure(it) }
         val safeKey = WalletLedgerPolicy.sanitizeKey(
             claimId.ifBlank { "ad_${userId}_${todayKey()}_${UUID.randomUUID().toString().take(10)}" }
         )

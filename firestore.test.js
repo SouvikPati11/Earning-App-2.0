@@ -522,3 +522,106 @@ test("App Config and Task edit/delete admin enforcement", async () => {
   );
   await assertSucceeds(admin.collection("tasks").doc("task_edit_1").delete());
 });
+
+test("Game Points isolation and anti-fraud referral rules enforcement", async () => {
+  const alice = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bob = testEnv.authenticatedContext(BOB_UID).firestore();
+  const ts = pastDate(4000);
+
+  // Wallet zero initialization + LUDO_MATCH withdrawableEligible=true blocked
+  await assertSucceeds(
+    alice.collection("wallets").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      totalBalance: 0,
+      eligibleBalance: 0,
+      nonCashableBalance: 0,
+      gamePointsBalance: 0,
+      pendingReserved: 0,
+      lifetimeEarned: 0,
+      lifetimeWithdrawn: 0,
+      updatedAt: ts,
+    })
+  );
+
+  // User cannot convert game points increase into eligibleBalance increase
+  await assertFails(
+    alice.collection("wallets").doc(ALICE_UID).update({
+      gamePointsBalance: 20,
+      eligibleBalance: 20,
+      totalBalance: 20,
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  await assertFails(
+    alice.collection("transactions").doc("tx_ludo_bad").set({
+      userId: ALICE_UID,
+      type: "LUDO_REWARD",
+      source: "LUDO_MATCH",
+      amount: 20,
+      withdrawableEligible: true,
+      currencyBucket: "GAME_POINTS",
+      status: "COMPLETED",
+      description: "Illegal cashable Ludo reward",
+      idempotencyKey: "ludo_bad_1",
+      balanceAfter: 20,
+      createdAt: pastDate(900),
+      updatedAt: pastDate(900),
+    })
+  );
+
+  // Referral code registration & anti-self-referral enforcement
+  await assertSucceeds(
+    bob.collection("referral_codes").doc("BCPBOB123").set({
+      referralCode: "BCPBOB123",
+      userId: BOB_UID,
+      displayName: "Bob",
+      createdAt: ts,
+    })
+  );
+
+  // Self-referral fails
+  await assertFails(
+    bob.collection("referrals").doc(BOB_UID).set({
+      referrerUserId: BOB_UID,
+      referredUserId: BOB_UID,
+      referredUserName: "Bob",
+      referralCode: "BCPBOB123",
+      referrerRewardBcp: 30,
+      refereeRewardBcp: 20,
+      withdrawableEligible: false,
+      status: "PENDING_REFERRER_CLAIM",
+      createdAt: pastDate(500),
+    })
+  );
+
+  // Alice legitimately redeems Bob's referral code
+  await assertSucceeds(
+    alice.collection("referrals").doc(ALICE_UID).set({
+      referrerUserId: BOB_UID,
+      referredUserId: ALICE_UID,
+      referredUserName: "Alice",
+      referralCode: "BCPBOB123",
+      referrerRewardBcp: 30,
+      refereeRewardBcp: 20,
+      withdrawableEligible: false,
+      status: "PENDING_REFERRER_CLAIM",
+      createdAt: pastDate(500),
+    })
+  );
+
+  // Duplicate referral create by Alice fails
+  await assertFails(
+    alice.collection("referrals").doc(ALICE_UID).set({
+      referrerUserId: BOB_UID,
+      referredUserId: ALICE_UID,
+      referredUserName: "Alice",
+      referralCode: "BCPBOB123",
+      referrerRewardBcp: 30,
+      refereeRewardBcp: 20,
+      withdrawableEligible: false,
+      status: "PENDING_REFERRER_CLAIM",
+      createdAt: pastDate(200),
+    })
+  );
+});
