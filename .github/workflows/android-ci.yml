@@ -26,6 +26,48 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Decode and Validate Debug Keystore
+        run: |
+          if [ ! -s debug.keystore.base64 ]; then
+            echo "ERROR: Required repository file 'debug.keystore.base64' is missing or empty." >&2
+            exit 1
+          fi
+
+          if ! base64 --decode debug.keystore.base64 > debug.keystore; then
+            echo "ERROR: Failed to decode 'debug.keystore.base64' into 'debug.keystore'." >&2
+            rm -f debug.keystore
+            exit 1
+          fi
+
+          if [ ! -s debug.keystore ]; then
+            echo "ERROR: Decoded 'debug.keystore' is missing or empty." >&2
+            exit 1
+          fi
+
+          if ! KEYTOOL_OUT="$(keytool -list -v -keystore debug.keystore -alias androiddebugkey -storepass android -keypass android 2>&1)"; then
+            echo "ERROR: Invalid 'debug.keystore' or missing alias 'androiddebugkey'." >&2
+            echo "$KEYTOOL_OUT" >&2
+            exit 1
+          fi
+
+          EXPECTED_SHA1="4F:03:93:C3:8A:19:30:BA:39:6E:80:47:52:1F:54:2F:51:0E:A6:FB"
+          EXPECTED_SHA256="25:03:97:D0:08:22:A6:FF:5C:2E:0F:30:DD:84:AE:1B:E5:20:C7:FB:B6:E8:39:B5:2D:62:68:22:41:76:FF:36"
+
+          ACTUAL_SHA1="$(printf '%s\n' "$KEYTOOL_OUT" | sed -nE 's/.*SHA-?1:[[:space:]]*([0-9A-Fa-f:]{59}).*/\1/p' | head -n 1 | tr '[:lower:]' '[:upper:]')"
+          ACTUAL_SHA256="$(printf '%s\n' "$KEYTOOL_OUT" | sed -nE 's/.*SHA-?256:[[:space:]]*([0-9A-Fa-f:]{95}).*/\1/p' | head -n 1 | tr '[:lower:]' '[:upper:]')"
+
+          if [ "$ACTUAL_SHA1" != "$EXPECTED_SHA1" ]; then
+            echo "ERROR: Debug keystore SHA-1 mismatch. Expected '$EXPECTED_SHA1', got '${ACTUAL_SHA1:-<none>}'." >&2
+            exit 1
+          fi
+
+          if [ "$ACTUAL_SHA256" != "$EXPECTED_SHA256" ]; then
+            echo "ERROR: Debug keystore SHA-256 mismatch. Expected '$EXPECTED_SHA256', got '${ACTUAL_SHA256:-<none>}'." >&2
+            exit 1
+          fi
+
+          echo "Verified debug.keystore (alias=androiddebugkey, SHA1=$ACTUAL_SHA1)."
+
       - name: Decode and Validate Firebase google-services.json
         env:
           GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
@@ -87,17 +129,28 @@ jobs:
               )
               sys.exit(1)
 
+          expected_debug_cert_hash = "4f0393c38a1930ba396e8047521f542f510ea6fb"
+          has_debug_android_client = any(
+              isinstance(o, dict)
+              and o.get("client_type") == 1
+              and isinstance(o.get("android_info"), dict)
+              and o["android_info"].get("package_name") == expected_pkg
+              and str(o["android_info"].get("certificate_hash", "")).replace(":", "").lower() == expected_debug_cert_hash
+              for o in oauth_clients
+          )
+          if not has_debug_android_client:
+              sys.stderr.write(
+                  f"ERROR: google-services.json is missing an Android OAuth client (client_type == 1) for '{expected_pkg}' "
+                  f"with Debug SHA-1 certificate_hash '{expected_debug_cert_hash}'.\n"
+                  "Register the Debug SHA-1/SHA-256 fingerprints in Firebase Console and refresh GOOGLE_SERVICES_JSON_BASE64.\n"
+              )
+              sys.exit(1)
+
           with open("app/google-services.json", "wb") as f:
               f.write(raw_bytes)
 
-          print(f"Verified Firebase google-services.json for package '{expected_pkg}' (Web OAuth client present).")
+          print(f"Verified Firebase google-services.json for package '{expected_pkg}' (Web OAuth client & Debug SHA-1 Android client present).")
           PY
-
-      - name: Generate Debug Keystore for CI (if missing)
-        run: |
-          if [ ! -f debug.keystore ]; then
-            keytool -genkey -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
-          fi
 
       - name: Grant Gradle Execute Permission
         run: chmod +x gradlew
@@ -128,7 +181,7 @@ jobs:
 
       - name: Clean Up Decoded Firebase Config
         if: always()
-        run: rm -f app/google-services.json
+        run: rm -f app/google-services.json debug.keystore
 
   build_release_apk_aab:
     name: Signed Release APK & Play Store AAB
