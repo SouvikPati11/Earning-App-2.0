@@ -18,7 +18,7 @@ Follow this end-to-end checklist when deploying **BCP Arena** to production:
 
 ## 3. AdMob Production Units
 - Replace `manifestPlaceholders["admobAppId"]` in `app/build.gradle.kts` with your production AdMob App ID.
-- Sign in as the Admin account (`souvikpatiofficial@gmail.com`) and configure production Rewarded/Banner Ad Unit IDs in **Admin Panel → Config → AdMob Controls**.
+- Sign in as the Admin account (`souvikpati22@gmail.com`) and configure production Rewarded/Banner Ad Unit IDs in **Admin Panel → Config → AdMob Controls**.
 
 ## 4. Build & Distribute
 - Push a `v1.0.0` Git tag or trigger `build_release_apk_aab` in GitHub Actions with `KEYSTORE_BASE64`, `STORE_PASSWORD`, `KEY_PASSWORD`, and `GOOGLE_SERVICES_JSON_BASE64` configured.

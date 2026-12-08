@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -7,7 +8,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
@@ -31,15 +33,20 @@ import androidx.compose.ui.unit.dp
 import com.example.data.model.AdMobSettingsPayload
 import com.example.data.model.AdminRole
 import com.example.data.model.AdminRoleType
+import com.example.data.model.AppConfigPayload
 import com.example.data.model.LudoSettingsPayload
-import com.example.data.model.PaymentMethodRule
 import com.example.data.model.RewardConfig
+import com.example.data.model.ScratchConfigPayload
 import com.example.data.model.SupportRequest
 import com.example.data.model.SupportStatus
 import com.example.data.model.WithdrawalSettingsPayload
+import com.example.domain.RewardEngineLogic
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.StatusPill
 import com.example.ui.components.formatTimestamp
+import com.example.ui.theme.AccentThemePreset
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 
 @Composable
 fun AdminPaymentRailsEditor(
@@ -54,15 +61,18 @@ fun AdminPaymentRailsEditor(
         color = MaterialTheme.colorScheme.surface,
         shape = RoundedCornerShape(18.dp),
         tonalElevation = 1.dp,
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(18.dp))
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             SectionHeader(
                 title = "Payment Methods, Rates & Fees",
                 subtitle = "IMPS/Crypto rails default off until regional compliance checks pass"
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                rules.forEachIndexed { idx, rule ->
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                items(rules.indices.toList()) { idx ->
+                    val rule = rules[idx]
                     FilterChip(
                         selected = idx == selectedIdx,
                         onClick = { selectedIdx = idx },
@@ -83,7 +93,7 @@ fun AdminPaymentRailsEditor(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(current.displayName, style = MaterialTheme.typography.titleMedium)
+                        Text(current.displayName, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                         Text(current.complianceNote, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     Switch(checked = enabled, onCheckedChange = { enabled = it })
@@ -150,28 +160,116 @@ fun AdminRewardsAdMobLudoConfigSection(
     rewardConfigs: Map<String, RewardConfig>,
     adMobSettings: AdMobSettingsPayload,
     ludoSettings: LudoSettingsPayload,
+    appConfig: AppConfigPayload,
     onSaveRewardConfig: (RewardConfig) -> Unit,
     onSaveAdMob: (AdMobSettingsPayload) -> Unit,
-    onSaveLudo: (LudoSettingsPayload) -> Unit
+    onSaveLudo: (LudoSettingsPayload) -> Unit,
+    onSaveAppConfig: (AppConfigPayload) -> Unit
 ) {
+    val json = remember { Json { encodeDefaults = true } }
+
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        // App-Wide Controls: Maintenance Mode, Theme Accent Presets & Feature Toggles
+        var maintenanceMode by remember(appConfig) { mutableStateOf(appConfig.maintenanceMode) }
+        var maintenanceMsg by remember(appConfig) { mutableStateOf(appConfig.maintenanceMessage) }
+        var accentPreset by remember(appConfig) { mutableStateOf(appConfig.accentThemePreset) }
+        var checkinEn by remember(appConfig) { mutableStateOf(appConfig.checkinEnabled) }
+        var scratchEn by remember(appConfig) { mutableStateOf(appConfig.scratchEnabled) }
+        var spinEn by remember(appConfig) { mutableStateOf(appConfig.spinEnabled) }
+        var tasksEn by remember(appConfig) { mutableStateOf(appConfig.tasksEnabled) }
+        var adsEn by remember(appConfig) { mutableStateOf(appConfig.adsEnabled) }
+        var withdrawalsEn by remember(appConfig) { mutableStateOf(appConfig.withdrawalsEnabled) }
+        var ludoEn by remember(appConfig) { mutableStateOf(appConfig.ludoEnabled) }
+
+        Surface(
+            color = MaterialTheme.colorScheme.surface,
+            shape = RoundedCornerShape(18.dp),
+            tonalElevation = 1.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(18.dp))
+        ) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                SectionHeader(
+                    title = "App Config, Maintenance & Accent Theme",
+                    subtitle = "Global feature gates, maintenance notice & student brand theme"
+                )
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("Maintenance Mode (Admins Bypass)", fontWeight = FontWeight.SemiBold)
+                    Switch(checked = maintenanceMode, onCheckedChange = { maintenanceMode = it })
+                }
+                OutlinedTextField(
+                    value = maintenanceMsg,
+                    onValueChange = { maintenanceMsg = it },
+                    label = { Text("Maintenance Banner Message") },
+                    minLines = 2,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Text("Accent Theme Preset", style = MaterialTheme.typography.labelLarge)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(AccentThemePreset.entries) { preset ->
+                        FilterChip(
+                            selected = accentPreset == preset.id,
+                            onClick = { accentPreset = preset.id },
+                            label = { Text(preset.label) }
+                        )
+                    }
+                }
+                AdminToggleRow("Daily Check-In Enabled", checkinEn) { checkinEn = it }
+                AdminToggleRow("Scratch Card Enabled", scratchEn) { scratchEn = it }
+                AdminToggleRow("Spin Wheel Enabled", spinEn) { spinEn = it }
+                AdminToggleRow("Tasks Enabled", tasksEn) { tasksEn = it }
+                AdminToggleRow("Rewarded Ads Enabled", adsEn) { adsEn = it }
+                AdminToggleRow("Withdrawals Enabled", withdrawalsEn) { withdrawalsEn = it }
+                AdminToggleRow("Online Ludo Rooms Enabled", ludoEn) { ludoEn = it }
+
+                Button(
+                    onClick = {
+                        onSaveAppConfig(
+                            AppConfigPayload(
+                                maintenanceMode = maintenanceMode,
+                                maintenanceMessage = maintenanceMsg.trim().ifBlank { "BCP Arena is undergoing scheduled upgrades." },
+                                accentThemePreset = accentPreset,
+                                checkinEnabled = checkinEn,
+                                scratchEnabled = scratchEn,
+                                spinEnabled = spinEn,
+                                tasksEnabled = tasksEn,
+                                adsEnabled = adsEn,
+                                withdrawalsEnabled = withdrawalsEn,
+                                ludoEnabled = ludoEn
+                            )
+                        )
+                    },
+                    modifier = Modifier.fillMaxWidth().testTag("admin_save_app_config_button")
+                ) { Text("Save Global App Config", fontWeight = FontWeight.Bold) }
+            }
+        }
+
         // Daily Checkin / Scratch / Spin Config
         listOf("daily_checkin", "scratch_card", "spin_wheel").forEach { key ->
             val cfg = rewardConfigs[key] ?: RewardConfig(id = key, featureKey = key)
             var enabled by remember(cfg) { mutableStateOf(cfg.enabled) }
             var dailyLimit by remember(cfg) { mutableStateOf(cfg.dailyLimit.toString()) }
             var baseReward by remember(cfg) { mutableStateOf(cfg.baseRewardBcp.toString()) }
+            var streakBonus by remember(cfg) { mutableStateOf(cfg.streakBonusBcp.toString()) }
             var withdrawable by remember(cfg) { mutableStateOf(cfg.withdrawableEligible) }
+
+            val parsedScratch = remember(cfg.optionsJson) { RewardEngineLogic.parseScratchConfig(cfg.optionsJson) }
+            var scratchPrizesText by remember(cfg) { mutableStateOf(parsedScratch.prizes.joinToString(", ")) }
+            var revealBeforeClaim by remember(cfg) { mutableStateOf(parsedScratch.revealBeforeClaim) }
+            var spinJsonText by remember(cfg) { mutableStateOf(cfg.optionsJson) }
 
             Surface(
                 color = MaterialTheme.colorScheme.surface,
                 shape = RoundedCornerShape(16.dp),
                 tonalElevation = 1.dp,
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(16.dp))
             ) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text(key.replace("_", " ").uppercase(), style = MaterialTheme.typography.titleMedium)
+                        Text(key.replace("_", " ").uppercase(), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                         Switch(checked = enabled, onCheckedChange = { enabled = it })
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -191,13 +289,57 @@ fun AdminRewardsAdMobLudoConfigSection(
                             singleLine = true,
                             modifier = Modifier.weight(1f)
                         )
+                        if (key == "daily_checkin") {
+                            OutlinedTextField(
+                                value = streakBonus,
+                                onValueChange = { streakBonus = it },
+                                label = { Text("Streak +BCP") },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
                     }
+
+                    if (key == "scratch_card") {
+                        OutlinedTextField(
+                            value = scratchPrizesText,
+                            onValueChange = { scratchPrizesText = it },
+                            label = { Text("Scratch Prize Pool (comma-separated BCP)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        AdminToggleRow("Require Foil Scratch Before Claim", revealBeforeClaim) { revealBeforeClaim = it }
+                    }
+
+                    if (key == "spin_wheel") {
+                        OutlinedTextField(
+                            value = spinJsonText,
+                            onValueChange = { spinJsonText = it },
+                            label = { Text("Spin Segments JSON (optional override)") },
+                            minLines = 2,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Text("Withdrawable-eligible BCP", style = MaterialTheme.typography.bodyMedium)
                         Switch(checked = withdrawable, onCheckedChange = { withdrawable = it })
                     }
+
                     Button(
                         onClick = {
+                            val updatedOptionsJson = when (key) {
+                                "scratch_card" -> {
+                                    val prizes = scratchPrizesText.split(",")
+                                        .mapNotNull { it.trim().toLongOrNull() }
+                                        .filter { it in 1L..5000L }
+                                        .ifEmpty { listOf(5L, 10L, 15L, 20L, 25L, 50L) }
+                                    json.encodeToString(ScratchConfigPayload(prizes = prizes, revealBeforeClaim = revealBeforeClaim))
+                                }
+                                "spin_wheel" -> spinJsonText.trim()
+                                else -> cfg.optionsJson
+                            }
                             onSaveRewardConfig(
                                 cfg.copy(
                                     id = key,
@@ -205,12 +347,14 @@ fun AdminRewardsAdMobLudoConfigSection(
                                     enabled = enabled,
                                     dailyLimit = dailyLimit.toLongOrNull() ?: cfg.dailyLimit,
                                     baseRewardBcp = baseReward.toLongOrNull() ?: cfg.baseRewardBcp,
-                                    withdrawableEligible = withdrawable
+                                    streakBonusBcp = streakBonus.toLongOrNull() ?: cfg.streakBonusBcp,
+                                    withdrawableEligible = withdrawable,
+                                    optionsJson = updatedOptionsJson
                                 )
                             )
                         },
                         modifier = Modifier.fillMaxWidth()
-                    ) { Text("Update $key") }
+                    ) { Text("Update $key", fontWeight = FontWeight.SemiBold) }
                 }
             }
         }
@@ -228,17 +372,16 @@ fun AdminRewardsAdMobLudoConfigSection(
             color = MaterialTheme.colorScheme.surface,
             shape = RoundedCornerShape(16.dp),
             tonalElevation = 1.dp,
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(16.dp))
         ) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 SectionHeader(title = "AdMob Controls", subtitle = "Rewarded Ad BCP is strictly locked non-cashable")
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("Enable Ads Globally")
-                    Switch(checked = adsEnabled, onCheckedChange = { adsEnabled = it })
-                }
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("Banner / Interstitial Enabled")
-                    Switch(checked = bannerEnabled && interstitialEnabled, onCheckedChange = { bannerEnabled = it; interstitialEnabled = it })
+                AdminToggleRow("Enable Ads Globally", adsEnabled) { adsEnabled = it }
+                AdminToggleRow("Banner / Interstitial Enabled", bannerEnabled && interstitialEnabled) {
+                    bannerEnabled = it
+                    interstitialEnabled = it
                 }
                 OutlinedTextField(
                     value = rewardedUnit,
@@ -287,7 +430,7 @@ fun AdminRewardsAdMobLudoConfigSection(
                         )
                     },
                     modifier = Modifier.fillMaxWidth()
-                ) { Text("Save AdMob Config") }
+                ) { Text("Save AdMob Config", fontWeight = FontWeight.SemiBold) }
             }
         }
 
@@ -303,21 +446,17 @@ fun AdminRewardsAdMobLudoConfigSection(
             color = MaterialTheme.colorScheme.surface,
             shape = RoundedCornerShape(16.dp),
             tonalElevation = 1.dp,
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(16.dp))
         ) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 SectionHeader(title = "Ludo Arena Rules & Rewards")
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("Free-Play Mode Enabled")
-                    Switch(checked = freePlay, onCheckedChange = { freePlay = it })
-                }
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("BCP Entry Fees Enabled")
-                    Switch(checked = entryFees, onCheckedChange = { entryFees = it })
-                }
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("Extra Turn on 6 / Capture")
-                    Switch(checked = extraSix && extraCapture, onCheckedChange = { extraSix = it; extraCapture = it })
+                AdminToggleRow("Free-Play Mode Enabled", freePlay) { freePlay = it }
+                AdminToggleRow("BCP Entry Fees Enabled", entryFees) { entryFees = it }
+                AdminToggleRow("Extra Turn on 6 / Capture", extraSix && extraCapture) {
+                    extraSix = it
+                    extraCapture = it
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
@@ -351,9 +490,21 @@ fun AdminRewardsAdMobLudoConfigSection(
                         )
                     },
                     modifier = Modifier.fillMaxWidth()
-                ) { Text("Save Ludo Rules") }
+                ) { Text("Save Ludo Rules", fontWeight = FontWeight.SemiBold) }
             }
         }
+    }
+}
+
+@Composable
+private fun AdminToggleRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(label, style = MaterialTheme.typography.bodyMedium)
+        Switch(checked = checked, onCheckedChange = onChange)
     }
 }
 
@@ -367,7 +518,6 @@ fun AdminOpsSection(
     onGrantAdminRole: (String, String, AdminRoleType) -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        // Announcement publisher
         var annTitle by remember { mutableStateOf("") }
         var annBody by remember { mutableStateOf("") }
         var annPriority by remember { mutableStateOf("INFO") }
@@ -376,7 +526,9 @@ fun AdminOpsSection(
             color = MaterialTheme.colorScheme.surface,
             shape = RoundedCornerShape(16.dp),
             tonalElevation = 1.dp,
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(16.dp))
         ) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 SectionHeader(title = "Broadcast Announcement")
@@ -400,7 +552,6 @@ fun AdminOpsSection(
             }
         }
 
-        // Campaign creator
         var campTitle by remember { mutableStateOf("") }
         var campSponsor by remember { mutableStateOf("") }
         var campReward by remember { mutableStateOf("50") }
@@ -408,7 +559,9 @@ fun AdminOpsSection(
             color = MaterialTheme.colorScheme.surface,
             shape = RoundedCornerShape(16.dp),
             tonalElevation = 1.dp,
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(16.dp))
         ) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 SectionHeader(title = "Sponsored Campaign")
@@ -438,7 +591,6 @@ fun AdminOpsSection(
             }
         }
 
-        // Support tickets
         SectionHeader(title = "Support Tickets (${supportRequests.size})")
         supportRequests.take(15).forEach { req ->
             var replyText by remember(req.id) { mutableStateOf(req.adminReply) }
@@ -446,11 +598,13 @@ fun AdminOpsSection(
                 color = MaterialTheme.colorScheme.surface,
                 shape = RoundedCornerShape(16.dp),
                 tonalElevation = 1.dp,
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(16.dp))
             ) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(req.subject, style = MaterialTheme.typography.titleMedium)
+                        Text(req.subject, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                         StatusPill(req.status, MaterialTheme.colorScheme.secondaryContainer, MaterialTheme.colorScheme.onSecondaryContainer)
                     }
                     Text("${req.category} • User: ${req.userId.take(10)} • ${formatTimestamp(req.createdAt)}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -470,7 +624,6 @@ fun AdminOpsSection(
             }
         }
 
-        // Admin RBAC Grants
         var newAdminUid by remember { mutableStateOf("") }
         var newAdminEmail by remember { mutableStateOf("") }
         var selectedRole by remember { mutableStateOf(AdminRoleType.MODERATOR) }
@@ -478,7 +631,9 @@ fun AdminOpsSection(
             color = MaterialTheme.colorScheme.surface,
             shape = RoundedCornerShape(16.dp),
             tonalElevation = 1.dp,
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(16.dp))
         ) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 SectionHeader(title = "Admin Role Management", subtitle = "Active admins: ${adminRoles.count { it.active }}")

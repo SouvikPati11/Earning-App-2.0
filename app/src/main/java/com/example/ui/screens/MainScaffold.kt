@@ -4,7 +4,9 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -14,14 +16,18 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Casino
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Notifications
@@ -36,6 +42,7 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -56,6 +63,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -116,6 +124,7 @@ fun AuthenticatedAppScaffold(
     val walletState by mainViewModel.wallet.collectAsState()
     val transactionsState by mainViewModel.transactions.collectAsState()
     val rewardConfigs by mainViewModel.rewardConfigs.collectAsState()
+    val appConfig by mainViewModel.appConfig.collectAsState()
     val checkins by mainViewModel.checkins.collectAsState()
     val scratchSessions by mainViewModel.scratchSessions.collectAsState()
     val spinSessions by mainViewModel.spinSessions.collectAsState()
@@ -135,6 +144,8 @@ fun AuthenticatedAppScaffold(
     val notifications by mainViewModel.notifications.collectAsState()
     val announcements by mainViewModel.announcements.collectAsState()
     val supportRequests by mainViewModel.supportRequests.collectAsState()
+    val adVerificationState by mainViewModel.adVerificationState.collectAsState()
+    val inFlightActions by mainViewModel.inFlightActions.collectAsState()
 
     var openWalletInWithdrawMode by remember { mutableStateOf(false) }
     var selectedEarnTab by remember { mutableStateOf(EarnTab.CHECKIN) }
@@ -152,6 +163,56 @@ fun AuthenticatedAppScaffold(
         mainViewModel.toastEvents.collect { msg ->
             snackbarHostState.showSnackbar(msg)
         }
+    }
+
+    // Maintenance Mode Gate for non-admin users
+    if (appConfig.maintenanceMode && !isAdmin) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background)
+                .safeDrawingPadding()
+                .padding(24.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                shape = RoundedCornerShape(24.dp),
+                tonalElevation = 2.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 480.dp)
+                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(24.dp))
+            ) {
+                Column(
+                    modifier = Modifier.padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Build,
+                        contentDescription = "Maintenance Mode",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(48.dp)
+                    )
+                    Text(
+                        text = "Scheduled Maintenance",
+                        style = MaterialTheme.typography.headlineMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = appConfig.maintenanceMessage,
+                        style = MaterialTheme.typography.bodyLarge,
+                        textAlign = TextAlign.Center,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedButton(onClick = onSignOut, modifier = Modifier.fillMaxWidth().testTag("maintenance_sign_out_button")) {
+                        Text("Sign Out")
+                    }
+                }
+            }
+        }
+        return
     }
 
     val navigateTopLevel: (AppRoute) -> Unit = { route ->
@@ -226,86 +287,103 @@ fun AuthenticatedAppScaffold(
                 snackbarHost = { SnackbarHost(snackbarHostState) },
                 topBar = {
                     if (showPrimaryChrome) {
-                        TopAppBar(
-                            title = {
-                                Text(
-                                    text = "BCP Arena",
-                                    style = MaterialTheme.typography.titleLarge,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            },
-                            actions = {
-                                Surface(
-                                    color = MaterialTheme.colorScheme.primaryContainer,
-                                    shape = RoundedCornerShape(999.dp),
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(999.dp))
-                                        .clickable {
-                                            openWalletInWithdrawMode = false
-                                            navigateTopLevel(AppRoute.Wallet)
-                                        }
-                                        .testTag("topbar_wallet_chip")
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Filled.AccountBalanceWallet,
-                                            contentDescription = "BCP Wallet",
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                        Spacer(Modifier.width(6.dp))
-                                        Text(
-                                            text = "${formatBcp(wallet.totalBalance)} BCP",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                    }
-                                }
-
-                                IconButton(
-                                    onClick = { navController.navigate(AppRoute.Notifications) },
-                                    modifier = Modifier.testTag("topbar_notifications_button")
-                                ) {
-                                    BadgedBox(
-                                        badge = {
-                                            if (unreadCount > 0) {
-                                                Badge { Text(unreadCount.coerceAtMost(99).toString()) }
+                        Column {
+                            TopAppBar(
+                                title = {
+                                    Text(
+                                        text = "BCP Arena",
+                                        style = MaterialTheme.typography.titleLarge,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                },
+                                actions = {
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.primaryContainer,
+                                        shape = RoundedCornerShape(999.dp),
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .clickable {
+                                                openWalletInWithdrawMode = false
+                                                navigateTopLevel(AppRoute.Wallet)
                                             }
+                                            .testTag("topbar_wallet_chip")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.AccountBalanceWallet,
+                                                contentDescription = "BCP Wallet",
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(
+                                                text = "${formatBcp(wallet.totalBalance)} BCP",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                fontWeight = FontWeight.Bold
+                                            )
                                         }
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Filled.Notifications,
-                                            contentDescription = "Notifications"
-                                        )
                                     }
-                                }
 
-                                if (isAdmin) {
                                     IconButton(
-                                        onClick = { navController.navigate(AppRoute.Admin) },
-                                        modifier = Modifier.testTag("topbar_admin_button")
+                                        onClick = { navController.navigate(AppRoute.Notifications) },
+                                        modifier = Modifier.testTag("topbar_notifications_button")
                                     ) {
-                                        Icon(
-                                            imageVector = Icons.Filled.AdminPanelSettings,
-                                            contentDescription = "Admin Panel",
-                                            tint = MaterialTheme.colorScheme.secondary
-                                        )
+                                        BadgedBox(
+                                            badge = {
+                                                if (unreadCount > 0) {
+                                                    Badge { Text(unreadCount.coerceAtMost(99).toString()) }
+                                                }
+                                            }
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Notifications,
+                                                contentDescription = "Notifications"
+                                            )
+                                        }
                                     }
-                                }
-                            },
-                            colors = TopAppBarDefaults.topAppBarColors(
-                                containerColor = MaterialTheme.colorScheme.background
+
+                                    if (isAdmin) {
+                                        IconButton(
+                                            onClick = { navController.navigate(AppRoute.Admin) },
+                                            modifier = Modifier.testTag("topbar_admin_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.AdminPanelSettings,
+                                                contentDescription = "Admin Panel",
+                                                tint = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
+                                    }
+                                },
+                                colors = TopAppBarDefaults.topAppBarColors(
+                                    containerColor = MaterialTheme.colorScheme.background
+                                )
                             )
-                        )
+                            if (appConfig.maintenanceMode && isAdmin) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.errorContainer,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = "MAINTENANCE MODE ACTIVE (Admin Bypass Enabled)",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onErrorContainer,
+                                        textAlign = TextAlign.Center,
+                                        modifier = Modifier.padding(vertical = 4.dp)
+                                    )
+                                }
+                            }
+                        }
                     }
                 },
                 bottomBar = {
                     Column(modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background)) {
-                        if (showPrimaryChrome && adMobSettings.adsEnabled && adMobSettings.bannerEnabled) {
+                        if (showPrimaryChrome && appConfig.adsEnabled && adMobSettings.adsEnabled && adMobSettings.bannerEnabled) {
                             AdMobBannerBar(
                                 unitId = adMobManager.resolveBannerUnitId(adMobSettings.bannerUnitId),
                                 enabled = true,
@@ -347,7 +425,11 @@ fun AuthenticatedAppScaffold(
                                 walletState = walletState,
                                 transactionsState = transactionsState,
                                 tasksState = activeTasksState,
+                                submissions = mySubmissions,
+                                campaigns = campaigns,
                                 announcements = announcements,
+                                appConfig = appConfig,
+                                rewardConfigs = rewardConfigs,
                                 checkedInToday = checkedInToday,
                                 scratchUsedToday = scratchUsedToday,
                                 spinUsedToday = spinUsedToday,
@@ -363,6 +445,8 @@ fun AuthenticatedAppScaffold(
                                     navigateTopLevel(AppRoute.Wallet)
                                 },
                                 onNavigateLudo = { navigateTopLevel(AppRoute.Ludo) },
+                                onStartLocalPractice = { mode -> mainViewModel.startLocalPractice(mode) },
+                                onStartLocalPassAndPlay = { mode -> mainViewModel.startLocalMultiplayer(mode) },
                                 onNavigateWallet = {
                                     openWalletInWithdrawMode = false
                                     navigateTopLevel(AppRoute.Wallet)
@@ -375,7 +459,9 @@ fun AuthenticatedAppScaffold(
                         composable<AppRoute.Earn> {
                             EarnScreen(
                                 initialTab = selectedEarnTab,
+                                currentUserId = currentUserId,
                                 todayKey = today,
+                                appConfig = appConfig,
                                 rewardConfigs = rewardConfigs,
                                 checkins = checkins,
                                 scratchSessions = scratchSessions,
@@ -384,13 +470,22 @@ fun AuthenticatedAppScaffold(
                                 campaigns = campaigns,
                                 adMobSettings = adMobSettings,
                                 adMobManager = adMobManager,
+                                scratchConfig = mainViewModel.parseScratchConfig(),
                                 spinSegments = mainViewModel.parseSpinSegments(),
+                                adVerificationState = adVerificationState,
+                                inFlightActions = inFlightActions,
                                 soundEnabled = prefs.soundEffectsEnabled,
                                 hapticsEnabled = prefs.hapticsEnabled,
                                 onClaimCheckin = { mainViewModel.claimDailyCheckin() },
                                 onPlayScratch = { cb -> mainViewModel.playScratchCard(cb) },
                                 onPlaySpin = { cb -> mainViewModel.playSpinWheel(cb) },
-                                onAdRewardEarned = { unitId -> mainViewModel.recordAdMobReward(unitId) },
+                                onAdRewardEarned = { unitId, claimId ->
+                                    mainViewModel.recordAdMobReward(unitId, claimId)
+                                },
+                                onAdDismissedWithoutReward = { mainViewModel.onAdDismissedWithoutReward() },
+                                onAdFailedToShow = { msg -> mainViewModel.onAdFailedToShow(msg) },
+                                onRetryAdVerification = { mainViewModel.retryPendingAdRewardVerification() },
+                                onResetAdVerification = { mainViewModel.resetAdVerificationState() },
                                 onShowMessage = { msg -> mainViewModel.emitMessage(msg) }
                             )
                         }
@@ -399,6 +494,8 @@ fun AuthenticatedAppScaffold(
                             TasksScreen(
                                 tasksState = activeTasksState,
                                 submissions = mySubmissions,
+                                tasksEnabled = appConfig.tasksEnabled,
+                                inFlightActions = inFlightActions,
                                 onSubmitTask = { task, ans, ref, url, onDone ->
                                     mainViewModel.submitTask(task, ans, ref, url, onDone)
                                 }
@@ -412,6 +509,8 @@ fun AuthenticatedAppScaffold(
                                 transactionsState = transactionsState,
                                 withdrawalSettings = withdrawalSettings,
                                 withdrawals = withdrawals,
+                                withdrawalsEnabled = appConfig.withdrawalsEnabled,
+                                isSubmittingWithdrawal = "withdraw" in inFlightActions,
                                 onNavigateEarn = {
                                     selectedEarnTab = EarnTab.CHECKIN
                                     navigateTopLevel(AppRoute.Earn)
@@ -427,6 +526,7 @@ fun AuthenticatedAppScaffold(
                             LudoScreen(
                                 currentUserId = currentUserId,
                                 ludoSettings = ludoSettings,
+                                ludoEnabled = appConfig.ludoEnabled,
                                 publicRooms = publicRooms,
                                 myRooms = myRooms,
                                 matchHistory = matchHistory,
@@ -449,6 +549,7 @@ fun AuthenticatedAppScaffold(
                                     navController.navigate(AppRoute.LudoMatch(roomId))
                                 },
                                 onStartLocalPractice = { mode -> mainViewModel.startLocalPractice(mode) },
+                                onStartLocalMultiplayer = { mode -> mainViewModel.startLocalMultiplayer(mode) },
                                 onRollLocalDice = { mainViewModel.rollLocalDice() },
                                 onMoveLocalToken = { idx -> mainViewModel.moveLocalToken(idx) },
                                 onExitLocalPractice = { mainViewModel.exitLocalPractice() }
@@ -482,8 +583,8 @@ fun AuthenticatedAppScaffold(
                                 onMarkRead = { id -> mainViewModel.markNotificationRead(id) },
                                 onMarkAllRead = { mainViewModel.markAllNotificationsRead() },
                                 onDeepLink = navigateDeepLink,
-                                onUpdatePrefs = { r, w, l, a ->
-                                    mainViewModel.setNotificationPrefs(r, w, l, a)
+                                onUpdatePrefs = { r, w, l, a, c ->
+                                    mainViewModel.setNotificationPrefs(r, w, l, a, c)
                                 }
                             )
                         }

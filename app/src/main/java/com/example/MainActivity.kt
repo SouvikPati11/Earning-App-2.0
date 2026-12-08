@@ -23,6 +23,8 @@ import com.example.core.AdMobManager
 import com.example.core.PreferencesManager
 import com.example.core.ThemePreference
 import com.example.core.UserPreferences
+import com.example.data.model.AppConfigPayload
+import com.example.data.repository.AdminRepository
 import com.example.data.repository.AuthRepository
 import com.example.notifications.BcpFirebaseMessagingService
 import com.example.ui.auth.AuthScreen
@@ -30,12 +32,15 @@ import com.example.ui.auth.CredentialManagerHelper
 import com.example.ui.auth.LoginViewModel
 import com.example.ui.auth.OnboardingScreen
 import com.example.ui.screens.AuthenticatedAppScaffold
+import com.example.ui.theme.AccentThemePreset
 import com.example.ui.theme.BcpArenaTheme
 import com.example.ui.viewmodel.MainViewModel
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -52,6 +57,7 @@ class MainActivity : ComponentActivity() {
         val firestoreDbId = getString(R.string.firestore_database_id)
         val db = FirebaseFirestore.getInstance(firestoreDbId)
         val auth = Firebase.auth
+        val adminConfigRepo = AdminRepository(db, auth)
 
         setContent {
             var currentUserId by remember { mutableStateOf(auth.currentUser?.uid) }
@@ -59,10 +65,21 @@ class MainActivity : ComponentActivity() {
             val scope = rememberCoroutineScope()
             val credentialManager = remember(this) { CredentialManager.create(this) }
             val prefs by preferencesManager.preferencesFlow.collectAsState(initial = UserPreferences())
+            val appConfigFlow = remember(currentUserId) {
+                if (currentUserId != null) {
+                    adminConfigRepo.observeAppConfig().catch { emit(AppConfigPayload()) }
+                } else {
+                    flowOf(AppConfigPayload())
+                }
+            }
+            val appConfig by appConfigFlow.collectAsState(initial = AppConfigPayload())
             val useDarkTheme = when (prefs.themePreference) {
                 ThemePreference.SYSTEM -> isSystemInDarkTheme()
                 ThemePreference.DARK -> true
                 ThemePreference.LIGHT -> false
+            }
+            val accentPreset = remember(appConfig.accentThemePreset) {
+                AccentThemePreset.fromId(appConfig.accentThemePreset)
             }
 
             DisposableEffect(auth) {
@@ -73,7 +90,10 @@ class MainActivity : ComponentActivity() {
                 onDispose { auth.removeAuthStateListener(listener) }
             }
 
-            BcpArenaTheme(darkTheme = useDarkTheme) {
+            BcpArenaTheme(
+                darkTheme = useDarkTheme,
+                accentPreset = accentPreset
+            ) {
                 val uid = currentUserId
                 AnimatedContent(
                     targetState = Triple(uid, showNewUserOnboarding, prefs.onboardingCompleted),

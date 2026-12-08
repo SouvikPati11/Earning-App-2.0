@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -45,15 +46,19 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.data.model.AccountStatus
 import com.example.data.model.BcpWallet
+import com.example.data.model.EarningTask
 import com.example.data.model.RewardConfig
 import com.example.data.model.SubmissionStatus
+import com.example.data.model.TransactionSource
 import com.example.data.model.UserProfile
 import com.example.data.model.WithdrawalSettingsPayload
 import com.example.data.model.WithdrawalStatus
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.StatusPill
+import com.example.ui.components.formatBcp
 import com.example.ui.components.formatTimestamp
+import com.example.ui.theme.EmeraldPrimary
 import com.example.ui.viewmodel.AdminViewModel
 
 private enum class AdminTab(val label: String) {
@@ -76,6 +81,7 @@ fun AdminPanelScreen(
 
     val users by adminViewModel.users.collectAsState()
     val wallets by adminViewModel.wallets.collectAsState()
+    val recentTransactions by adminViewModel.recentTransactions.collectAsState()
     val tasks by adminViewModel.tasks.collectAsState()
     val submissions by adminViewModel.submissions.collectAsState()
     val withdrawals by adminViewModel.withdrawals.collectAsState()
@@ -85,8 +91,13 @@ fun AdminPanelScreen(
     val auditLogs by adminViewModel.auditLogs.collectAsState()
     val adMobSettings by adminViewModel.adMobSettings.collectAsState()
     val ludoSettings by adminViewModel.ludoSettings.collectAsState()
+    val appConfig by adminViewModel.appConfig.collectAsState()
 
     var adjustTargetUser by remember { mutableStateOf<UserProfile?>(null) }
+    var inspectTargetUser by remember { mutableStateOf<UserProfile?>(null) }
+    var editingTask by remember { mutableStateOf<EarningTask?>(null) }
+    var deleteTaskConfirm by remember { mutableStateOf<EarningTask?>(null) }
+    var showGlobalLedger by remember { mutableStateOf(false) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -103,12 +114,19 @@ fun AdminPanelScreen(
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
-                    Icon(Icons.Filled.Shield, contentDescription = null, tint = MaterialTheme.colorScheme.secondary)
+                    Icon(Icons.Filled.Shield, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                     Spacer(Modifier.width(8.dp))
                     Column {
-                        Text("Admin Control Center", style = MaterialTheme.typography.titleLarge)
+                        Text("Admin Control Center", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                         Text("Zero-Trust Operations & Audit", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
+                }
+                if (appConfig.maintenanceMode) {
+                    StatusPill(
+                        text = "MAINTENANCE ON",
+                        containerColor = MaterialTheme.colorScheme.errorContainer,
+                        contentColor = MaterialTheme.colorScheme.onErrorContainer
+                    )
                 }
             }
             Spacer(Modifier.height(8.dp))
@@ -127,7 +145,12 @@ fun AdminPanelScreen(
         when (selectedTab) {
             AdminTab.OVERVIEW -> {
                 item {
+                    val activeUsers = users.count { it.accountStatus == AccountStatus.ACTIVE.name }
                     val circulating = wallets.values.sumOf { it.totalBalance }
+                    val totalEligible = wallets.values.sumOf { it.eligibleBalance }
+                    val totalAdBcp = wallets.values.sumOf { it.nonCashableBalance }
+                    val approvedTasks = submissions.count { it.status == SubmissionStatus.APPROVED.name }
+                    val pendingSubs = submissions.count { it.status == SubmissionStatus.PENDING.name }
                     val pendingWithdrawals = withdrawals.count {
                         it.status in listOf(
                             WithdrawalStatus.REQUESTED.name,
@@ -136,23 +159,68 @@ fun AdminPanelScreen(
                             WithdrawalStatus.APPROVED.name
                         )
                     }
-                    val pendingSubs = submissions.count { it.status == SubmissionStatus.PENDING.name }
+                    val paidWithdrawals = withdrawals.count { it.status == WithdrawalStatus.PAID.name }
+                    val rejectedWithdrawals = withdrawals.count { it.status == WithdrawalStatus.REJECTED.name }
+                    val adMobTxList = recentTransactions.filter { it.source == TransactionSource.ADMOB_REWARD.name }
 
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                            AdminMetricCard("Users", "${users.size}", Modifier.weight(1f))
-                            AdminMetricCard("Total BCP", "$circulating", Modifier.weight(1f))
+                            AdminMetricCard("Users (Active)", "${users.size} ($activeUsers)", Modifier.weight(1f))
+                            AdminMetricCard("Total BCP", formatBcp(circulating), Modifier.weight(1f))
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                            AdminMetricCard("Pending Tasks", "$pendingSubs", Modifier.weight(1f))
-                            AdminMetricCard("Open Payouts", "$pendingWithdrawals", Modifier.weight(1f))
+                            AdminMetricCard("Eligible BCP", formatBcp(totalEligible), Modifier.weight(1f))
+                            AdminMetricCard("Non-Cashable (Ads)", formatBcp(totalAdBcp), Modifier.weight(1f))
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                            AdminMetricCard("Ludo Rooms", "${ludoRooms.size}", Modifier.weight(1f))
-                            AdminMetricCard("Open Tickets", "${supportRequests.count { it.status != "RESOLVED" }}", Modifier.weight(1f))
+                            AdminMetricCard("Tasks (Pending/Approved)", "$pendingSubs / $approvedTasks", Modifier.weight(1f))
+                            AdminMetricCard("Payouts (Open/Paid/Rej)", "$pendingWithdrawals / $paidWithdrawals / $rejectedWithdrawals", Modifier.weight(1f))
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                            AdminMetricCard("AdMob Rewards (Recent)", "${adMobTxList.size} (+${formatBcp(adMobTxList.sumOf { it.amount })})", Modifier.weight(1f))
+                            AdminMetricCard("Ludo / Open Tickets", "${ludoRooms.size} / ${supportRequests.count { it.status != "RESOLVED" }}", Modifier.weight(1f))
                         }
                     }
                 }
+
+                item {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surface,
+                        shape = RoundedCornerShape(16.dp),
+                        tonalElevation = 1.dp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(16.dp))
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            SectionHeader(title = "Reward Distribution by Source", subtitle = "Latest ${recentTransactions.size} wallet credits")
+                            val sourceOrder = listOf(
+                                TransactionSource.DAILY_CHECKIN.name,
+                                TransactionSource.SCRATCH_CARD.name,
+                                TransactionSource.SPIN_WHEEL.name,
+                                TransactionSource.TASK_REWARD.name,
+                                TransactionSource.ADMOB_REWARD.name,
+                                TransactionSource.LUDO_MATCH.name
+                            )
+                            sourceOrder.forEach { src ->
+                                val matching = recentTransactions.filter { it.source == src && !it.type.contains("DEBIT") && !it.type.contains("RESERVE") }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(src.replace("_", " "), style = MaterialTheme.typography.bodyMedium)
+                                    Text(
+                                        text = "${matching.size} tx • ${formatBcp(matching.sumOf { it.amount })} BCP",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
                 item { SectionHeader(title = "Immutable Audit Trail", subtitle = "Every admin change is logged") }
                 if (auditLogs.isEmpty()) {
                     item { EmptyStateCard("No Audit Events", "Admin wallet adjustments, payouts, and config edits appear here.") }
@@ -162,11 +230,13 @@ fun AdminPanelScreen(
                             color = MaterialTheme.colorScheme.surface,
                             shape = RoundedCornerShape(14.dp),
                             tonalElevation = 1.dp,
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(14.dp))
                         ) {
                             Column(modifier = Modifier.padding(12.dp)) {
                                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                    Text(log.action, style = MaterialTheme.typography.titleMedium)
+                                    Text(log.action, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                                     Text(formatTimestamp(log.createdAt), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                                 Text("Target: ${log.targetType} / ${log.targetId.take(12)} • By ${log.actorEmail}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
@@ -181,56 +251,106 @@ fun AdminPanelScreen(
 
             AdminTab.USERS -> {
                 item {
-                    var query by remember { mutableStateOf("") }
-                    OutlinedTextField(
-                        value = query,
-                        onValueChange = { query = it },
-                        label = { Text("Search users by name, email, or UID") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    val filtered = users.filter {
-                        query.isBlank() ||
-                            it.displayName.contains(query, ignoreCase = true) ||
-                            it.email.contains(query, ignoreCase = true) ||
-                            it.userId.contains(query, ignoreCase = true)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = !showGlobalLedger,
+                            onClick = { showGlobalLedger = false },
+                            label = { Text("Users (${users.size})") }
+                        )
+                        FilterChip(
+                            selected = showGlobalLedger,
+                            onClick = { showGlobalLedger = true },
+                            label = { Text("Global Wallet Ledger (${recentTransactions.size})") }
+                        )
                     }
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        filtered.forEach { user ->
-                            val w = wallets[user.userId] ?: BcpWallet()
-                            Surface(
-                                color = MaterialTheme.colorScheme.surface,
-                                shape = RoundedCornerShape(16.dp),
-                                tonalElevation = 1.dp,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(user.displayName.ifBlank { "Unnamed" }, style = MaterialTheme.typography.titleMedium)
-                                            Text(user.email, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                            Text("UID: ${user.userId}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+
+                if (!showGlobalLedger) {
+                    item {
+                        var query by remember { mutableStateOf("") }
+                        OutlinedTextField(
+                            value = query,
+                            onValueChange = { query = it },
+                            label = { Text("Search users by name, email, or UID") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        val filtered = users.filter {
+                            query.isBlank() ||
+                                it.displayName.contains(query, ignoreCase = true) ||
+                                it.email.contains(query, ignoreCase = true) ||
+                                it.userId.contains(query, ignoreCase = true)
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            filtered.forEach { user ->
+                                val w = wallets[user.userId] ?: BcpWallet()
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surface,
+                                    shape = RoundedCornerShape(16.dp),
+                                    tonalElevation = 1.dp,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(16.dp))
+                                ) {
+                                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(user.displayName.ifBlank { "Unnamed" }, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                                                Text(user.email, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                Text("UID: ${user.userId}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            }
+                                            StatusPill(user.accountStatus, MaterialTheme.colorScheme.primaryContainer, MaterialTheme.colorScheme.onPrimaryContainer)
                                         }
-                                        StatusPill(user.accountStatus, MaterialTheme.colorScheme.primaryContainer, MaterialTheme.colorScheme.onPrimaryContainer)
-                                    }
-                                    Text(
-                                        "Wallet: ${w.totalBalance} BCP (Eligible: ${w.eligibleBalance} • Ad: ${w.nonCashableBalance} • Reserved: ${w.pendingReserved})",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.secondary
-                                    )
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        OutlinedButton(onClick = { adjustTargetUser = user }) {
-                                            Text("Adjust Wallet")
-                                        }
-                                        val nextStatus = if (user.accountStatus == AccountStatus.ACTIVE.name) AccountStatus.SUSPENDED else AccountStatus.ACTIVE
-                                        OutlinedButton(onClick = {
-                                            adminViewModel.updateUserStatus(user.userId, nextStatus, "Admin status toggle")
-                                        }) {
-                                            Text(if (nextStatus == AccountStatus.SUSPENDED) "Suspend" else "Activate")
+                                        Text(
+                                            "Wallet: ${formatBcp(w.totalBalance)} BCP (Eligible: ${formatBcp(w.eligibleBalance)} • Ad: ${formatBcp(w.nonCashableBalance)} • Reserved: ${formatBcp(w.pendingReserved)})",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            OutlinedButton(onClick = { inspectTargetUser = user }) {
+                                                Text("View Activity")
+                                            }
+                                            OutlinedButton(onClick = { adjustTargetUser = user }) {
+                                                Text("Adjust Wallet")
+                                            }
+                                            val nextStatus = if (user.accountStatus == AccountStatus.ACTIVE.name) AccountStatus.SUSPENDED else AccountStatus.ACTIVE
+                                            OutlinedButton(onClick = {
+                                                adminViewModel.updateUserStatus(user.userId, nextStatus, "Admin status toggle")
+                                            }) {
+                                                Text(if (nextStatus == AccountStatus.SUSPENDED) "Suspend" else "Activate")
+                                            }
                                         }
                                     }
                                 }
+                            }
+                        }
+                    }
+                } else {
+                    items(recentTransactions.take(40), key = { "${it.userId}_${it.id}" }) { tx ->
+                        Surface(
+                            color = MaterialTheme.colorScheme.surface,
+                            shape = RoundedCornerShape(14.dp),
+                            tonalElevation = 1.dp,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(14.dp))
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Text(tx.description, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                                    Text(
+                                        text = "${tx.amount} BCP (${tx.type})",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = EmeraldPrimary,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                                Text(
+                                    text = "User: ${tx.userId.take(12)} • Source: ${tx.source} • ${if (tx.withdrawableEligible) "Eligible" else "Non-Cashable"} • ${formatTimestamp(tx.createdAt)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
                         }
                     }
@@ -239,21 +359,28 @@ fun AdminPanelScreen(
 
             AdminTab.TASKS -> {
                 item {
-                    var title by remember { mutableStateOf("") }
-                    var desc by remember { mutableStateOf("") }
-                    var reward by remember { mutableStateOf("100") }
-                    var url by remember { mutableStateOf("") }
-                    var withdrawable by remember { mutableStateOf(true) }
-                    var requiresRef by remember { mutableStateOf(true) }
+                    var title by remember(editingTask?.id) { mutableStateOf(editingTask?.title ?: "") }
+                    var desc by remember(editingTask?.id) { mutableStateOf(editingTask?.description ?: "") }
+                    var reward by remember(editingTask?.id) { mutableStateOf((editingTask?.rewardBcp ?: 100L).toString()) }
+                    var url by remember(editingTask?.id) { mutableStateOf(editingTask?.externalUrl ?: "") }
+                    var withdrawable by remember(editingTask?.id) { mutableStateOf(editingTask?.withdrawableEligible ?: true) }
+                    var requiresRef by remember(editingTask?.id) { mutableStateOf(editingTask?.requiresReference ?: true) }
+                    var requiresUrl by remember(editingTask?.id) { mutableStateOf(editingTask?.requiresUrl ?: false) }
 
                     Surface(
                         color = MaterialTheme.colorScheme.surface,
                         shape = RoundedCornerShape(16.dp),
                         tonalElevation = 1.dp,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(16.dp))
                     ) {
                         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            SectionHeader(title = "Create Earning Task")
+                            SectionHeader(
+                                title = if (editingTask == null) "Create Earning Task" else "Edit Task: ${editingTask!!.title}",
+                                actionText = if (editingTask != null) "Cancel Edit" else null,
+                                onActionClick = if (editingTask != null) { { editingTask = null } } else null
+                            )
                             OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Task Title") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                             OutlinedTextField(value = desc, onValueChange = { desc = it }, label = { Text("Instructions & Description") }, minLines = 2, modifier = Modifier.fillMaxWidth())
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -275,20 +402,64 @@ fun AdminPanelScreen(
                                 Text("Require Reference ID")
                                 Switch(checked = requiresRef, onCheckedChange = { requiresRef = it })
                             }
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Text("Require Proof URL")
+                                Switch(checked = requiresUrl, onCheckedChange = { requiresUrl = it })
+                            }
                             Button(
                                 onClick = {
                                     val r = reward.toLongOrNull() ?: 50L
                                     if (title.isNotBlank() && desc.isNotBlank()) {
                                         adminViewModel.saveTask(
-                                            null, title, desc, desc, "SPONSORED",
-                                            r, withdrawable, requiresRef, false, url, true
+                                            editingTask?.id, title, desc, desc, editingTask?.category ?: "SPONSORED",
+                                            r, withdrawable, requiresRef, requiresUrl, url, editingTask?.active ?: true
                                         )
+                                        editingTask = null
                                         title = ""
                                         desc = ""
                                     }
                                 },
                                 modifier = Modifier.fillMaxWidth().testTag("admin_create_task_button")
-                            ) { Text("Publish Task", fontWeight = FontWeight.Bold) }
+                            ) { Text(if (editingTask == null) "Publish Task" else "Update Task", fontWeight = FontWeight.Bold) }
+                        }
+                    }
+                }
+
+                item { SectionHeader(title = "Manage All Tasks (${tasks.size})", subtitle = "Edit, activate/deactivate, or permanently delete") }
+                items(tasks, key = { it.id }) { task ->
+                    Surface(
+                        color = MaterialTheme.colorScheme.surface,
+                        shape = RoundedCornerShape(16.dp),
+                        tonalElevation = 1.dp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(16.dp))
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Text("${task.title} (+${task.rewardBcp} BCP)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                                StatusPill(
+                                    text = if (task.active) "ACTIVE" else "INACTIVE",
+                                    containerColor = if (task.active) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                                    contentColor = if (task.active) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Text(task.description, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(onClick = { editingTask = task }) { Text("Edit") }
+                                OutlinedButton(onClick = {
+                                    adminViewModel.saveTask(
+                                        task.id, task.title, task.description, task.instructions, task.category,
+                                        task.rewardBcp, task.withdrawableEligible, task.requiresReference, task.requiresUrl,
+                                        task.externalUrl, !task.active
+                                    )
+                                }) {
+                                    Text(if (task.active) "Deactivate" else "Activate")
+                                }
+                                OutlinedButton(onClick = { deleteTaskConfirm = task }) {
+                                    Text("Delete", color = MaterialTheme.colorScheme.error)
+                                }
+                            }
                         }
                     }
                 }
@@ -300,11 +471,13 @@ fun AdminPanelScreen(
                         color = MaterialTheme.colorScheme.surface,
                         shape = RoundedCornerShape(16.dp),
                         tonalElevation = 1.dp,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(16.dp))
                     ) {
                         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text("${sub.taskTitle} (+${sub.rewardBcp} BCP)", style = MaterialTheme.typography.titleMedium)
+                                Text("${sub.taskTitle} (+${sub.rewardBcp} BCP)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                                 StatusPill(sub.status, MaterialTheme.colorScheme.secondaryContainer, MaterialTheme.colorScheme.onSecondaryContainer)
                             }
                             Text("User: ${sub.userId.take(12)} • Answer: ${sub.answerText}", style = MaterialTheme.typography.bodyMedium)
@@ -343,11 +516,13 @@ fun AdminPanelScreen(
                         color = MaterialTheme.colorScheme.surface,
                         shape = RoundedCornerShape(16.dp),
                         tonalElevation = 1.dp,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(16.dp))
                     ) {
                         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text("${req.method} • ${req.amountBcp} BCP", style = MaterialTheme.typography.titleMedium)
+                                Text("${req.method} • ${req.amountBcp} BCP", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                                 StatusPill(req.status, MaterialTheme.colorScheme.secondaryContainer, MaterialTheme.colorScheme.onSecondaryContainer)
                             }
                             Text("Est. Payout: ${"%.2f".format(req.estimatedPayoutAmount)} ${req.currencyCode} • Dest: ${req.paymentDetails}", style = MaterialTheme.typography.bodyMedium)
@@ -385,9 +560,11 @@ fun AdminPanelScreen(
                         rewardConfigs = rewardConfigs,
                         adMobSettings = adMobSettings,
                         ludoSettings = ludoSettings,
+                        appConfig = appConfig,
                         onSaveRewardConfig = { adminViewModel.saveRewardConfig(it) },
                         onSaveAdMob = { adminViewModel.saveAdMobSettings(it) },
-                        onSaveLudo = { adminViewModel.saveLudoSettings(it) }
+                        onSaveLudo = { adminViewModel.saveLudoSettings(it) },
+                        onSaveAppConfig = { adminViewModel.saveAppConfig(it) }
                     )
                 }
             }
@@ -407,10 +584,57 @@ fun AdminPanelScreen(
         }
     }
 
+    // Inspect User Activity & Transactions Modal
+    inspectTargetUser?.let { target ->
+        val userTx by remember(target.userId) {
+            adminViewModel.observeUserTransactions(target.userId)
+        }.collectAsState(initial = emptyList())
+        val userSubs = submissions.filter { it.userId == target.userId }
+        val userWithdrawals = withdrawals.filter { it.userId == target.userId }
+
+        AlertDialog(
+            onDismissRequest = { inspectTargetUser = null },
+            title = { Text("Activity: ${target.displayName.ifBlank { target.email }}") },
+            text = {
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.height(340.dp)) {
+                    item {
+                        Text(
+                            text = "Submissions: ${userSubs.size} (${userSubs.count { it.status == SubmissionStatus.APPROVED.name }} approved) • Withdrawals: ${userWithdrawals.size}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    if (userTx.isEmpty()) {
+                        item { Text("No transactions recorded yet.", style = MaterialTheme.typography.bodyMedium) }
+                    } else {
+                        items(userTx.take(25), key = { it.id }) { tx ->
+                            Column {
+                                Text(
+                                    text = "${tx.type} +${tx.amount} BCP (${tx.source})",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = "${tx.description} • ${if (tx.withdrawableEligible) "Eligible" else "Non-Cashable"} • ${formatTimestamp(tx.createdAt)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { inspectTargetUser = null }) { Text("Close") }
+            }
+        )
+    }
+
+    // Adjust User Wallet Dialog (with AdMob conversion policy reminder)
     adjustTargetUser?.let { target ->
         var amountText by remember { mutableStateOf("50") }
         var isCredit by remember { mutableStateOf(true) }
-        var withdrawable by remember { mutableStateOf(true) }
+        var withdrawable by remember { mutableStateOf(false) }
         var reason by remember { mutableStateOf("") }
 
         AlertDialog(
@@ -418,6 +642,11 @@ fun AdminPanelScreen(
             title = { Text("Adjust Wallet: ${target.displayName}") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Policy Guard: AdMob / non-cashable rewards can never be converted or credited as withdrawable balance.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilterChip(selected = isCredit, onClick = { isCredit = true }, label = { Text("Credit (+)") })
                         FilterChip(selected = !isCredit, onClick = { isCredit = false }, label = { Text("Debit (-)") })
@@ -460,6 +689,27 @@ fun AdminPanelScreen(
             }
         )
     }
+
+    // Delete Task Confirmation
+    deleteTaskConfirm?.let { task ->
+        AlertDialog(
+            onDismissRequest = { deleteTaskConfirm = null },
+            title = { Text("Delete Task?") },
+            text = { Text("Permanently remove \"${task.title}\" from Firestore? Past user submissions remain safely in the ledger.") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        adminViewModel.deleteOrDeactivateTask(task.id, permanentDelete = true)
+                        deleteTaskConfirm = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                ) { Text("Delete Permanently") }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteTaskConfirm = null }) { Text("Cancel") }
+            }
+        )
+    }
 }
 
 @Composable
@@ -468,7 +718,7 @@ private fun AdminMetricCard(title: String, value: String, modifier: Modifier = M
         color = MaterialTheme.colorScheme.surface,
         shape = RoundedCornerShape(16.dp),
         tonalElevation = 1.dp,
-        modifier = modifier
+        modifier = modifier.border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(16.dp))
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
             Text(title, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

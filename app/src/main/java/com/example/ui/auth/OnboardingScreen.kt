@@ -2,6 +2,7 @@ package com.example.ui.auth
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -36,6 +37,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -66,7 +68,7 @@ private val onboardingSteps = listOf(
     OnboardingStep(
         badge = "STEP 3 • PLAY",
         title = "Challenge Friends in Ludo Arena",
-        description = "Create 2P, 3P, or 4P rooms with invite codes, climb seasonal rankings, or practice anytime against bots.",
+        description = "Create online 2P–4P rooms, play locally with friends via Pass & Play, or practice anytime against smart bots.",
         icon = Icons.Filled.Casino
     )
 )
@@ -81,7 +83,15 @@ fun OnboardingScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
+            .background(
+                Brush.verticalGradient(
+                    colors = listOf(
+                        MaterialTheme.colorScheme.background,
+                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.22f),
+                        MaterialTheme.colorScheme.background
+                    )
+                )
+            )
             .safeDrawingPadding()
             .padding(24.dp)
     ) {
@@ -107,7 +117,7 @@ fun OnboardingScreen(
                     onClick = onFinish,
                     modifier = Modifier.testTag("onboarding_skip_button")
                 ) {
-                    Text("Skip")
+                    Text("Skip", fontWeight = FontWeight.SemiBold)
                 }
             }
 
@@ -118,8 +128,10 @@ fun OnboardingScreen(
                 Surface(
                     color = MaterialTheme.colorScheme.surface,
                     shape = RoundedCornerShape(28.dp),
-                    tonalElevation = 3.dp,
-                    modifier = Modifier.fillMaxWidth()
+                    tonalElevation = 2.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(28.dp))
                 ) {
                     Column(
                         modifier = Modifier.padding(28.dp),
@@ -127,7 +139,7 @@ fun OnboardingScreen(
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(88.dp)
+                                .size(92.dp)
                                 .clip(CircleShape)
                                 .background(MaterialTheme.colorScheme.primaryContainer),
                             contentAlignment = Alignment.Center
@@ -149,6 +161,7 @@ fun OnboardingScreen(
                         Text(
                             text = current.title,
                             style = MaterialTheme.typography.headlineMedium,
+                            fontWeight = FontWeight.Bold,
                             textAlign = TextAlign.Center,
                             color = MaterialTheme.colorScheme.onSurface
                         )

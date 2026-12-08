@@ -31,16 +31,21 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CalendarToday
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.OndemandVideo
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -69,9 +74,11 @@ import com.example.core.AdLoadState
 import com.example.core.AdMobManager
 import com.example.data.model.AdMobSettingsPayload
 import com.example.data.model.AdRewardRecord
+import com.example.data.model.AppConfigPayload
 import com.example.data.model.Campaign
 import com.example.data.model.DailyCheckinRecord
 import com.example.data.model.RewardConfig
+import com.example.data.model.ScratchConfigPayload
 import com.example.data.model.ScratchSession
 import com.example.data.model.SpinSegment
 import com.example.data.model.SpinSession
@@ -82,6 +89,12 @@ import com.example.ui.components.SectionHeader
 import com.example.ui.components.StatusPill
 import com.example.ui.components.formatTimestamp
 import com.example.ui.components.rememberMotionEnabled
+import com.example.ui.theme.EmeraldBright
+import com.example.ui.theme.EmeraldPrimary
+import com.example.ui.theme.GoldAccent
+import com.example.ui.theme.WalletNavyMid
+import com.example.ui.theme.WalletNavyStart
+import com.example.ui.viewmodel.AdRewardVerificationState
 import kotlinx.coroutines.delay
 import java.util.Calendar
 import java.util.Locale
@@ -118,7 +131,9 @@ internal fun formatCountdown(millis: Long): String {
 @Composable
 fun EarnScreen(
     initialTab: EarnTab = EarnTab.CHECKIN,
+    currentUserId: String,
     todayKey: String,
+    appConfig: AppConfigPayload,
     rewardConfigs: Map<String, RewardConfig>,
     checkins: List<DailyCheckinRecord>,
     scratchSessions: List<ScratchSession>,
@@ -127,13 +142,20 @@ fun EarnScreen(
     campaigns: List<Campaign>,
     adMobSettings: AdMobSettingsPayload,
     adMobManager: AdMobManager,
+    scratchConfig: ScratchConfigPayload,
     spinSegments: List<SpinSegment>,
+    adVerificationState: AdRewardVerificationState,
+    inFlightActions: Set<String>,
     soundEnabled: Boolean,
     hapticsEnabled: Boolean,
     onClaimCheckin: () -> Unit,
     onPlayScratch: ((Result<ScratchSession>) -> Unit) -> Unit,
     onPlaySpin: ((Result<SpinSession>) -> Unit) -> Unit,
-    onAdRewardEarned: (String) -> Unit,
+    onAdRewardEarned: (String, String) -> Unit,
+    onAdDismissedWithoutReward: () -> Unit,
+    onAdFailedToShow: (String) -> Unit,
+    onRetryAdVerification: () -> Unit,
+    onResetAdVerification: () -> Unit,
     onShowMessage: (String) -> Unit
 ) {
     var selectedTab by remember(initialTab) { mutableStateOf(initialTab) }
@@ -141,8 +163,8 @@ fun EarnScreen(
     val activity = remember(context) { context.findActivity() }
     val adState by adMobManager.rewardedState.collectAsState()
 
-    LaunchedEffect(adMobSettings.rewardedUnitId) {
-        if (adMobSettings.adsEnabled) {
+    LaunchedEffect(adMobSettings.rewardedUnitId, appConfig.adsEnabled, adMobSettings.adsEnabled) {
+        if (appConfig.adsEnabled && adMobSettings.adsEnabled) {
             adMobManager.loadRewardedAd(adMobSettings.rewardedUnitId)
         }
     }
@@ -154,8 +176,8 @@ fun EarnScreen(
     ) {
         item {
             SectionHeader(
-                title = "Earn BCP",
-                subtitle = "Daily streaks, scratch cards, transparent spin & rewarded video"
+                title = "Earn BCP Rewards",
+                subtitle = "Daily streaks, scratch cards, transparent spin & verified ads"
             )
             Spacer(Modifier.height(10.dp))
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -174,6 +196,8 @@ fun EarnScreen(
             EarnTab.CHECKIN -> item {
                 DailyCheckinModule(
                     todayKey = todayKey,
+                    featureEnabled = appConfig.checkinEnabled && (rewardConfigs["daily_checkin"]?.enabled ?: true),
+                    isInFlight = "checkin" in inFlightActions,
                     config = rewardConfigs["daily_checkin"],
                     checkins = checkins,
                     onClaimCheckin = {
@@ -187,7 +211,10 @@ fun EarnScreen(
             EarnTab.SCRATCH -> item {
                 ScratchCardModule(
                     todayKey = todayKey,
+                    featureEnabled = appConfig.scratchEnabled && (rewardConfigs["scratch_card"]?.enabled ?: true),
+                    isInFlight = "scratch" in inFlightActions,
                     config = rewardConfigs["scratch_card"],
+                    scratchConfig = scratchConfig,
                     sessions = scratchSessions,
                     onPlayScratch = { cb ->
                         onPlayScratch { res ->
@@ -204,6 +231,8 @@ fun EarnScreen(
             EarnTab.SPIN -> item {
                 SpinWheelModule(
                     todayKey = todayKey,
+                    featureEnabled = appConfig.spinEnabled && (rewardConfigs["spin_wheel"]?.enabled ?: true),
+                    isInFlight = "spin" in inFlightActions,
                     config = rewardConfigs["spin_wheel"],
                     segments = spinSegments,
                     sessions = spinSessions,
@@ -222,27 +251,34 @@ fun EarnScreen(
             EarnTab.WATCH_AD -> item {
                 WatchAdModule(
                     todayKey = todayKey,
+                    adsEnabled = appConfig.adsEnabled && adMobSettings.adsEnabled,
                     adMobSettings = adMobSettings,
                     adState = adState,
+                    adVerificationState = adVerificationState,
                     adRewards = adRewards,
-                    onLoadAd = { adMobManager.loadRewardedAd(adMobSettings.rewardedUnitId) },
+                    onLoadAd = {
+                        onResetAdVerification()
+                        adMobManager.loadRewardedAd(adMobSettings.rewardedUnitId, forceReload = true)
+                    },
                     onWatchAd = {
                         if (activity == null) {
                             onShowMessage("Unable to present ad without an active screen.")
                         } else {
-                            val resolvedUnit = adMobManager.resolveRewardedUnitId(adMobSettings.rewardedUnitId)
+                            onResetAdVerification()
                             adMobManager.showRewardedAd(
                                 activity = activity,
+                                userId = currentUserId,
                                 configuredUnitId = adMobSettings.rewardedUnitId,
-                                onEarnedReward = {
+                                onEarnedReward = { resolvedUnit, claimId ->
                                     ArenaFeedback.playTone(context, soundEnabled, ArenaFeedback.CueType.REWARD)
-                                    onAdRewardEarned(resolvedUnit)
+                                    onAdRewardEarned(resolvedUnit, claimId)
                                 },
-                                onDismissedWithoutReward = { onShowMessage("Ad closed before completion; no reward granted.") },
-                                onFailedToShow = { msg -> onShowMessage(msg) }
+                                onDismissedWithoutReward = onAdDismissedWithoutReward,
+                                onFailedToShow = onAdFailedToShow
                             )
                         }
-                    }
+                    },
+                    onRetryVerification = onRetryAdVerification
                 )
             }
         }
@@ -255,8 +291,10 @@ fun EarnScreen(
                 Surface(
                     color = MaterialTheme.colorScheme.surface,
                     shape = RoundedCornerShape(18.dp),
-                    tonalElevation = 2.dp,
-                    modifier = Modifier.fillMaxWidth()
+                    tonalElevation = 1.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(18.dp))
                 ) {
                     Column(modifier = Modifier.padding(14.dp)) {
                         Row(
@@ -264,7 +302,7 @@ fun EarnScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(cmp.title, style = MaterialTheme.typography.titleMedium)
+                            Text(cmp.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                             StatusPill(
                                 text = "+${cmp.rewardPerUserBcp} BCP",
                                 containerColor = MaterialTheme.colorScheme.primaryContainer,
@@ -285,7 +323,7 @@ fun EarnScreen(
         item {
             AdMobBannerBar(
                 unitId = adMobManager.resolveBannerUnitId(adMobSettings.bannerUnitId),
-                enabled = adMobSettings.adsEnabled && adMobSettings.bannerEnabled
+                enabled = appConfig.adsEnabled && adMobSettings.adsEnabled && adMobSettings.bannerEnabled
             )
         }
     }
@@ -294,6 +332,8 @@ fun EarnScreen(
 @Composable
 private fun DailyCheckinModule(
     todayKey: String,
+    featureEnabled: Boolean,
+    isInFlight: Boolean,
     config: RewardConfig?,
     checkins: List<DailyCheckinRecord>,
     onClaimCheckin: () -> Unit
@@ -316,15 +356,17 @@ private fun DailyCheckinModule(
     Surface(
         color = MaterialTheme.colorScheme.surface,
         shape = RoundedCornerShape(22.dp),
-        tonalElevation = 2.dp,
-        modifier = Modifier.fillMaxWidth()
+        tonalElevation = 1.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(22.dp))
     ) {
         Column(modifier = Modifier.padding(18.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Filled.CalendarToday, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                 Spacer(Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Daily Check-In Streak", style = MaterialTheme.typography.titleLarge)
+                    Text("Daily Check-In Streak", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                     Text("7-day consecutive bonus ladder", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 StatusPill(
@@ -367,7 +409,7 @@ private fun DailyCheckinModule(
 
             AnimatedVisibility(visible = claimedToday, enter = fadeIn() + scaleIn()) {
                 Surface(
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -392,25 +434,32 @@ private fun DailyCheckinModule(
 
             Button(
                 onClick = onClaimCheckin,
-                enabled = !claimedToday && (config?.enabled ?: true),
+                enabled = !claimedToday && featureEnabled && !isInFlight,
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(50.dp)
                     .testTag("claim_checkin_button")
             ) {
-                if (claimedToday) {
-                    Icon(Icons.Filled.CheckCircle, contentDescription = null)
-                    Spacer(Modifier.width(8.dp))
-                    Text("Checked In Today ($todayKey)")
-                } else {
-                    Text("Claim Today's Check-In Bonus", fontWeight = FontWeight.Bold)
+                when {
+                    isInFlight -> {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Crediting Check-In...")
+                    }
+                    !featureEnabled -> Text("Check-In Paused by Admin")
+                    claimedToday -> {
+                        Icon(Icons.Filled.CheckCircle, contentDescription = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Checked In Today ($todayKey)")
+                    }
+                    else -> Text("Claim Today's Check-In Bonus", fontWeight = FontWeight.Bold)
                 }
             }
 
             if (checkins.isNotEmpty()) {
                 Spacer(Modifier.height(16.dp))
-                Text("Recent Check-Ins", style = MaterialTheme.typography.titleMedium)
+                Text("Recent Check-Ins", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(8.dp))
                 checkins.take(5).forEach { rec ->
                     Row(
@@ -420,7 +469,7 @@ private fun DailyCheckinModule(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text("${rec.dateKey} (Day ${rec.streakDay})", style = MaterialTheme.typography.bodyMedium)
-                        Text("+${rec.rewardBcp} BCP", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                        Text("+${rec.rewardBcp} BCP", style = MaterialTheme.typography.labelLarge, color = EmeraldPrimary, fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -431,7 +480,10 @@ private fun DailyCheckinModule(
 @Composable
 private fun ScratchCardModule(
     todayKey: String,
+    featureEnabled: Boolean,
+    isInFlight: Boolean,
     config: RewardConfig?,
+    scratchConfig: ScratchConfigPayload,
     sessions: List<ScratchSession>,
     onPlayScratch: ((Result<ScratchSession>) -> Unit) -> Unit
 ) {
@@ -439,21 +491,39 @@ private fun ScratchCardModule(
     val todayCount = sessions.count { it.dateKey == todayKey }
     val scratchPoints = remember { mutableStateListOf<Offset>() }
     var revealedSession by remember { mutableStateOf<ScratchSession?>(null) }
-    var isClaiming by remember { mutableStateOf(false) }
+    var foilScratchedEnough by remember { mutableStateOf(false) }
+
+    val triggerScratch: () -> Unit = {
+        if (!isInFlight && revealedSession == null && todayCount < limit && featureEnabled) {
+            onPlayScratch { res ->
+                res.onSuccess {
+                    revealedSession = it
+                    foilScratchedEnough = true
+                }
+            }
+        }
+    }
 
     Surface(
         color = MaterialTheme.colorScheme.surface,
         shape = RoundedCornerShape(22.dp),
-        tonalElevation = 2.dp,
-        modifier = Modifier.fillMaxWidth()
+        tonalElevation = 1.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(22.dp))
     ) {
         Column(modifier = Modifier.padding(18.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Filled.TouchApp, contentDescription = null, tint = MaterialTheme.colorScheme.secondary)
                 Spacer(Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Interactive Scratch Card", style = MaterialTheme.typography.titleLarge)
-                    Text("Free daily attempts • No paid scratches", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("Interactive Scratch Card", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                    Text(
+                        text = if (scratchConfig.revealBeforeClaim) "Scratch foil to uncover prize & credit wallet"
+                        else "Instant reveal • Free daily attempts",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
                 StatusPill(
                     text = "$todayCount / $limit TODAY",
@@ -471,21 +541,18 @@ private fun ScratchCardModule(
                     .clip(RoundedCornerShape(20.dp))
                     .background(
                         Brush.linearGradient(
-                            colors = listOf(Color(0xFF102446), Color(0xFF0A382B))
+                            colors = listOf(WalletNavyStart, WalletNavyMid)
                         )
                     )
-                    .border(1.5.dp, Color(0xFFF5B700).copy(alpha = 0.65f), RoundedCornerShape(20.dp))
-                    .pointerInput(todayCount, limit, revealedSession) {
+                    .border(1.5.dp, GoldAccent.copy(alpha = 0.7f), RoundedCornerShape(20.dp))
+                    .pointerInput(todayCount, limit, revealedSession, isInFlight, featureEnabled) {
                         detectDragGestures { change, _ ->
                             change.consume()
-                            if (todayCount < limit && revealedSession == null && !isClaiming) {
+                            if (featureEnabled && todayCount < limit && revealedSession == null && !isInFlight) {
                                 scratchPoints.add(change.position)
-                                if (scratchPoints.size >= 22) {
-                                    isClaiming = true
-                                    onPlayScratch { res ->
-                                        isClaiming = false
-                                        res.onSuccess { revealedSession = it }
-                                    }
+                                if (scratchPoints.size >= 20) {
+                                    foilScratchedEnough = true
+                                    triggerScratch()
                                 }
                             }
                         }
@@ -495,33 +562,35 @@ private fun ScratchCardModule(
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     val reward = revealedSession?.rewardBcp
                     Text(
-                        text = if (reward != null) "+$reward BCP" else "SCRATCH HERE",
+                        text = if (reward != null) "+$reward BCP" else if (isInFlight) "VERIFYING..." else "SCRATCH HERE",
                         style = MaterialTheme.typography.displayLarge,
-                        color = Color(0xFFF5B700)
+                        color = GoldAccent
                     )
                     Spacer(Modifier.height(6.dp))
                     Text(
                         text = when {
-                            reward != null -> "Credited to your BCP Wallet!"
+                            !featureEnabled -> "Scratch Card paused by Admin"
+                            reward != null -> "Verified & credited to your BCP Wallet!"
                             todayCount >= limit -> "Daily scratch limit reached."
-                            else -> "Swipe finger across foil to reveal"
+                            scratchConfig.revealBeforeClaim -> "Swipe across the foil or tap Reveal below"
+                            else -> "Tap Instant Reveal below to claim"
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         color = Color.White
                     )
                 }
 
-                if (revealedSession == null && todayCount < limit) {
+                if (revealedSession == null && todayCount < limit && featureEnabled) {
                     Canvas(modifier = Modifier.fillMaxSize()) {
                         drawRect(
                             brush = Brush.linearGradient(
                                 listOf(Color(0xFF475569), Color(0xFF64748B), Color(0xFF334155))
                             ),
-                            alpha = (1f - (scratchPoints.size / 24f)).coerceIn(0.15f, 0.94f)
+                            alpha = (1f - (scratchPoints.size / 22f)).coerceIn(0.15f, 0.94f)
                         )
                         scratchPoints.forEach { pt ->
                             drawCircle(
-                                color = Color(0xFF00D084).copy(alpha = 0.45f),
+                                color = EmeraldBright.copy(alpha = 0.45f),
                                 radius = 34f,
                                 center = pt
                             )
@@ -536,16 +605,13 @@ private fun ScratchCardModule(
                 onClick = {
                     if (revealedSession != null) {
                         revealedSession = null
+                        foilScratchedEnough = false
                         scratchPoints.clear()
-                    } else if (todayCount < limit && !isClaiming) {
-                        isClaiming = true
-                        onPlayScratch { res ->
-                            isClaiming = false
-                            res.onSuccess { revealedSession = it }
-                        }
+                    } else {
+                        triggerScratch()
                     }
                 },
-                enabled = !isClaiming && (revealedSession != null || (todayCount < limit && (config?.enabled ?: true))),
+                enabled = !isInFlight && (revealedSession != null || (todayCount < limit && featureEnabled)),
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -554,10 +620,12 @@ private fun ScratchCardModule(
             ) {
                 Text(
                     text = when {
+                        !featureEnabled -> "Scratch Paused by Admin"
                         revealedSession != null -> "Prepare Next Scratch Card"
                         todayCount >= limit -> "Daily Limit Reached"
-                        isClaiming -> "Revealing Reward..."
-                        else -> "Instant Reveal Scratch Card"
+                        isInFlight -> "Verifying Scratch Reward..."
+                        scratchConfig.revealBeforeClaim && !foilScratchedEnough -> "Reveal & Claim Scratch Card"
+                        else -> "Claim Scratch Card"
                     },
                     fontWeight = FontWeight.Bold
                 )
@@ -565,7 +633,7 @@ private fun ScratchCardModule(
 
             if (sessions.isNotEmpty()) {
                 Spacer(Modifier.height(14.dp))
-                Text("Scratch History", style = MaterialTheme.typography.titleMedium)
+                Text("Scratch History", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(6.dp))
                 sessions.take(5).forEach { s ->
                     Row(
@@ -573,7 +641,7 @@ private fun ScratchCardModule(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(formatTimestamp(s.createdAt), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text("+${s.rewardBcp} BCP", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.secondary)
+                        Text("+${s.rewardBcp} BCP", style = MaterialTheme.typography.labelLarge, color = EmeraldPrimary, fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -584,6 +652,8 @@ private fun ScratchCardModule(
 @Composable
 private fun SpinWheelModule(
     todayKey: String,
+    featureEnabled: Boolean,
+    isInFlight: Boolean,
     config: RewardConfig?,
     segments: List<SpinSegment>,
     sessions: List<SpinSession>,
@@ -593,7 +663,7 @@ private fun SpinWheelModule(
     val todayCount = sessions.count { it.dateKey == todayKey }
     val motionEnabled = rememberMotionEnabled()
     var targetRotation by remember { mutableFloatStateOf(0f) }
-    var isSpinning by remember { mutableStateOf(false) }
+    var isWheelAnimating by remember { mutableStateOf(false) }
     var lastResult by remember { mutableStateOf<SpinSession?>(null) }
 
     val animatedRotation by animateFloatAsState(
@@ -602,14 +672,19 @@ private fun SpinWheelModule(
             durationMillis = if (motionEnabled) 2200 else 0,
             easing = FastOutSlowInEasing
         ),
+        finishedListener = { isWheelAnimating = false },
         label = "spin_wheel_rotation"
     )
+
+    val busy = isInFlight || isWheelAnimating
 
     Surface(
         color = MaterialTheme.colorScheme.surface,
         shape = RoundedCornerShape(22.dp),
-        tonalElevation = 2.dp,
-        modifier = Modifier.fillMaxWidth()
+        tonalElevation = 1.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(22.dp))
     ) {
         Column(
             modifier = Modifier.padding(18.dp),
@@ -622,8 +697,8 @@ private fun SpinWheelModule(
                 Icon(Icons.Filled.AutoAwesome, contentDescription = null, tint = MaterialTheme.colorScheme.tertiary)
                 Spacer(Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Lucky Spin Wheel", style = MaterialTheme.typography.titleLarge)
-                    Text("Free daily spins • Disclosed odds", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("Lucky Spin Wheel", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                    Text("Free daily spins • Disclosed probabilities", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 StatusPill(
                     text = "$todayCount / $limit TODAY",
@@ -657,8 +732,8 @@ private fun SpinWheelModule(
                             drawCircle(color = Color.White, radius = 6f, center = Offset(dotX, dotY))
                         }
                     }
-                    drawCircle(color = Color(0xFF0F172A), radius = 34f, center = center)
-                    drawCircle(color = Color(0xFFF5B700), radius = 24f, center = center)
+                    drawCircle(color = WalletNavyStart, radius = 34f, center = center)
+                    drawCircle(color = GoldAccent, radius = 24f, center = center)
                 }
 
                 Canvas(
@@ -672,11 +747,11 @@ private fun SpinWheelModule(
                         lineTo(size.width, 0f)
                         close()
                     }
-                    drawPath(path, color = Color(0xFFF5B700))
+                    drawPath(path, color = GoldAccent)
                 }
             }
 
-            AnimatedVisibility(visible = lastResult != null, enter = fadeIn() + scaleIn()) {
+            AnimatedVisibility(visible = lastResult != null && !isWheelAnimating, enter = fadeIn() + scaleIn()) {
                 lastResult?.let { res ->
                     StatusPill(
                         text = "LANDED: ${res.segmentLabel} (+${res.rewardBcp} BCP)",
@@ -691,20 +766,19 @@ private fun SpinWheelModule(
 
             Button(
                 onClick = {
-                    if (!isSpinning && todayCount < limit) {
-                        isSpinning = true
+                    if (!busy && todayCount < limit && featureEnabled) {
                         onPlaySpin { res ->
-                            isSpinning = false
                             res.onSuccess { session ->
                                 lastResult = session
                                 val idx = segments.indexOfFirst { it.label == session.segmentLabel }.coerceAtLeast(0)
                                 val sweep = 360f / segments.size.coerceAtLeast(1)
+                                if (motionEnabled) isWheelAnimating = true
                                 targetRotation += 1440f + (360f - (idx * sweep + sweep / 2f))
                             }
                         }
                     }
                 },
-                enabled = !isSpinning && todayCount < limit && (config?.enabled ?: true),
+                enabled = !busy && todayCount < limit && featureEnabled,
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -713,7 +787,8 @@ private fun SpinWheelModule(
             ) {
                 Text(
                     text = when {
-                        isSpinning -> "Spinning..."
+                        !featureEnabled -> "Spin Paused by Admin"
+                        busy -> "Spinning Wheel..."
                         todayCount >= limit -> "Daily Spin Limit Reached"
                         else -> "Spin Wheel Now"
                     },
@@ -722,7 +797,7 @@ private fun SpinWheelModule(
             }
 
             Spacer(Modifier.height(14.dp))
-            Text("Disclosed Reward Probabilities", style = MaterialTheme.typography.titleMedium, modifier = Modifier.align(Alignment.Start))
+            Text("Disclosed Reward Probabilities", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.align(Alignment.Start))
             Spacer(Modifier.height(6.dp))
             segments.forEach { seg ->
                 Row(
@@ -745,26 +820,32 @@ private fun SpinWheelModule(
 @Composable
 private fun WatchAdModule(
     todayKey: String,
+    adsEnabled: Boolean,
     adMobSettings: AdMobSettingsPayload,
     adState: AdLoadState,
+    adVerificationState: AdRewardVerificationState,
     adRewards: List<AdRewardRecord>,
     onLoadAd: () -> Unit,
-    onWatchAd: () -> Unit
+    onWatchAd: () -> Unit,
+    onRetryVerification: () -> Unit
 ) {
     val todayCount = adRewards.count { it.dateKey == todayKey }
+    val isVerifying = adVerificationState is AdRewardVerificationState.Verifying
 
     Surface(
         color = MaterialTheme.colorScheme.surface,
         shape = RoundedCornerShape(22.dp),
-        tonalElevation = 2.dp,
-        modifier = Modifier.fillMaxWidth()
+        tonalElevation = 1.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(22.dp))
     ) {
         Column(modifier = Modifier.padding(18.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Filled.OndemandVideo, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                 Spacer(Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Watch Rewarded Ad", style = MaterialTheme.typography.titleLarge)
+                    Text("Watch Rewarded Ad", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                     Text("Google AdMob • +${adMobSettings.rewardBcpPerAd} Non-Cashable BCP", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 StatusPill(
@@ -777,58 +858,137 @@ private fun WatchAdModule(
             Spacer(Modifier.height(12.dp))
 
             Surface(
-                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
+                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Filled.Verified, contentDescription = null, tint = MaterialTheme.colorScheme.secondary, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Filled.Verified, contentDescription = null, tint = MaterialTheme.colorScheme.onSecondaryContainer, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        text = "Policy Notice: AdMob rewarded ads grant non-transferable, non-cashable in-app BCP for entertainment only and are never eligible for withdrawal.",
+                        text = "Policy Notice: AdMob rewarded ads grant non-transferable, non-cashable in-app BCP only after full completion and verification.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSecondaryContainer
                     )
                 }
             }
 
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(12.dp))
 
-            val statusLabel = when (adState) {
-                AdLoadState.Idle -> "Tap Load Ad to prepare rewarded video."
-                AdLoadState.Loading -> "Loading Google AdMob rewarded video..."
-                AdLoadState.Ready -> "Rewarded Ad ready to watch!"
-                is AdLoadState.Failed -> "Ad unavailable right now (${adState.reason}). Tap below to retry."
+            when (adVerificationState) {
+                AdRewardVerificationState.Idle -> {
+                    val statusLabel = when (adState) {
+                        AdLoadState.Idle -> "Tap Load Ad to prepare rewarded video."
+                        AdLoadState.Loading -> "Loading Google AdMob rewarded video..."
+                        AdLoadState.Ready -> "Rewarded Ad ready to watch!"
+                        is AdLoadState.Failed -> "Ad unavailable right now (${adState.reason}). Tap Reload Ad."
+                    }
+                    Text(statusLabel, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                AdRewardVerificationState.Verifying -> {
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth().testTag("ad_verifying_banner")
+                    ) {
+                        Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                            Spacer(Modifier.width(10.dp))
+                            Text("Verifying completed ad reward with wallet ledger...", style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                }
+                is AdRewardVerificationState.Credited -> {
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth().testTag("ad_credited_banner")
+                    ) {
+                        Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = EmeraldPrimary)
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "+${adVerificationState.amountBcp} Non-Cashable BCP credited!",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                        }
+                    }
+                }
+                is AdRewardVerificationState.Incomplete -> {
+                    Surface(
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth().testTag("ad_incomplete_banner")
+                    ) {
+                        Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Filled.ErrorOutline, contentDescription = null, tint = MaterialTheme.colorScheme.onSecondaryContainer)
+                            Spacer(Modifier.width(8.dp))
+                            Text(adVerificationState.reason, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSecondaryContainer)
+                        }
+                    }
+                }
+                is AdRewardVerificationState.Failed -> {
+                    Surface(
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth().testTag("ad_failed_banner")
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = "Verification pending: ${adVerificationState.reason}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onErrorContainer
+                            )
+                            OutlinedButton(
+                                onClick = onRetryVerification,
+                                modifier = Modifier.fillMaxWidth().testTag("retry_ad_verification_button")
+                            ) {
+                                Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Retry Reward Verification")
+                            }
+                        }
+                    }
+                }
             }
-            Text(statusLabel, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
             Spacer(Modifier.height(12.dp))
 
-            Button(
-                onClick = if (adState is AdLoadState.Ready) onWatchAd else onLoadAd,
-                enabled = adMobSettings.adsEnabled && todayCount < adMobSettings.dailyAdLimit && adState !is AdLoadState.Loading,
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(50.dp)
-                    .testTag("watch_ad_button")
-            ) {
-                Text(
-                    text = when {
-                        !adMobSettings.adsEnabled -> "Ads Paused by Admin"
-                        todayCount >= adMobSettings.dailyAdLimit -> "Daily Ad Limit Reached"
-                        adState is AdLoadState.Ready -> "Watch Video (+${adMobSettings.rewardBcpPerAd} In-App BCP)"
-                        adState is AdLoadState.Loading -> "Loading Ad..."
-                        adState is AdLoadState.Failed -> "Retry Loading Ad"
-                        else -> "Load Rewarded Ad"
-                    },
-                    fontWeight = FontWeight.Bold
-                )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = if (adState is AdLoadState.Ready) onWatchAd else onLoadAd,
+                    enabled = adsEnabled && todayCount < adMobSettings.dailyAdLimit && adState !is AdLoadState.Loading && !isVerifying,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(50.dp)
+                        .testTag("watch_ad_button")
+                ) {
+                    Text(
+                        text = when {
+                            !adsEnabled -> "Ads Paused by Admin"
+                            todayCount >= adMobSettings.dailyAdLimit -> "Daily Ad Limit Reached"
+                            isVerifying -> "Verifying Reward..."
+                            adState is AdLoadState.Ready -> "Watch Video (+${adMobSettings.rewardBcpPerAd} In-App BCP)"
+                            adState is AdLoadState.Loading -> "Loading Ad..."
+                            adState is AdLoadState.Failed -> "Reload Rewarded Ad"
+                            else -> "Load Rewarded Ad"
+                        },
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                if (adState is AdLoadState.Failed || adState is AdLoadState.Idle) {
+                    TextButton(onClick = onLoadAd, modifier = Modifier.height(50.dp)) {
+                        Icon(Icons.Filled.Refresh, contentDescription = "Reload Ad")
+                    }
+                }
             }
 
             if (adRewards.isNotEmpty()) {
                 Spacer(Modifier.height(14.dp))
-                Text("Ad Reward History", style = MaterialTheme.typography.titleMedium)
+                Text("Ad Reward History", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(6.dp))
                 adRewards.take(5).forEach { rec ->
                     Row(
@@ -836,7 +996,7 @@ private fun WatchAdModule(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text("${rec.dateKey} • Non-Cashable", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text("+${rec.rewardBcp} BCP", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.secondary)
+                        Text("+${rec.rewardBcp} BCP", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
                     }
                 }
             }

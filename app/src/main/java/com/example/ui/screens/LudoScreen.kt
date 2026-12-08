@@ -3,6 +3,7 @@ package com.example.ui.screens
 import android.content.Intent
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -27,6 +28,7 @@ import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.Group
+import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.Vibration
@@ -50,6 +52,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -71,10 +74,11 @@ import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.StatusPill
 import com.example.ui.components.formatTimestamp
+import com.example.ui.theme.WalletNavyStart
 import com.example.ui.viewmodel.LocalLudoState
 
 private enum class LudoTab(val label: String) {
-    PLAY("Lobby & Rooms"),
+    PLAY("Play & Rooms"),
     HISTORY("Match History"),
     LEADERBOARD("Leaderboard")
 }
@@ -83,6 +87,7 @@ private enum class LudoTab(val label: String) {
 fun LudoScreen(
     currentUserId: String,
     ludoSettings: LudoSettingsPayload,
+    ludoEnabled: Boolean = true,
     publicRooms: List<LudoRoom>,
     myRooms: List<LudoRoom>,
     matchHistory: List<LudoMatchRecord>,
@@ -97,6 +102,7 @@ fun LudoScreen(
     onJoinPublicRoom: (LudoRoom, (String) -> Unit) -> Unit,
     onOpenOnlineRoom: (String) -> Unit,
     onStartLocalPractice: (LudoMode) -> Unit,
+    onStartLocalMultiplayer: (LudoMode) -> Unit,
     onRollLocalDice: () -> Unit,
     onMoveLocalToken: (Int) -> Unit,
     onExitLocalPractice: () -> Unit
@@ -108,6 +114,8 @@ fun LudoScreen(
     if (localLudo.active) {
         val winnerName = localLudo.winnerId?.let { localLudo.playerNames[it] ?: it }
         val activeId = localLudo.playerIds.getOrNull(localLudo.currentTurnIndex)
+        val isMyTurn = (localLudo.isPassAndPlay && activeId != null) || activeId == "YOU"
+
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(16.dp),
@@ -120,9 +128,17 @@ fun LudoScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Local Practice Mode", style = MaterialTheme.typography.titleLarge)
+                        Text(
+                            text = if (localLudo.isPassAndPlay) "Pass & Play Ludo" else "Play vs AI Bots",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold
+                        )
                         StatusPill(
-                            text = "OFFLINE FREE-PLAY VS BOTS",
+                            text = if (localLudo.isPassAndPlay) {
+                                "LOCAL FRIENDS PASS & PLAY (${localLudo.mode.label})"
+                            } else {
+                                "OFFLINE FREE-PLAY VS BOTS"
+                            },
                             containerColor = MaterialTheme.colorScheme.secondaryContainer,
                             contentColor = MaterialTheme.colorScheme.onSecondaryContainer
                         )
@@ -141,7 +157,7 @@ fun LudoScreen(
                                 tint = if (hapticsEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                        OutlinedButton(onClick = onExitLocalPractice) {
+                        OutlinedButton(onClick = onExitLocalPractice, modifier = Modifier.testTag("ludo_exit_local_button")) {
                             Text("Exit")
                         }
                     }
@@ -156,7 +172,7 @@ fun LudoScreen(
                     currentTurnIndex = localLudo.currentTurnIndex,
                     lastDiceValue = localLudo.lastDiceValue,
                     awaitingMove = localLudo.awaitingMove,
-                    isMyTurn = activeId == "YOU",
+                    isMyTurn = isMyTurn,
                     winnerName = winnerName,
                     statusMessage = localLudo.statusLog,
                     soundEnabled = soundEnabled,
@@ -178,8 +194,9 @@ fun LudoScreen(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(136.dp)
+                    .height(140.dp)
                     .clip(RoundedCornerShape(22.dp))
+                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(22.dp))
             ) {
                 Image(
                     painter = painterResource(id = R.drawable.img_ludo_arena_banner),
@@ -190,7 +207,11 @@ fun LudoScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(Color(0xFF080D1A).copy(alpha = 0.65f))
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(WalletNavyStart.copy(alpha = 0.28f), WalletNavyStart.copy(alpha = 0.85f))
+                            )
+                        )
                 )
                 Column(
                     modifier = Modifier
@@ -199,11 +220,28 @@ fun LudoScreen(
                     verticalArrangement = Arrangement.SpaceBetween
                 ) {
                     StatusPill(
-                        text = if (ludoSettings.entryFeesEnabled) "FREE & ENTRY MODES" else "FREE-PLAY ARENA",
-                        containerColor = Color(0xFF00D084).copy(alpha = 0.25f),
-                        contentColor = Color(0xFF7DF7C4)
+                        text = if (ludoSettings.entryFeesEnabled) "FREE & ENTRY MODES" else "FREE-PLAY & ONLINE ARENA",
+                        containerColor = Color(0xFF10B981).copy(alpha = 0.25f),
+                        contentColor = Color(0xFFA7F3D0)
                     )
-                    Text("Ludo Arena", style = MaterialTheme.typography.headlineLarge, color = Color.White)
+                    Text("Ludo Arena", style = MaterialTheme.typography.headlineLarge, color = Color.White, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+
+        if (!ludoEnabled) {
+            item {
+                Surface(
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "Online Ludo rooms are temporarily paused by Admin. Offline Pass & Play / AI practice remain available.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.padding(12.dp)
+                    )
                 }
             }
         }
@@ -227,11 +265,13 @@ fun LudoScreen(
                     Surface(
                         color = MaterialTheme.colorScheme.surface,
                         shape = RoundedCornerShape(20.dp),
-                        tonalElevation = 2.dp,
-                        modifier = Modifier.fillMaxWidth()
+                        tonalElevation = 1.dp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(20.dp))
                     ) {
                         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Text("Multiplayer & Friend Rooms", style = MaterialTheme.typography.titleLarge)
+                            Text("Online Multiplayer Rooms", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -245,7 +285,7 @@ fun LudoScreen(
                                 )
                                 Button(
                                     onClick = { onJoinByCode(joinCode, onOpenOnlineRoom) },
-                                    enabled = joinCode.length >= 4,
+                                    enabled = ludoEnabled && joinCode.length >= 4,
                                     modifier = Modifier.height(56.dp).testTag("ludo_join_code_button")
                                 ) {
                                     Text("Join")
@@ -253,6 +293,7 @@ fun LudoScreen(
                             }
                             Button(
                                 onClick = { showCreateDialog = true },
+                                enabled = ludoEnabled,
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier.fillMaxWidth().height(50.dp).testTag("ludo_create_room_button")
                             ) {
@@ -264,20 +305,65 @@ fun LudoScreen(
                     }
                 }
 
-                // Local Bot Practice (explicitly labeled as local mode)
+                // Local Pass & Play (Friends on Same Device)
+                item {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surface,
+                        shape = RoundedCornerShape(20.dp),
+                        tonalElevation = 1.dp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(20.dp))
+                    ) {
+                        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Filled.Groups, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                Spacer(Modifier.width(8.dp))
+                                Column {
+                                    Text("Local Pass & Play (Friends)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                    Text("Play together on one phone — 2, 3, or 4 human players.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (ludoSettings.twoPlayerEnabled) {
+                                    OutlinedButton(
+                                        onClick = { onStartLocalMultiplayer(LudoMode.TWO_PLAYER) },
+                                        modifier = Modifier.weight(1f).testTag("ludo_pass_play_2p")
+                                    ) { Text("2P Friends") }
+                                }
+                                if (ludoSettings.threePlayerEnabled) {
+                                    OutlinedButton(
+                                        onClick = { onStartLocalMultiplayer(LudoMode.THREE_PLAYER) },
+                                        modifier = Modifier.weight(1f).testTag("ludo_pass_play_3p")
+                                    ) { Text("3P Friends") }
+                                }
+                                if (ludoSettings.fourPlayerEnabled) {
+                                    OutlinedButton(
+                                        onClick = { onStartLocalMultiplayer(LudoMode.FOUR_PLAYER) },
+                                        modifier = Modifier.weight(1f).testTag("ludo_pass_play_4p")
+                                    ) { Text("4P Friends") }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Local Bot Practice (Play vs AI)
                 item {
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
                         shape = RoundedCornerShape(20.dp),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(20.dp))
                     ) {
                         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Icon(Icons.Filled.SmartToy, contentDescription = null, tint = MaterialTheme.colorScheme.secondary)
                                 Spacer(Modifier.width(8.dp))
                                 Column {
-                                    Text("Local Practice Mode (Free-Play vs Bots)", style = MaterialTheme.typography.titleMedium)
-                                    Text("Practice anytime offline against bots — separate from online BCP rooms.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text("Play vs AI (Free-Play Bots)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                    Text("Practice offline anytime against smart arena bots.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -320,7 +406,7 @@ fun LudoScreen(
                     item {
                         EmptyStateCard(
                             title = "No Public Rooms Waiting",
-                            message = "Create a public room above so friends or online players can join, or practice immediately vs Bots."
+                            message = "Create a public room above so friends or online players can join, or start Pass & Play / Play vs AI immediately."
                         )
                     }
                 } else {
@@ -351,7 +437,9 @@ fun LudoScreen(
                             color = MaterialTheme.colorScheme.surface,
                             shape = RoundedCornerShape(16.dp),
                             tonalElevation = 1.dp,
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(16.dp))
                         ) {
                             Row(
                                 modifier = Modifier.padding(14.dp),
@@ -359,7 +447,7 @@ fun LudoScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Column {
-                                    Text("Winner: ${m.winnerName}", style = MaterialTheme.typography.titleMedium)
+                                    Text("Winner: ${m.winnerName}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                                     Text("${m.mode} • ${formatTimestamp(m.createdAt)}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                                 StatusPill(
@@ -388,7 +476,9 @@ fun LudoScreen(
                             color = MaterialTheme.colorScheme.surface,
                             shape = RoundedCornerShape(16.dp),
                             tonalElevation = 1.dp,
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(16.dp))
                         ) {
                             Row(
                                 modifier = Modifier.padding(14.dp),
@@ -405,7 +495,7 @@ fun LudoScreen(
                                 }
                                 Spacer(Modifier.width(12.dp))
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(entry.displayName, style = MaterialTheme.typography.titleMedium)
+                                    Text(entry.displayName, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                                     Text("${entry.ludoWins} Wins • ${entry.ludoMatchesPlayed} Matches", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -499,7 +589,10 @@ private fun RoomCard(
         color = MaterialTheme.colorScheme.surface,
         shape = RoundedCornerShape(16.dp),
         tonalElevation = 1.dp,
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onAction)
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(16.dp))
+            .clickable(onClick = onAction)
     ) {
         Row(
             modifier = Modifier.padding(14.dp),
@@ -510,7 +603,7 @@ private fun RoomCard(
                 Icon(Icons.Filled.Group, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                 Spacer(Modifier.width(10.dp))
                 Column {
-                    Text("Room ${room.roomCode} (${mode.label})", style = MaterialTheme.typography.titleMedium)
+                    Text("Room ${room.roomCode} (${mode.label})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                     Text(
                         text = "${room.playerUids.size}/${mode.playerCount} Players • ${if (room.freePlay) "Free-Play" else "${room.entryFeeBcp} BCP Entry"}",
                         style = MaterialTheme.typography.bodyMedium,
@@ -582,7 +675,7 @@ fun OnlineLudoMatchScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Room ${room.roomCode}", style = MaterialTheme.typography.titleLarge)
+                    Text("Room ${room.roomCode}", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                     Text("Invite friends with code ${room.roomCode}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -615,7 +708,7 @@ fun OnlineLudoMatchScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text("Waiting for Players (${room.playerUids.size}/${mode.playerCount})", style = MaterialTheme.typography.titleMedium)
+                        Text("Waiting for Players (${room.playerUids.size}/${mode.playerCount})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                         Text("Players joined: ${room.playerUids.joinToString { room.playerNames[it] ?: it }}")
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(onClick = shareInviteCode, modifier = Modifier.weight(1f)) {

@@ -2,7 +2,8 @@
     <string name="app_name">BCP Arena</string>
     <string name="default_notification_channel_id">bcp_arena_alerts</string>
     <string name="default_notification_channel_name">BCP Arena Alerts</string>
-    <string name="sign_in_with_google">Sign in with Google</string>
+    <string name="sign_in_with_google">Continue with Google</string>
     <string name="wallet_title">BCP Wallet</string>
-    <string name="admob_compliance_note">Watch Ad rewards grant non-cashable in-app BCP for entertainment features only and cannot be withdrawn.</string>
+    <string name="admob_compliance_note">Watch Ad rewards grant non-cashable in-app BCP for entertainment &amp; arena play only and cannot be withdrawn or converted.</string>
+    <string name="student_tagline">Learn, Play &amp; Earn Rewards</string>
 </resources>

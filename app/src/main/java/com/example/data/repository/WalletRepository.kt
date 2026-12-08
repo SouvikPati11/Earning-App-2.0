@@ -7,6 +7,7 @@ import com.example.data.model.TransactionSource
 import com.example.data.model.TransactionStatus
 import com.example.data.model.TransactionType
 import com.example.data.model.WalletTransaction
+import com.example.domain.WalletLedgerPolicy
 import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.DocumentSnapshot
@@ -34,6 +35,17 @@ class WalletRepository(
                     ?: BcpWallet(id = userId, userId = userId)
             }
 
+    suspend fun fetchWalletSnapshot(userId: String): BcpWallet? {
+        return try {
+            db.collection("wallets").document(userId).get().await()
+                .toObject(BcpWallet::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     fun observeTransactions(userId: String): Flow<List<WalletTransaction>> =
         db.collection("transactions")
             .whereEqualTo("userId", userId)
@@ -46,6 +58,7 @@ class WalletRepository(
     /**
      * Atomically credits BCP to the single wallet and appends an immutable ledger transaction.
      * Prevents duplicate credits using deterministic idempotency keys as transaction document IDs.
+     * Policy guarantee: ADMOB_REWARD is strictly locked to nonCashableBalance.
      */
     suspend fun atomicCreditBcp(
         userId: String,
@@ -57,8 +70,9 @@ class WalletRepository(
         referenceId: String? = null
     ): Result<Long> {
         if (amount <= 0L) return Result.failure(IllegalArgumentException("Credit amount must be positive."))
-        val safeKey = idempotencyKey.replace(Regex("[^a-zA-Z0-9_\\-]"), "_").take(100)
-        val txDocId = "tx_$safeKey"
+        val safeKey = WalletLedgerPolicy.sanitizeKey(idempotencyKey)
+        val txDocId = WalletLedgerPolicy.txDocId(safeKey)
+        val effectiveWithdrawable = WalletLedgerPolicy.isWithdrawableAllowedForSource(source, withdrawableEligible)
         val walletRef = db.collection("wallets").document(userId)
         val txRef = db.collection("transactions").document(txDocId)
         val userRef = db.collection("users").document(userId)
@@ -66,19 +80,23 @@ class WalletRepository(
         return try {
             requireUserId()
             val newTotal = db.runTransaction { tx ->
+                // All reads strictly before writes
                 val existingTx = tx.get(txRef)
+                val walletSnap = tx.get(walletRef)
+                val userSnap = tx.get(userRef)
+
                 if (existingTx.exists()) {
                     throw IllegalStateException("Duplicate transaction blocked ($safeKey).")
                 }
-                val walletSnap = tx.get(walletRef)
+
                 val eligible = walletSnap.getLong("eligibleBalance") ?: 0L
                 val nonCashable = walletSnap.getLong("nonCashableBalance") ?: 0L
                 val pending = walletSnap.getLong("pendingReserved") ?: 0L
                 val lifetimeEarned = walletSnap.getLong("lifetimeEarned") ?: 0L
                 val lifetimeWithdrawn = walletSnap.getLong("lifetimeWithdrawn") ?: 0L
 
-                val newEligible = if (withdrawableEligible) eligible + amount else eligible
-                val newNonCashable = if (!withdrawableEligible) nonCashable + amount else nonCashable
+                val newEligible = if (effectiveWithdrawable) eligible + amount else eligible
+                val newNonCashable = if (!effectiveWithdrawable) nonCashable + amount else nonCashable
                 val updatedTotal = newEligible + newNonCashable
 
                 if (!walletSnap.exists()) {
@@ -108,7 +126,6 @@ class WalletRepository(
                     )
                 }
 
-                val userSnap = tx.get(userRef)
                 if (userSnap.exists()) {
                     val prevEarned = userSnap.getLong("totalBcpEarned") ?: 0L
                     tx.update(
@@ -125,7 +142,7 @@ class WalletRepository(
                     "type" to TransactionType.CREDIT.name,
                     "source" to source.name,
                     "amount" to amount,
-                    "withdrawableEligible" to withdrawableEligible,
+                    "withdrawableEligible" to effectiveWithdrawable,
                     "status" to TransactionStatus.COMPLETED.name,
                     "description" to description.take(240),
                     "referenceId" to referenceId?.take(128),
@@ -149,7 +166,7 @@ class WalletRepository(
 
     /**
      * Atomically debits BCP from the single wallet (used for Ludo entry fees).
-     * Prefers non-cashable balance first or eligible balance cleanly while preventing negative balances.
+     * Consumes non-cashable balance first, then eligible balance, preventing negative balances.
      */
     suspend fun atomicDebitBcp(
         userId: String,
@@ -177,7 +194,6 @@ class WalletRepository(
                     throw IllegalStateException("Insufficient BCP balance. Required: $amount BCP, available: $total BCP.")
                 }
 
-                // Consume non-cashable in-app BCP first for in-app features, then eligible
                 val fromNonCashable = minOf(nonCashable, amount)
                 val fromEligible = amount - fromNonCashable
                 val newNonCashable = nonCashable - fromNonCashable

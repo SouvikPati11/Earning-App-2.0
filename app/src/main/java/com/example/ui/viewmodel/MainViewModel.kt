@@ -12,6 +12,7 @@ import com.example.data.model.AdMobSettingsPayload
 import com.example.data.model.AdRewardRecord
 import com.example.data.model.AdminRole
 import com.example.data.model.Announcement
+import com.example.data.model.AppConfigPayload
 import com.example.data.model.AppSetting
 import com.example.data.model.BcpWallet
 import com.example.data.model.Campaign
@@ -25,6 +26,7 @@ import com.example.data.model.LudoSettingsPayload
 import com.example.data.model.LudoVisibility
 import com.example.data.model.PaymentMethodRule
 import com.example.data.model.RewardConfig
+import com.example.data.model.ScratchConfigPayload
 import com.example.data.model.ScratchSession
 import com.example.data.model.SpinSession
 import com.example.data.model.SupportRequest
@@ -40,6 +42,7 @@ import com.example.data.repository.LudoRepository
 import com.example.data.repository.NotificationRepository
 import com.example.data.repository.WalletRepository
 import com.example.data.repository.WithdrawalRepository
+import com.example.domain.AdminAccessPolicy
 import com.example.ludo.LudoEngine
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.DocumentSnapshot
@@ -58,6 +61,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.serialization.json.Json
@@ -65,8 +69,17 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+sealed interface AdRewardVerificationState {
+    data object Idle : AdRewardVerificationState
+    data object Verifying : AdRewardVerificationState
+    data class Credited(val amountBcp: Long, val claimId: String) : AdRewardVerificationState
+    data class Incomplete(val reason: String) : AdRewardVerificationState
+    data class Failed(val adUnitId: String, val claimId: String, val reason: String) : AdRewardVerificationState
+}
+
 data class LocalLudoState(
     val active: Boolean = false,
+    val isPassAndPlay: Boolean = false,
     val mode: LudoMode = LudoMode.TWO_PLAYER,
     val playerIds: List<String> = listOf("YOU", "BOT_1"),
     val playerNames: Map<String, String> = mapOf("YOU" to "You", "BOT_1" to "Arena Bot"),
@@ -97,6 +110,12 @@ class MainViewModel(
     private val _toastEvents = MutableSharedFlow<String>(extraBufferCapacity = 16)
     val toastEvents: SharedFlow<String> = _toastEvents.asSharedFlow()
 
+    private val _inFlightActions = MutableStateFlow<Set<String>>(emptySet())
+    val inFlightActions: StateFlow<Set<String>> = _inFlightActions.asStateFlow()
+
+    private val _adVerificationState = MutableStateFlow<AdRewardVerificationState>(AdRewardVerificationState.Idle)
+    val adVerificationState: StateFlow<AdRewardVerificationState> = _adVerificationState.asStateFlow()
+
     private val _localLudo = MutableStateFlow(LocalLudoState())
     val localLudo: StateFlow<LocalLudoState> = _localLudo.asStateFlow()
 
@@ -123,6 +142,17 @@ class MainViewModel(
         earningRepo.observeRewardConfigs()
             .catch { unwrapFirestoreError(it); emit(emptyMap()) }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_MS), emptyMap())
+
+    val appConfig: StateFlow<AppConfigPayload> =
+        db.collection("app_settings").document("app_config").snapshots()
+            .map { snap ->
+                val setting = snap.toObject(AppSetting::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                if (setting != null && setting.payloadJson.isNotBlank()) {
+                    try { json.decodeFromString<AppConfigPayload>(setting.payloadJson) } catch (_: Exception) { AppConfigPayload() }
+                } else AppConfigPayload()
+            }
+            .catch { unwrapFirestoreError(it); emit(AppConfigPayload()) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_MS), AppConfigPayload())
 
     val checkins: StateFlow<List<DailyCheckinRecord>> =
         earningRepo.observeCheckins(currentUserId)
@@ -240,17 +270,30 @@ class MainViewModel(
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_MS), UiState.Loading)
 
+    private fun acquireActionLock(key: String): Boolean {
+        if (key in _inFlightActions.value) return false
+        _inFlightActions.update { it + key }
+        return true
+    }
+
+    private fun releaseActionLock(key: String) {
+        _inFlightActions.update { it - key }
+    }
+
     fun todayKey(): String = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
 
     fun isBootstrapAdminEmail(): Boolean {
         val user = auth.currentUser ?: return false
-        return user.isEmailVerified &&
-            user.email.equals(AuthRepository.BOOTSTRAP_ADMIN_EMAIL, ignoreCase = true)
+        return AdminAccessPolicy.isBootstrapAdminEmail(user.email, user.isEmailVerified)
     }
 
     fun isCurrentUserAdmin(): Boolean {
-        val role = adminRole.value
-        return isBootstrapAdminEmail() || (role != null && role.active)
+        val user = auth.currentUser
+        return AdminAccessPolicy.isAuthorizedAdmin(
+            email = user?.email,
+            isEmailVerified = user?.isEmailVerified ?: false,
+            roleActive = adminRole.value?.active
+        )
     }
 
     fun emitMessage(msg: String) {
@@ -274,9 +317,10 @@ class MainViewModel(
         rewards: Boolean? = null,
         withdrawals: Boolean? = null,
         ludo: Boolean? = null,
-        announcements: Boolean? = null
+        announcements: Boolean? = null,
+        checkinReminders: Boolean? = null
     ) = viewModelScope.launch {
-        preferencesManager.setNotificationPreference(rewards, withdrawals, ludo, announcements)
+        preferencesManager.setNotificationPreference(rewards, withdrawals, ludo, announcements, checkinReminders)
     }
 
     // --- PROFILE ---
@@ -288,58 +332,138 @@ class MainViewModel(
 
     // --- EARNING ---
     fun claimDailyCheckin(onResult: (Result<DailyCheckinRecord>) -> Unit = {}) = viewModelScope.launch {
-        val res = earningRepo.claimDailyCheckin(
-            userId = currentUserId,
-            config = rewardConfigs.value["daily_checkin"],
-            pastCheckins = checkins.value
-        )
-        res.onSuccess { emitMessage("Daily Check-in claimed! +${it.rewardBcp} BCP") }
-            .onFailure { emitMessage(it.localizedMessage ?: "Check-in failed.") }
-        onResult(res)
+        if (!appConfig.value.checkinEnabled) {
+            val err = IllegalStateException("Daily check-in is temporarily disabled.")
+            emitMessage(err.message!!)
+            onResult(Result.failure(err))
+            return@launch
+        }
+        if (!acquireActionLock("checkin")) return@launch
+        try {
+            val res = earningRepo.claimDailyCheckin(
+                userId = currentUserId,
+                config = rewardConfigs.value["daily_checkin"],
+                pastCheckins = checkins.value
+            )
+            res.onSuccess {
+                walletRepo.fetchWalletSnapshot(currentUserId)
+                emitMessage("Daily Check-in claimed! +${it.rewardBcp} BCP")
+            }.onFailure { emitMessage(it.localizedMessage ?: "Check-in failed.") }
+            onResult(res)
+        } finally {
+            releaseActionLock("checkin")
+        }
     }
 
     fun playScratchCard(onResult: (Result<ScratchSession>) -> Unit) = viewModelScope.launch {
-        val today = todayKey()
-        val count = scratchSessions.value.count { it.dateKey == today }
-        val res = earningRepo.playScratchCard(
-            userId = currentUserId,
-            config = rewardConfigs.value["scratch_card"],
-            todayCount = count
-        )
-        res.onSuccess { emitMessage("Scratch revealed +${it.rewardBcp} BCP!") }
-            .onFailure { emitMessage(it.localizedMessage ?: "Scratch failed.") }
-        onResult(res)
+        if (!appConfig.value.scratchEnabled) {
+            val err = IllegalStateException("Scratch Card is temporarily disabled.")
+            emitMessage(err.message!!)
+            onResult(Result.failure(err))
+            return@launch
+        }
+        if (!acquireActionLock("scratch")) return@launch
+        try {
+            val today = todayKey()
+            val count = scratchSessions.value.count { it.dateKey == today }
+            val res = earningRepo.playScratchCard(
+                userId = currentUserId,
+                config = rewardConfigs.value["scratch_card"],
+                todayCount = count
+            )
+            res.onSuccess {
+                walletRepo.fetchWalletSnapshot(currentUserId)
+                emitMessage("Scratch revealed +${it.rewardBcp} BCP!")
+            }.onFailure { emitMessage(it.localizedMessage ?: "Scratch failed.") }
+            onResult(res)
+        } finally {
+            releaseActionLock("scratch")
+        }
     }
 
     fun playSpinWheel(onResult: (Result<SpinSession>) -> Unit) = viewModelScope.launch {
-        val today = todayKey()
-        val count = spinSessions.value.count { it.dateKey == today }
-        val res = earningRepo.playSpinWheel(
-            userId = currentUserId,
-            config = rewardConfigs.value["spin_wheel"],
-            todayCount = count
-        )
-        res.onSuccess { emitMessage("Spin landed on ${it.segmentLabel}! +${it.rewardBcp} BCP") }
-            .onFailure { emitMessage(it.localizedMessage ?: "Spin failed.") }
-        onResult(res)
-    }
-
-    fun recordAdMobReward(adUnitId: String) = viewModelScope.launch {
-        val cfg = adMobSettings.value
-        val today = todayKey()
-        val count = adRewards.value.count { it.dateKey == today }
-        earningRepo.recordAdMobReward(
-            userId = currentUserId,
-            adUnitId = adUnitId,
-            rewardBcp = cfg.rewardBcpPerAd,
-            dailyLimit = cfg.dailyAdLimit,
-            todayCount = count
-        ).onSuccess {
-            emitMessage("Earned +${it.rewardBcp} non-cashable BCP from Rewarded Ad!")
-        }.onFailure {
-            emitMessage(it.localizedMessage ?: "Could not credit ad reward.")
+        if (!appConfig.value.spinEnabled) {
+            val err = IllegalStateException("Spin Wheel is temporarily disabled.")
+            emitMessage(err.message!!)
+            onResult(Result.failure(err))
+            return@launch
+        }
+        if (!acquireActionLock("spin")) return@launch
+        try {
+            val today = todayKey()
+            val count = spinSessions.value.count { it.dateKey == today }
+            val res = earningRepo.playSpinWheel(
+                userId = currentUserId,
+                config = rewardConfigs.value["spin_wheel"],
+                todayCount = count
+            )
+            res.onSuccess {
+                walletRepo.fetchWalletSnapshot(currentUserId)
+                emitMessage("Spin landed on ${it.segmentLabel}! +${it.rewardBcp} BCP")
+            }.onFailure { emitMessage(it.localizedMessage ?: "Spin failed.") }
+            onResult(res)
+        } finally {
+            releaseActionLock("spin")
         }
     }
+
+    fun onAdDismissedWithoutReward() {
+        _adVerificationState.value = AdRewardVerificationState.Incomplete(
+            "Ad closed early — watch the complete video to earn non-cashable BCP."
+        )
+        emitMessage("Ad closed before completion. No BCP credited.")
+    }
+
+    fun onAdFailedToShow(reason: String) {
+        _adVerificationState.value = AdRewardVerificationState.Incomplete(reason)
+        emitMessage(reason)
+    }
+
+    fun resetAdVerificationState() {
+        _adVerificationState.value = AdRewardVerificationState.Idle
+    }
+
+    fun recordAdMobReward(adUnitId: String, claimId: String) = viewModelScope.launch {
+        if (!appConfig.value.adsEnabled || !adMobSettings.value.adsEnabled) {
+            _adVerificationState.value = AdRewardVerificationState.Incomplete("Watch Ad rewards are currently disabled.")
+            return@launch
+        }
+        if (!acquireActionLock("ad_reward")) return@launch
+        _adVerificationState.value = AdRewardVerificationState.Verifying
+        try {
+            val cfg = adMobSettings.value
+            val today = todayKey()
+            val count = adRewards.value.count { it.dateKey == today }
+            earningRepo.recordAdMobReward(
+                userId = currentUserId,
+                adUnitId = adUnitId,
+                claimId = claimId,
+                rewardBcp = cfg.rewardBcpPerAd,
+                dailyLimit = cfg.dailyAdLimit,
+                todayCount = count
+            ).onSuccess {
+                walletRepo.fetchWalletSnapshot(currentUserId)
+                _adVerificationState.value = AdRewardVerificationState.Credited(it.rewardBcp, it.idempotencyKey)
+                emitMessage("Verified! +${it.rewardBcp} non-cashable BCP credited.")
+            }.onFailure { err ->
+                val msg = err.localizedMessage ?: "Could not verify ad reward."
+                _adVerificationState.value = AdRewardVerificationState.Failed(adUnitId, claimId, msg)
+                emitMessage(msg)
+            }
+        } finally {
+            releaseActionLock("ad_reward")
+        }
+    }
+
+    fun retryPendingAdRewardVerification() {
+        val current = _adVerificationState.value
+        if (current is AdRewardVerificationState.Failed) {
+            recordAdMobReward(current.adUnitId, current.claimId)
+        }
+    }
+
+    fun parseScratchConfig(): ScratchConfigPayload =
+        earningRepo.parseScratchConfig(rewardConfigs.value["scratch_card"]?.optionsJson)
 
     fun parseScratchOptions(): List<Long> =
         earningRepo.parseScratchOptions(rewardConfigs.value["scratch_card"]?.optionsJson)
@@ -355,12 +479,21 @@ class MainViewModel(
         proofUrl: String,
         onDone: () -> Unit
     ) = viewModelScope.launch {
-        earningRepo.submitTask(currentUserId, task, answer, referenceNumber, proofUrl)
-            .onSuccess {
-                emitMessage("Task submitted for admin review!")
-                onDone()
-            }
-            .onFailure { emitMessage(it.localizedMessage ?: "Submission failed.") }
+        if (!appConfig.value.tasksEnabled) {
+            emitMessage("Task submissions are currently paused by Admin.")
+            return@launch
+        }
+        if (!acquireActionLock("task_${task.id}")) return@launch
+        try {
+            earningRepo.submitTask(currentUserId, task, mySubmissions.value, answer, referenceNumber, proofUrl)
+                .onSuccess {
+                    emitMessage("Task submitted for admin review!")
+                    onDone()
+                }
+                .onFailure { emitMessage(it.localizedMessage ?: "Submission failed.") }
+        } finally {
+            releaseActionLock("task_${task.id}")
+        }
     }
 
     // --- WITHDRAWALS ---
@@ -370,12 +503,21 @@ class MainViewModel(
         paymentDetails: String,
         onDone: () -> Unit
     ) = viewModelScope.launch {
-        withdrawalRepo.requestWithdrawal(currentUserId, methodRule, amountBcp, paymentDetails)
-            .onSuccess {
-                emitMessage("Withdrawal request submitted (${it.amountBcp} BCP reserved).")
-                onDone()
-            }
-            .onFailure { emitMessage(it.localizedMessage ?: "Withdrawal request failed.") }
+        if (!appConfig.value.withdrawalsEnabled) {
+            emitMessage("Withdrawals are temporarily paused by Admin.")
+            return@launch
+        }
+        if (!acquireActionLock("withdraw")) return@launch
+        try {
+            withdrawalRepo.requestWithdrawal(currentUserId, methodRule, amountBcp, paymentDetails)
+                .onSuccess {
+                    emitMessage("Withdrawal request submitted (${it.amountBcp} BCP reserved).")
+                    onDone()
+                }
+                .onFailure { emitMessage(it.localizedMessage ?: "Withdrawal request failed.") }
+        } finally {
+            releaseActionLock("withdraw")
+        }
     }
 
     fun cancelWithdrawal(request: WithdrawalRequest) = viewModelScope.launch {
@@ -414,6 +556,10 @@ class MainViewModel(
         entryFeeBcp: Long,
         onCreated: (String) -> Unit
     ) = viewModelScope.launch {
+        if (!appConfig.value.ludoEnabled) {
+            emitMessage("Ludo Arena is currently disabled by Admin.")
+            return@launch
+        }
         val profile = (userProfile.value as? UiState.Success)?.data
         val name = profile?.displayName ?: auth.currentUser?.displayName ?: "Player"
         val settings = ludoSettings.value
@@ -461,7 +607,7 @@ class MainViewModel(
             .onFailure { emitMessage(it.localizedMessage ?: "Invalid move.") }
     }
 
-    // --- LOCAL FREE-PLAY PRACTICE LUDO (WITH BOT OPPONENTS) ---
+    // --- LOCAL LUDO: PLAY WITH AI OR PASS-AND-PLAY FRIENDS ---
     fun startLocalPractice(mode: LudoMode) {
         val ids = when (mode) {
             LudoMode.TWO_PLAYER -> listOf("YOU", "BOT_1")
@@ -476,11 +622,35 @@ class MainViewModel(
         ).filterKeys { it in ids }
         _localLudo.value = LocalLudoState(
             active = true,
+            isPassAndPlay = false,
             mode = mode,
             playerIds = ids,
             playerNames = names,
             tokens = LudoEngine.createInitialTokens(ids),
-            statusLog = "Local Practice (${mode.label}) started. Your turn — roll the dice!"
+            statusLog = "Play vs AI (${mode.label}) started. Your turn — roll the dice!"
+        )
+    }
+
+    fun startLocalMultiplayer(mode: LudoMode) {
+        val ids = when (mode) {
+            LudoMode.TWO_PLAYER -> listOf("P1", "P2")
+            LudoMode.THREE_PLAYER -> listOf("P1", "P2", "P3")
+            LudoMode.FOUR_PLAYER -> listOf("P1", "P2", "P3", "P4")
+        }
+        val names = mapOf(
+            "P1" to "Player 1",
+            "P2" to "Player 2",
+            "P3" to "Player 3",
+            "P4" to "Player 4"
+        ).filterKeys { it in ids }
+        _localLudo.value = LocalLudoState(
+            active = true,
+            isPassAndPlay = true,
+            mode = mode,
+            playerIds = ids,
+            playerNames = names,
+            tokens = LudoEngine.createInitialTokens(ids),
+            statusLog = "Pass & Play (${mode.label}) started. Player 1 — roll the dice!"
         )
     }
 
@@ -492,7 +662,7 @@ class MainViewModel(
         val st = _localLudo.value
         if (!st.active || st.winnerId != null || st.awaitingMove) return
         val currentId = st.playerIds[st.currentTurnIndex]
-        if (currentId != "YOU") return
+        if (!st.isPassAndPlay && currentId != "YOU") return
 
         performLocalRoll(st)
     }
@@ -501,7 +671,7 @@ class MainViewModel(
         val st = _localLudo.value
         if (!st.active || st.winnerId != null || !st.awaitingMove) return
         val currentId = st.playerIds[st.currentTurnIndex]
-        if (currentId != "YOU") return
+        if (!st.isPassAndPlay && currentId != "YOU") return
 
         performLocalMove(st, tokenIdx)
     }
@@ -515,12 +685,13 @@ class MainViewModel(
 
         if (newSixes >= 3) {
             val nextTurn = (st.currentTurnIndex + 1) % st.playerIds.size
+            val nextName = st.playerNames[st.playerIds[nextTurn]] ?: "Next Player"
             val updated = st.copy(
                 lastDiceValue = dice,
                 awaitingMove = false,
                 consecutiveSixes = 0,
                 currentTurnIndex = nextTurn,
-                statusLog = "$playerName rolled 3 sixes! Turn forfeited."
+                statusLog = "$playerName rolled 3 sixes! Turn passed to $nextName."
             )
             _localLudo.value = updated
             scheduleBotTurnIfNeeded(updated)
@@ -529,12 +700,13 @@ class MainViewModel(
 
         if (legal.isEmpty()) {
             val nextTurn = (st.currentTurnIndex + 1) % st.playerIds.size
+            val nextName = st.playerNames[st.playerIds[nextTurn]] ?: "Next Player"
             val updated = st.copy(
                 lastDiceValue = dice,
                 awaitingMove = false,
                 consecutiveSixes = 0,
                 currentTurnIndex = nextTurn,
-                statusLog = "$playerName rolled $dice — no legal moves."
+                statusLog = "$playerName rolled $dice — no legal moves. $nextName's turn."
             )
             _localLudo.value = updated
             scheduleBotTurnIfNeeded(updated)
@@ -548,8 +720,7 @@ class MainViewModel(
             statusLog = "$playerName rolled $dice! Choose a highlighted token."
         )
         _localLudo.value = updated
-        if (currentId != "YOU") {
-            // Bot automatically picks smart legal token (prefer home finish, capture, deploy, or furthest)
+        if (!st.isPassAndPlay && currentId != "YOU") {
             viewModelScope.launch {
                 delay(550)
                 val bestIdx = legal.maxByOrNull { idx ->
@@ -605,13 +776,13 @@ class MainViewModel(
     }
 
     private fun scheduleBotTurnIfNeeded(st: LocalLudoState) {
-        if (!st.active || st.winnerId != null) return
+        if (!st.active || st.isPassAndPlay || st.winnerId != null) return
         val nextId = st.playerIds[st.currentTurnIndex]
         if (nextId != "YOU") {
             viewModelScope.launch {
                 delay(650)
                 val latest = _localLudo.value
-                if (latest.active && latest.winnerId == null && latest.playerIds[latest.currentTurnIndex] == nextId && !latest.awaitingMove) {
+                if (latest.active && !latest.isPassAndPlay && latest.winnerId == null && latest.playerIds[latest.currentTurnIndex] == nextId && !latest.awaitingMove) {
                     performLocalRoll(latest)
                 }
             }

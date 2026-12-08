@@ -12,9 +12,15 @@ import com.google.android.gms.ads.interstitial.InterstitialAd
 import com.google.android.gms.ads.interstitial.InterstitialAdLoadCallback
 import com.google.android.gms.ads.rewarded.RewardedAd
 import com.google.android.gms.ads.rewarded.RewardedAdLoadCallback
+import com.google.android.gms.ads.rewarded.ServerSideVerificationOptions
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 
 sealed interface AdLoadState {
     data object Idle : AdLoadState
@@ -26,7 +32,8 @@ sealed interface AdLoadState {
 /**
  * Policy-compliant Google AdMob Rewarded & Interstitial Ad Manager.
  * Uses Google's official sample Ad Unit IDs in debug builds and admin-configured
- * production IDs in release builds. Rewarded Ads only grant non-cashable in-app BCP.
+ * production IDs in release builds. Rewarded Ads only grant non-cashable in-app BCP
+ * and attach Server-Side Verification (SSV) custom claim metadata.
  */
 class AdMobManager(private val context: Context) {
 
@@ -45,8 +52,9 @@ class AdMobManager(private val context: Context) {
     fun resolveInterstitialUnitId(configuredId: String): String =
         if (BuildConfig.DEBUG || configuredId.isBlank()) TEST_INTERSTITIAL_ID else configuredId
 
-    fun loadRewardedAd(configuredUnitId: String) {
-        if (_rewardedState.value is AdLoadState.Loading || rewardedAd != null) return
+    fun loadRewardedAd(configuredUnitId: String, forceReload: Boolean = false) {
+        if (!forceReload && (_rewardedState.value is AdLoadState.Loading || rewardedAd != null)) return
+        if (forceReload) rewardedAd = null
         val unitId = resolveRewardedUnitId(configuredUnitId)
         _rewardedState.value = AdLoadState.Loading
 
@@ -71,37 +79,53 @@ class AdMobManager(private val context: Context) {
 
     fun showRewardedAd(
         activity: Activity,
+        userId: String,
         configuredUnitId: String,
-        onEarnedReward: () -> Unit,
+        onEarnedReward: (resolvedUnitId: String, claimId: String) -> Unit,
         onDismissedWithoutReward: () -> Unit,
         onFailedToShow: (String) -> Unit
     ) {
         val ad = rewardedAd
         if (ad == null) {
-            onFailedToShow("Rewarded ad is still loading. Please try again shortly.")
+            onFailedToShow("Rewarded ad is still loading or unavailable. Please tap Reload Ad.")
             loadRewardedAd(configuredUnitId)
             return
         }
 
-        var earned = false
+        val resolvedUnitId = resolveRewardedUnitId(configuredUnitId)
+        val dateKey = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+        val claimId = "ad_${userId}_${dateKey}_${UUID.randomUUID().toString().replace("-", "").take(12)}"
+
+        // Attach AdMob Server-Side Verification metadata for tamper-resistant verification
+        val ssvOptions = ServerSideVerificationOptions.Builder()
+            .setUserId(userId)
+            .setCustomData(claimId)
+            .build()
+        ad.setServerSideVerificationOptions(ssvOptions)
+
+        val earnedGuard = AtomicBoolean(false)
         ad.fullScreenContentCallback = object : FullScreenContentCallback() {
             override fun onAdDismissedFullScreenContent() {
                 rewardedAd = null
                 _rewardedState.value = AdLoadState.Idle
                 loadRewardedAd(configuredUnitId)
-                if (!earned) onDismissedWithoutReward()
+                if (!earnedGuard.get()) {
+                    onDismissedWithoutReward()
+                }
             }
 
             override fun onAdFailedToShowFullScreenContent(error: AdError) {
                 rewardedAd = null
                 _rewardedState.value = AdLoadState.Failed(error.message)
+                loadRewardedAd(configuredUnitId)
                 onFailedToShow(error.message)
             }
         }
 
-        ad.show(activity) {
-            earned = true
-            onEarnedReward()
+        ad.show(activity) { _ ->
+            if (earnedGuard.compareAndSet(false, true)) {
+                onEarnedReward(resolvedUnitId, claimId)
+            }
         }
     }
 

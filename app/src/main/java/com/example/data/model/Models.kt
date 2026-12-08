@@ -25,6 +25,7 @@ enum class TransactionSource {
 }
 enum class TransactionStatus { PENDING, COMPLETED, REVERSED, FAILED }
 enum class SubmissionStatus { PENDING, APPROVED, REJECTED }
+enum class TaskLifecycleStatus { AVAILABLE, PENDING, APPROVED, REJECTED, COMPLETED }
 enum class WithdrawalMethod { UPI, IMPS, BINANCE, USDT, GIFT_CARD }
 enum class WithdrawalStatus {
     REQUESTED, PENDING, UNDER_REVIEW, APPROVED, PAID, REJECTED, CANCELLED, FAILED
@@ -424,3 +425,24 @@ data class LudoSettingsPayload(
     val extraTurnOnCapture: Boolean = true,
     val extraTurnOnSix: Boolean = true
 )
+
+@Serializable
+data class ScratchConfigPayload(
+    val prizes: List<Long> = listOf(5L, 10L, 15L, 20L, 25L, 50L),
+    val revealBeforeClaim: Boolean = true
+)
+
+@Serializable
+data class AppConfigPayload(
+    val maintenanceMode: Boolean = false,
+    val maintenanceMessage: String = "BCP Arena is undergoing scheduled upgrades. Please check back shortly.",
+    val accentThemePreset: String = "OCEAN_BLUE",
+    val checkinEnabled: Boolean = true,
+    val scratchEnabled: Boolean = true,
+    val spinEnabled: Boolean = true,
+    val tasksEnabled: Boolean = true,
+    val adsEnabled: Boolean = true,
+    val withdrawalsEnabled: Boolean = true,
+    val ludoEnabled: Boolean = true
+)
+

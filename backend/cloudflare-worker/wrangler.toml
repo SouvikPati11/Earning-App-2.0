@@ -5,7 +5,7 @@ compatibility_date = "2025-02-01"
 [vars]
 FIREBASE_PROJECT_ID = "lifereset-e709f"
 FIRESTORE_DATABASE_ID = "ai-studio-android-bcparena-88d38fd4-6367-42fe-8cde-0dc154b6ac64"
-BOOTSTRAP_ADMIN_EMAIL = "souvikpatiofficial@gmail.com"
+BOOTSTRAP_ADMIN_EMAIL = "souvikpati22@gmail.com"
 
 # Set sensitive service account fields ONLY via `wrangler secret put`:
 # wrangler secret put GOOGLE_CLIENT_EMAIL

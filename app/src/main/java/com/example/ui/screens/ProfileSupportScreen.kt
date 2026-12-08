@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,8 +22,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.AdminPanelSettings
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.PrivacyTip
 import androidx.compose.material.icons.filled.SupportAgent
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
@@ -33,6 +37,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -57,6 +62,8 @@ import com.example.ui.components.StatusPill
 import com.example.ui.components.formatBcp
 import com.example.ui.components.formatTimestamp
 
+private enum class ProfileLegalDoc { TERMS, PRIVACY }
+
 @Composable
 fun ProfileScreen(
     profileState: UiState<UserProfile?>,
@@ -72,6 +79,7 @@ fun ProfileScreen(
 ) {
     val profile = (profileState as? UiState.Success)?.data
     var editingName by remember(profile?.displayName) { mutableStateOf(profile?.displayName ?: "") }
+    var legalDoc by remember { mutableStateOf<ProfileLegalDoc?>(null) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -82,8 +90,10 @@ fun ProfileScreen(
             Surface(
                 color = MaterialTheme.colorScheme.surface,
                 shape = RoundedCornerShape(22.dp),
-                tonalElevation = 2.dp,
-                modifier = Modifier.fillMaxWidth()
+                tonalElevation = 1.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(22.dp))
             ) {
                 Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -92,7 +102,10 @@ fun ProfileScreen(
                                 model = profile?.photoUrl,
                                 contentDescription = "Profile photo",
                                 contentScale = ContentScale.Crop,
-                                modifier = Modifier.size(64.dp).clip(CircleShape)
+                                modifier = Modifier
+                                    .size(64.dp)
+                                    .clip(CircleShape)
+                                    .border(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.3f), CircleShape)
                             )
                         } else {
                             Box(
@@ -107,7 +120,7 @@ fun ProfileScreen(
                         }
                         Spacer(Modifier.width(14.dp))
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(profile?.displayName ?: "Arena Player", style = MaterialTheme.typography.titleLarge)
+                            Text(profile?.displayName ?: "Student Player", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                             Text(profile?.email ?: "", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Spacer(Modifier.height(4.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -164,8 +177,8 @@ fun ProfileScreen(
                     onClick = onOpenAdminPanel,
                     shape = RoundedCornerShape(16.dp),
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.secondary,
-                        contentColor = MaterialTheme.colorScheme.onSecondary
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
                     ),
                     modifier = Modifier.fillMaxWidth().height(54.dp).testTag("open_admin_panel_button")
                 ) {
@@ -181,16 +194,19 @@ fun ProfileScreen(
                 color = MaterialTheme.colorScheme.surface,
                 shape = RoundedCornerShape(18.dp),
                 tonalElevation = 1.dp,
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(18.dp))
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Appearance & Controls", style = MaterialTheme.typography.titleMedium)
+                    Text("Appearance & Controls", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         ThemePreference.entries.forEach { t ->
                             FilterChip(
                                 selected = preferences.themePreference == t,
                                 onClick = { onSetTheme(t) },
-                                label = { Text(t.name) }
+                                label = { Text(t.name) },
+                                modifier = Modifier.testTag("theme_chip_${t.name.lowercase()}")
                             )
                         }
                     }
@@ -209,6 +225,39 @@ fun ProfileScreen(
                     ) {
                         Text("Haptic & Dice Vibration")
                         Switch(checked = preferences.hapticsEnabled, onCheckedChange = onSetHaptics)
+                    }
+                }
+            }
+        }
+
+        item {
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                shape = RoundedCornerShape(18.dp),
+                tonalElevation = 1.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(18.dp))
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Legal & Transparency", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = { legalDoc = ProfileLegalDoc.TERMS },
+                            modifier = Modifier.weight(1f).testTag("profile_terms_button")
+                        ) {
+                            Icon(Icons.Filled.Description, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Terms of Use")
+                        }
+                        OutlinedButton(
+                            onClick = { legalDoc = ProfileLegalDoc.PRIVACY },
+                            modifier = Modifier.weight(1f).testTag("profile_privacy_button")
+                        ) {
+                            Icon(Icons.Filled.PrivacyTip, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Privacy Policy")
+                        }
                     }
                 }
             }
@@ -241,6 +290,32 @@ fun ProfileScreen(
                 Text("Sign Out", fontWeight = FontWeight.Bold)
             }
         }
+    }
+
+    legalDoc?.let { doc ->
+        AlertDialog(
+            onDismissRequest = { legalDoc = null },
+            title = {
+                Text(if (doc == ProfileLegalDoc.TERMS) "Terms of Service" else "Privacy Policy")
+            },
+            text = {
+                Text(
+                    text = if (doc == ProfileLegalDoc.TERMS) {
+                        "• One verified Google account per student/player; automated farming or multi-account abuse results in suspension.\n\n" +
+                            "• Approved task rewards credit Withdrawal-Eligible BCP. Google AdMob rewarded video points are strictly non-cashable and for in-app entertainment only.\n\n" +
+                            "• Withdrawals require meeting minimum thresholds and admin verification."
+                    } else {
+                        "• BCP Arena authenticates via Google Sign-In and Firebase Authentication.\n\n" +
+                            "• Your profile details, immutable wallet ledger, task submissions, and Ludo match history are stored securely in Firebase Firestore.\n\n" +
+                            "• Private wallet and support records are visible only to you and verified administrators."
+                    },
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { legalDoc = null }) { Text("Close") }
+            }
+        )
     }
 }
 
@@ -281,8 +356,10 @@ fun SupportScreen(
             Surface(
                 color = MaterialTheme.colorScheme.surface,
                 shape = RoundedCornerShape(20.dp),
-                tonalElevation = 2.dp,
-                modifier = Modifier.fillMaxWidth()
+                tonalElevation = 1.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(20.dp))
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -327,11 +404,13 @@ fun SupportScreen(
                     color = MaterialTheme.colorScheme.surface,
                     shape = RoundedCornerShape(16.dp),
                     tonalElevation = 1.dp,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(16.dp))
                 ) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text(req.subject, style = MaterialTheme.typography.titleMedium)
+                            Text(req.subject, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                             StatusPill(
                                 text = req.status,
                                 containerColor = MaterialTheme.colorScheme.secondaryContainer,

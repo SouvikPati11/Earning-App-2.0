@@ -33,7 +33,7 @@ service cloud.firestore {
              'email_verified' in request.auth.token &&
              request.auth.token.email_verified == true &&
              'email' in request.auth.token &&
-             request.auth.token.email == 'souvikpatiofficial@gmail.com';
+             request.auth.token.email == 'souvikpati22@gmail.com';
     }
 
     function isAdmin() {
@@ -96,6 +96,7 @@ service cloud.firestore {
              data.source in ['DAILY_CHECKIN', 'SCRATCH_CARD', 'SPIN_WHEEL', 'TASK_REWARD', 'ADMOB_REWARD', 'WITHDRAWAL', 'LUDO_MATCH', 'ADMIN_ADJUSTMENT', 'CAMPAIGN'] &&
              data.amount is int && data.amount > 0 && data.amount <= 10000000 &&
              data.withdrawableEligible is bool &&
+             (data.source != 'ADMOB_REWARD' || data.withdrawableEligible == false) &&
              data.status in ['PENDING', 'COMPLETED', 'REVERSED', 'FAILED'] &&
              data.description is string && data.description.size() >= 1 && data.description.size() <= 240 &&
              isOptionalString(data, 'referenceId', 128) &&

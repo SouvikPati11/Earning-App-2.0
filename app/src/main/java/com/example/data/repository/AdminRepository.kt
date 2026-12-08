@@ -7,6 +7,7 @@ import com.example.data.model.AdMobSettingsPayload
 import com.example.data.model.AdminRole
 import com.example.data.model.AdminRoleType
 import com.example.data.model.Announcement
+import com.example.data.model.AppConfigPayload
 import com.example.data.model.AppSetting
 import com.example.data.model.AuditLog
 import com.example.data.model.BcpWallet
@@ -23,11 +24,13 @@ import com.example.data.model.TransactionSource
 import com.example.data.model.TransactionStatus
 import com.example.data.model.TransactionType
 import com.example.data.model.UserProfile
+import com.example.data.model.WalletTransaction
 import com.example.data.model.WithdrawalRequest
 import com.example.data.model.WithdrawalSettingsPayload
 import com.example.data.model.WithdrawalStatus
 import com.example.data.remote.BackendClientProvider
 import com.example.data.remote.TrustedNotificationRequest
+import com.example.domain.WalletLedgerPolicy
 import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.DocumentSnapshot
@@ -64,6 +67,22 @@ class AdminRepository(
             snap.toObjects(BcpWallet::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                 .associateBy { it.userId.ifBlank { it.id } }
         }
+
+    fun observeRecentTransactions(limit: Int = 150): Flow<List<WalletTransaction>> =
+        db.collection("transactions").snapshots().map { snap ->
+            snap.toObjects(WalletTransaction::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                .sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+                .take(limit)
+        }
+
+    fun observeUserTransactions(userId: String): Flow<List<WalletTransaction>> =
+        db.collection("transactions")
+            .whereEqualTo("userId", userId)
+            .snapshots()
+            .map { snap ->
+                snap.toObjects(WalletTransaction::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    .sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+            }
 
     fun observeAllTasks(): Flow<List<EarningTask>> =
         db.collection("tasks").snapshots().map { snap ->
@@ -120,6 +139,14 @@ class AdminRepository(
             if (setting != null && setting.payloadJson.isNotBlank()) {
                 try { json.decodeFromString<LudoSettingsPayload>(setting.payloadJson) } catch (_: Exception) { LudoSettingsPayload() }
             } else LudoSettingsPayload()
+        }
+
+    fun observeAppConfig(): Flow<AppConfigPayload> =
+        db.collection("app_settings").document("app_config").snapshots().map { snap ->
+            val setting = snap.toObject(AppSetting::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            if (setting != null && setting.payloadJson.isNotBlank()) {
+                try { json.decodeFromString<AppConfigPayload>(setting.payloadJson) } catch (_: Exception) { AppConfigPayload() }
+            } else AppConfigPayload()
         }
 
     private suspend fun writeAuditLog(
@@ -192,20 +219,26 @@ class AdminRepository(
         withdrawableEligible: Boolean,
         reason: String
     ): Result<Unit> {
-        if (amountBcp <= 0L) return Result.failure(IllegalArgumentException("Amount must be positive."))
-        if (reason.trim().length < 3) return Result.failure(IllegalArgumentException("Mandatory audit reason required."))
+        WalletLedgerPolicy.validateAdminWalletAdjustment(amountBcp, isCredit, withdrawableEligible, reason)
+            .onFailure { return Result.failure(it) }
 
         val walletRef = db.collection("wallets").document(targetUserId)
+        val userRef = db.collection("users").document(targetUserId)
         val idem = "adj_${UUID.randomUUID().toString().replace("-", "").take(14)}"
         val txRef = db.collection("transactions").document("tx_$idem")
 
         return try {
             requireAdminActor()
             db.runTransaction { tx ->
+                // All reads strictly before writes
                 val snap = tx.get(walletRef)
+                val userSnap = tx.get(userRef)
+
                 val eligible = snap.getLong("eligibleBalance") ?: 0L
                 val nonCashable = snap.getLong("nonCashableBalance") ?: 0L
                 val lifetimeEarned = snap.getLong("lifetimeEarned") ?: 0L
+                val pending = snap.getLong("pendingReserved") ?: 0L
+                val lifetimeWithdrawn = snap.getLong("lifetimeWithdrawn") ?: 0L
 
                 val newEligible: Long
                 val newNonCashable: Long
@@ -226,16 +259,43 @@ class AdminRepository(
                 }
                 val newTotal = newEligible + newNonCashable
 
-                tx.update(
-                    walletRef,
-                    mapOf(
-                        "totalBalance" to newTotal,
-                        "eligibleBalance" to newEligible,
-                        "nonCashableBalance" to newNonCashable,
-                        "lifetimeEarned" to newLifetime,
-                        "updatedAt" to FieldValue.serverTimestamp()
+                if (!snap.exists()) {
+                    tx.set(
+                        walletRef,
+                        mapOf(
+                            "userId" to targetUserId,
+                            "totalBalance" to newTotal,
+                            "eligibleBalance" to newEligible,
+                            "nonCashableBalance" to newNonCashable,
+                            "pendingReserved" to pending,
+                            "lifetimeEarned" to newLifetime,
+                            "lifetimeWithdrawn" to lifetimeWithdrawn,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
                     )
-                )
+                } else {
+                    tx.update(
+                        walletRef,
+                        mapOf(
+                            "totalBalance" to newTotal,
+                            "eligibleBalance" to newEligible,
+                            "nonCashableBalance" to newNonCashable,
+                            "lifetimeEarned" to newLifetime,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+
+                if (isCredit && userSnap.exists()) {
+                    val prevEarned = userSnap.getLong("totalBcpEarned") ?: 0L
+                    tx.update(
+                        userRef,
+                        mapOf(
+                            "totalBcpEarned" to prevEarned + amountBcp,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
 
                 tx.set(
                     txRef,
@@ -331,6 +391,24 @@ class AdminRepository(
         }
     }
 
+    suspend fun deleteOrDeactivateTask(taskId: String, permanentDelete: Boolean): Result<Unit> {
+        val ref = db.collection("tasks").document(taskId)
+        return try {
+            requireAdminActor()
+            if (permanentDelete) {
+                ref.delete().await()
+                writeAuditLog("TASK_DELETE", "TASK", taskId, "Permanently deleted task")
+            } else {
+                ref.update(mapOf("active" to false, "updatedAt" to FieldValue.serverTimestamp())).await()
+                writeAuditLog("TASK_DEACTIVATE", "TASK", taskId, "Deactivated task")
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) { throw e } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, ref.path)
+            Result.failure(e)
+        }
+    }
+
     suspend fun reviewTaskSubmission(
         submission: TaskSubmission,
         approve: Boolean,
@@ -339,14 +417,23 @@ class AdminRepository(
         val (adminUid, _) = try { requireAdminActor() } catch (e: Exception) { return Result.failure(e) }
         val subRef = db.collection("task_submissions").document(submission.id)
         val walletRef = db.collection("wallets").document(submission.userId)
+        val userRef = db.collection("users").document(submission.userId)
         val txId = "tx_task_${submission.id}"
         val txRef = db.collection("transactions").document(txId)
 
         return try {
             db.runTransaction { tx ->
+                // Execute ALL reads before ANY writes
                 val subSnap = tx.get(subRef)
+                val existingTx = if (approve) tx.get(txRef) else null
+                val walletSnap = if (approve) tx.get(walletRef) else null
+                val userSnap = if (approve) tx.get(userRef) else null
+
                 if (subSnap.getString("status") != SubmissionStatus.PENDING.name) {
                     throw IllegalStateException("Submission already reviewed.")
+                }
+                if (approve && existingTx?.exists() == true) {
+                    throw IllegalStateException("Reward already credited.")
                 }
 
                 val newStatus = if (approve) SubmissionStatus.APPROVED.name else SubmissionStatus.REJECTED.name
@@ -358,27 +445,55 @@ class AdminRepository(
                 if (reviewNote.isNotBlank()) subUpdate["reviewNote"] = reviewNote.trim().take(300)
                 tx.update(subRef, subUpdate)
 
-                if (approve) {
-                    if (tx.get(txRef).exists()) throw IllegalStateException("Reward already credited.")
-                    val walletSnap = tx.get(walletRef)
+                if (approve && walletSnap != null) {
                     val eligible = walletSnap.getLong("eligibleBalance") ?: 0L
                     val nonCashable = walletSnap.getLong("nonCashableBalance") ?: 0L
                     val lifetimeEarned = walletSnap.getLong("lifetimeEarned") ?: 0L
+                    val pending = walletSnap.getLong("pendingReserved") ?: 0L
+                    val lifetimeWithdrawn = walletSnap.getLong("lifetimeWithdrawn") ?: 0L
 
                     val newEligible = if (submission.withdrawableEligible) eligible + submission.rewardBcp else eligible
                     val newNonCashable = if (!submission.withdrawableEligible) nonCashable + submission.rewardBcp else nonCashable
                     val newTotal = newEligible + newNonCashable
 
-                    tx.update(
-                        walletRef,
-                        mapOf(
-                            "totalBalance" to newTotal,
-                            "eligibleBalance" to newEligible,
-                            "nonCashableBalance" to newNonCashable,
-                            "lifetimeEarned" to lifetimeEarned + submission.rewardBcp,
-                            "updatedAt" to FieldValue.serverTimestamp()
+                    if (!walletSnap.exists()) {
+                        tx.set(
+                            walletRef,
+                            mapOf(
+                                "userId" to submission.userId,
+                                "totalBalance" to newTotal,
+                                "eligibleBalance" to newEligible,
+                                "nonCashableBalance" to newNonCashable,
+                                "pendingReserved" to pending,
+                                "lifetimeEarned" to lifetimeEarned + submission.rewardBcp,
+                                "lifetimeWithdrawn" to lifetimeWithdrawn,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
                         )
-                    )
+                    } else {
+                        tx.update(
+                            walletRef,
+                            mapOf(
+                                "totalBalance" to newTotal,
+                                "eligibleBalance" to newEligible,
+                                "nonCashableBalance" to newNonCashable,
+                                "lifetimeEarned" to lifetimeEarned + submission.rewardBcp,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    }
+
+                    if (userSnap != null && userSnap.exists()) {
+                        val prevEarned = userSnap.getLong("totalBcpEarned") ?: 0L
+                        tx.update(
+                            userRef,
+                            mapOf(
+                                "totalBcpEarned" to prevEarned + submission.rewardBcp,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    }
+
                     tx.set(
                         txRef,
                         mapOf(
@@ -430,16 +545,29 @@ class AdminRepository(
         val wdRef = db.collection("withdrawals").document(request.id)
         val walletRef = db.collection("wallets").document(request.userId)
         val origTxRef = db.collection("transactions").document("tx_${request.idempotencyKey}")
+        val paidKey = "wd_paid_${request.id}"
+        val paidTxRef = db.collection("transactions").document("tx_$paidKey")
+        val relKey = "wd_rel_${request.id}"
+        val relTxRef = db.collection("transactions").document("tx_$relKey")
 
         return try {
             db.runTransaction { tx ->
+                // Execute ALL reads strictly before ANY writes
                 val wdSnap = tx.get(wdRef)
+                val walletSnap = tx.get(walletRef)
+                val origTxSnap = tx.get(origTxRef)
+                val paidTxSnap = if (targetStatus == WithdrawalStatus.PAID) tx.get(paidTxRef) else null
+                val relTxSnap = if (targetStatus == WithdrawalStatus.REJECTED || targetStatus == WithdrawalStatus.FAILED) tx.get(relTxRef) else null
+
                 val current = wdSnap.getString("status") ?: ""
                 if (current in listOf(WithdrawalStatus.PAID.name, WithdrawalStatus.REJECTED.name, WithdrawalStatus.CANCELLED.name)) {
                     throw IllegalStateException("Withdrawal is already in terminal state ($current).")
                 }
                 if (targetStatus == WithdrawalStatus.PAID && paymentReference.trim().length < 2) {
                     throw IllegalArgumentException("Payment reference required when marking PAID.")
+                }
+                if (targetStatus == WithdrawalStatus.PAID && paidTxSnap?.exists() == true) {
+                    throw IllegalStateException("Duplicate payout blocked.")
                 }
 
                 val wdUpdate = mutableMapOf<String, Any>(
@@ -451,17 +579,12 @@ class AdminRepository(
                 if (targetStatus == WithdrawalStatus.PAID) wdUpdate["paidAt"] = FieldValue.serverTimestamp()
                 tx.update(wdRef, wdUpdate)
 
-                val walletSnap = tx.get(walletRef)
                 val eligible = walletSnap.getLong("eligibleBalance") ?: 0L
                 val nonCashable = walletSnap.getLong("nonCashableBalance") ?: 0L
                 val pending = walletSnap.getLong("pendingReserved") ?: 0L
                 val lifetimeWithdrawn = walletSnap.getLong("lifetimeWithdrawn") ?: 0L
 
                 if (targetStatus == WithdrawalStatus.PAID) {
-                    val paidKey = "wd_paid_${request.id}"
-                    val paidTxRef = db.collection("transactions").document("tx_$paidKey")
-                    if (tx.get(paidTxRef).exists()) throw IllegalStateException("Duplicate payout blocked.")
-
                     val newPending = (pending - request.amountBcp).coerceAtLeast(0L)
                     tx.update(
                         walletRef,
@@ -471,7 +594,7 @@ class AdminRepository(
                             "updatedAt" to FieldValue.serverTimestamp()
                         )
                     )
-                    if (tx.get(origTxRef).exists()) {
+                    if (origTxSnap.exists()) {
                         tx.update(origTxRef, mapOf("status" to TransactionStatus.COMPLETED.name, "updatedAt" to FieldValue.serverTimestamp()))
                     }
                     tx.set(
@@ -507,9 +630,7 @@ class AdminRepository(
                         )
                     )
                 } else if (targetStatus == WithdrawalStatus.REJECTED || targetStatus == WithdrawalStatus.FAILED) {
-                    val relKey = "wd_rel_${request.id}"
-                    val relTxRef = db.collection("transactions").document("tx_$relKey")
-                    if (!tx.get(relTxRef).exists()) {
+                    if (relTxSnap?.exists() == false) {
                         val newEligible = eligible + request.amountBcp
                         val newTotal = newEligible + nonCashable
                         val newPending = (pending - request.amountBcp).coerceAtLeast(0L)
@@ -522,7 +643,7 @@ class AdminRepository(
                                 "updatedAt" to FieldValue.serverTimestamp()
                             )
                         )
-                        if (tx.get(origTxRef).exists()) {
+                        if (origTxSnap.exists()) {
                             tx.update(origTxRef, mapOf("status" to TransactionStatus.REVERSED.name, "updatedAt" to FieldValue.serverTimestamp()))
                         }
                         tx.set(
@@ -557,7 +678,7 @@ class AdminRepository(
                 "Withdrawal ${targetStatus.name}",
                 when (targetStatus) {
                     WithdrawalStatus.PAID -> "Your ${request.amountBcp} BCP withdrawal is PAID (Ref: $paymentReference)."
-                    WithdrawalStatus.REJECTED -> "Withdrawal rejected; ${request.amountBcp} BCP returned to wallet. ${adminNote}"
+                    WithdrawalStatus.REJECTED -> "Withdrawal rejected; ${request.amountBcp} BCP returned to wallet. $adminNote"
                     else -> "Status updated to ${targetStatus.name}."
                 },
                 cat,
@@ -600,10 +721,13 @@ class AdminRepository(
         saveSetting("withdrawal", json.encodeToString(settings), "Updated withdrawal rails and exchange rates")
 
     suspend fun saveAdMobSettings(settings: AdMobSettingsPayload): Result<Unit> =
-        saveSetting("admob", json.encodeToString(settings), "Updated AdMob configuration")
+        saveSetting("admob", json.encodeToString(settings), "Updated AdMob configuration (non-cashable locked)")
 
     suspend fun saveLudoSettings(settings: LudoSettingsPayload): Result<Unit> =
         saveSetting("ludo", json.encodeToString(settings), "Updated Ludo game rules & modes")
+
+    suspend fun saveAppConfig(config: AppConfigPayload): Result<Unit> =
+        saveSetting("app_config", json.encodeToString(config), "Updated App Config (maintenance=${config.maintenanceMode}, theme=${config.accentThemePreset})")
 
     private suspend fun saveSetting(key: String, payloadJson: String, auditReason: String): Result<Unit> {
         val (adminUid, _) = try { requireAdminActor() } catch (e: Exception) { return Result.failure(e) }

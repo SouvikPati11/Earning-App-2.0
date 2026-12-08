@@ -22,10 +22,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.ArrowOutward
 import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -37,16 +39,24 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.R
 import com.example.data.model.BcpWallet
+import com.example.ui.theme.EmeraldBright
+import com.example.ui.theme.GoldAccent
+import com.example.ui.theme.IndigoAccentDark
+import com.example.ui.theme.WalletNavyEnd
+import com.example.ui.theme.WalletNavyMid
+import com.example.ui.theme.WalletNavyStart
 import com.google.android.gms.ads.AdRequest
 import com.google.android.gms.ads.AdSize
 import com.google.android.gms.ads.AdView
@@ -68,12 +78,13 @@ fun BcpWalletHeroCard(
     wallet: BcpWallet,
     onEarnClick: () -> Unit,
     onWithdrawClick: () -> Unit,
+    onHistoryClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val motionEnabled = rememberMotionEnabled()
     val animatedTotal by animateIntAsState(
         targetValue = wallet.totalBalance.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt(),
-        animationSpec = tween(durationMillis = if (motionEnabled) 650 else 0),
+        animationSpec = tween(durationMillis = if (motionEnabled) 600 else 0),
         label = "wallet_balance_count"
     )
     val displayTotal = if (wallet.totalBalance > Int.MAX_VALUE) {
@@ -88,25 +99,22 @@ fun BcpWalletHeroCard(
     Box(
         modifier = modifier
             .fillMaxWidth()
+            .shadow(10.dp, RoundedCornerShape(26.dp), ambientColor = WalletNavyMid.copy(alpha = 0.25f))
             .clip(RoundedCornerShape(26.dp))
             .background(
                 Brush.linearGradient(
-                    colors = listOf(
-                        Color(0xFF0C1A36),
-                        Color(0xFF0B322E),
-                        Color(0xFF151F3E)
-                    )
+                    colors = listOf(WalletNavyStart, WalletNavyMid, WalletNavyEnd)
                 )
             )
             .border(
-                1.dp,
-                Brush.linearGradient(
+                width = 1.dp,
+                brush = Brush.linearGradient(
                     colors = listOf(
-                        Color(0xFF00D084).copy(alpha = 0.55f),
-                        Color(0xFFF5B700).copy(alpha = 0.38f)
+                        Color.White.copy(alpha = 0.22f),
+                        EmeraldBright.copy(alpha = 0.45f)
                     )
                 ),
-                RoundedCornerShape(26.dp)
+                shape = RoundedCornerShape(26.dp)
             )
             .padding(20.dp)
     ) {
@@ -119,37 +127,52 @@ fun BcpWalletHeroCard(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
                         modifier = Modifier
-                            .size(38.dp)
-                            .clip(CircleShape)
-                            .background(Color(0xFF00D084).copy(alpha = 0.2f)),
+                            .size(40.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color.White.copy(alpha = 0.14f)),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.Filled.AccountBalanceWallet,
                             contentDescription = "BCP Wallet",
-                            tint = Color(0xFF00D084),
-                            modifier = Modifier.size(20.dp)
+                            tint = EmeraldBright,
+                            modifier = Modifier.size(22.dp)
                         )
                     }
-                    Spacer(Modifier.width(10.dp))
+                    Spacer(Modifier.width(12.dp))
                     Column {
                         Text(
-                            text = "BCP WALLET",
+                            text = "BCP STUDENT WALLET",
                             style = MaterialTheme.typography.labelMedium,
-                            color = Color(0xFF9FB0CF)
+                            color = Color(0xFFBFDBFE)
                         )
                         Text(
-                            text = "Single Unified Ledger",
+                            text = "Auditable Unified Ledger",
                             style = MaterialTheme.typography.bodyMedium,
-                            color = Color(0xFFE2E8F0)
+                            color = Color.White.copy(alpha = 0.88f)
                         )
                     }
                 }
-                StatusPill(
-                    text = "VERIFIED",
-                    containerColor = Color(0xFF00D084).copy(alpha = 0.18f),
-                    contentColor = Color(0xFF6EF7C5)
-                )
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (onHistoryClick != null) {
+                        IconButton(
+                            onClick = onHistoryClick,
+                            modifier = Modifier.testTag("hero_history_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.History,
+                                contentDescription = "Transaction History",
+                                tint = Color(0xFFE0E7FF)
+                            )
+                        }
+                    }
+                    StatusPill(
+                        text = "VERIFIED",
+                        containerColor = EmeraldBright.copy(alpha = 0.22f),
+                        contentColor = Color(0xFFA7F3D0)
+                    )
+                }
             }
 
             Spacer(Modifier.height(18.dp))
@@ -165,7 +188,8 @@ fun BcpWalletHeroCard(
                 Text(
                     text = "BCP",
                     style = MaterialTheme.typography.titleLarge,
-                    color = Color(0xFFF5B700),
+                    color = GoldAccent,
+                    fontWeight = FontWeight.Bold,
                     modifier = Modifier.padding(bottom = 6.dp)
                 )
             }
@@ -177,21 +201,21 @@ fun BcpWalletHeroCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 WalletMetricChip(
-                    label = "Eligible",
+                    label = "Withdrawable",
                     value = "${formatBcp(wallet.eligibleBalance)} BCP",
-                    accent = Color(0xFF00D084),
+                    accent = EmeraldBright,
                     modifier = Modifier.weight(1f)
                 )
                 WalletMetricChip(
-                    label = "Noncashable",
+                    label = "In-App Bonus",
                     value = "${formatBcp(wallet.nonCashableBalance)} BCP",
-                    accent = Color(0xFFF5B700),
+                    accent = GoldAccent,
                     modifier = Modifier.weight(1f)
                 )
                 WalletMetricChip(
                     label = "Reserved",
                     value = "${formatBcp(wallet.pendingReserved)} BCP",
-                    accent = Color(0xFF818CF8),
+                    accent = IndigoAccentDark,
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -207,8 +231,8 @@ fun BcpWalletHeroCard(
                     interactionSource = earnInteraction,
                     shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = Color(0xFF00D084),
-                        contentColor = Color(0xFF032318)
+                        containerColor = EmeraldBright,
+                        contentColor = Color(0xFF022C22)
                     ),
                     modifier = Modifier
                         .weight(1f)
@@ -224,7 +248,10 @@ fun BcpWalletHeroCard(
                     onClick = onWithdrawClick,
                     interactionSource = withdrawInteraction,
                     shape = RoundedCornerShape(14.dp),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        contentColor = Color.White,
+                        containerColor = Color.White.copy(alpha = 0.08f)
+                    ),
                     modifier = Modifier
                         .weight(1f)
                         .height(48.dp)
@@ -248,7 +275,7 @@ private fun WalletMetricChip(
     modifier: Modifier = Modifier
 ) {
     Surface(
-        color = Color.White.copy(alpha = 0.08f),
+        color = Color.White.copy(alpha = 0.10f),
         shape = RoundedCornerShape(12.dp),
         modifier = modifier
     ) {
@@ -256,8 +283,9 @@ private fun WalletMetricChip(
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelSmall,
-                color = Color(0xFFA3B1CC),
-                maxLines = 1
+                color = Color(0xFFCBD5E1),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
             Spacer(Modifier.height(2.dp))
             Text(
@@ -265,7 +293,8 @@ private fun WalletMetricChip(
                 style = MaterialTheme.typography.labelLarge,
                 color = accent,
                 fontWeight = FontWeight.Bold,
-                maxLines = 1
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }
@@ -288,6 +317,8 @@ fun StatusPill(
             style = MaterialTheme.typography.labelSmall,
             color = contentColor,
             fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
         )
     }
@@ -309,7 +340,8 @@ fun SectionHeader(
             Text(
                 text = title,
                 style = MaterialTheme.typography.titleLarge,
-                color = MaterialTheme.colorScheme.onBackground
+                color = MaterialTheme.colorScheme.onBackground,
+                fontWeight = FontWeight.Bold
             )
             if (!subtitle.isNullOrBlank()) {
                 Text(
@@ -334,9 +366,15 @@ fun StudentTipBanner(
     modifier: Modifier = Modifier
 ) {
     Surface(
-        color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.55f),
+        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.42f),
         shape = RoundedCornerShape(18.dp),
-        modifier = modifier.fillMaxWidth()
+        modifier = modifier
+            .fillMaxWidth()
+            .border(
+                1.dp,
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                RoundedCornerShape(18.dp)
+            )
     ) {
         Row(
             modifier = Modifier.padding(14.dp),
@@ -346,13 +384,13 @@ fun StudentTipBanner(
                 modifier = Modifier
                     .size(36.dp)
                     .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.tertiary.copy(alpha = 0.2f)),
+                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = Icons.Filled.Lightbulb,
                     contentDescription = "Student Tip",
-                    tint = MaterialTheme.colorScheme.tertiary,
+                    tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(20.dp)
                 )
             }
@@ -361,13 +399,14 @@ fun StudentTipBanner(
                 Text(
                     text = title,
                     style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onTertiaryContainer
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface
                 )
                 Spacer(Modifier.height(2.dp))
                 Text(
                     text = tip,
                     style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.88f)
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }
@@ -381,9 +420,12 @@ fun EmptyStateCard(
     showArtwork: Boolean = false
 ) {
     Surface(
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+        color = MaterialTheme.colorScheme.surface,
         shape = RoundedCornerShape(20.dp),
-        modifier = Modifier.fillMaxWidth()
+        tonalElevation = 1.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(20.dp))
     ) {
         Column(
             modifier = Modifier.padding(20.dp),
@@ -404,6 +446,7 @@ fun EmptyStateCard(
             Text(
                 text = title,
                 style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onSurface
             )
             Spacer(Modifier.height(6.dp))
@@ -424,7 +467,7 @@ fun AdMobBannerBar(
 ) {
     if (!enabled) return
     Surface(
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
         shape = RoundedCornerShape(12.dp),
         modifier = modifier.fillMaxWidth()
     ) {

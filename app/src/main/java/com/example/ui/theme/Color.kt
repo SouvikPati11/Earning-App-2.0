@@ -2,44 +2,64 @@ package com.example.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// Brand & Accent Tokens (Student Fintech + Competitive Arena Palette)
-val EmeraldPrimary = Color(0xFF00D084)
-val EmeraldLight = Color(0xFF059669)
-val EmeraldContainerDark = Color(0xFF073B2B)
-val EmeraldContainerLight = Color(0xFFD1FAE5)
+// Brand & Accent Tokens (Modern Student Fintech + Premium Rewards)
+// Primary Cobalt / Royal Blue
+val BrandBlueLight = Color(0xFF2563EB)
+val BrandBlueDark = Color(0xFF60A5FA)
+val BrandBlueContainerLight = Color(0xFFDBEAFE)
+val BrandBlueContainerDark = Color(0xFF172554)
 
-val GoldAccent = Color(0xFFF5B700)
-val GoldContainerDark = Color(0xFF3E2D00)
-val GoldContainerLight = Color(0xFFFEF3C7)
-
-val IndigoAccent = Color(0xFF6366F1)
-val IndigoContainerDark = Color(0xFF1D2452)
+// Indigo Accent
+val IndigoAccent = Color(0xFF4F46E5)
+val IndigoAccentDark = Color(0xFF818CF8)
 val IndigoContainerLight = Color(0xFFE0E7FF)
+val IndigoContainerDark = Color(0xFF1E1B4B)
 
-val CoralDanger = Color(0xFFF43F5E)
-val CoralContainerDark = Color(0xFF4C1121)
+// Verified Emerald (Positive rewards / completion)
+val EmeraldPrimary = Color(0xFF059669)
+val EmeraldLight = Color(0xFF059669)
+val EmeraldBright = Color(0xFF10B981)
+val EmeraldContainerLight = Color(0xFFD1FAE5)
+val EmeraldContainerDark = Color(0xFF064E3B)
+
+// Warm Amber / Gold (Points & streaks)
+val GoldAccent = Color(0xFFF59E0B)
+val GoldDeepLight = Color(0xFFD97706)
+val GoldContainerLight = Color(0xFFFEF3C7)
+val GoldContainerDark = Color(0xFF451A03)
+
+// Rose / Coral Danger
+val CoralDanger = Color(0xFFE11D48)
+val CoralBright = Color(0xFFFB7185)
 val CoralContainerLight = Color(0xFFFFE4E6)
+val CoralContainerDark = Color(0xFF4C0519)
 
-// Dark Surfaces (Refined Slate-Navy Depth)
-val DarkBackground = Color(0xFF080D1A)
-val DarkSurface = Color(0xFF11192C)
-val DarkSurfaceVariant = Color(0xFF1A2540)
-val DarkSurfaceElevated = Color(0xFF233152)
-val DarkOutline = Color(0xFF314063)
-val DarkOnBackground = Color(0xFFF8FAFC)
-val DarkOnSurfaceVariant = Color(0xFFA3B1CC)
-
-// Light Surfaces (Crisp Campus Fintech Daylight)
-val LightBackground = Color(0xFFF4F7FC)
+// Crisp Light Surfaces (Default Theme — Daylight Fintech)
+val LightBackground = Color(0xFFF8FAFC)
 val LightSurface = Color(0xFFFFFFFF)
-val LightSurfaceVariant = Color(0xFFE9EFF8)
-val LightSurfaceElevated = Color(0xFFF1F5FB)
-val LightOutline = Color(0xFFCBD5E1)
+val LightSurfaceVariant = Color(0xFFF1F5F9)
+val LightSurfaceElevated = Color(0xFFEFF6FF)
+val LightOutline = Color(0xFFE2E8F0)
+val LightOutlineStrong = Color(0xFFCBD5E1)
 val LightOnBackground = Color(0xFF0F172A)
 val LightOnSurfaceVariant = Color(0xFF475569)
+
+// Refined Dark Surfaces
+val DarkBackground = Color(0xFF090E1A)
+val DarkSurface = Color(0xFF111827)
+val DarkSurfaceVariant = Color(0xFF1E293B)
+val DarkSurfaceElevated = Color(0xFF263349)
+val DarkOutline = Color(0xFF334155)
+val DarkOnBackground = Color(0xFFF8FAFC)
+val DarkOnSurfaceVariant = Color(0xFF94A3B8)
+
+// Wallet Card Navy Surface (Crisp fintech card gradient in both Light & Dark)
+val WalletNavyStart = Color(0xFF0F172A)
+val WalletNavyMid = Color(0xFF1E3A8A)
+val WalletNavyEnd = Color(0xFF312E81)
 
 // Ludo Player Jewel Tokens
 val LudoRed = Color(0xFFE11D48)
 val LudoGreen = Color(0xFF10B981)
 val LudoYellow = Color(0xFFF59E0B)
-val LudoBlue = Color(0xFF3B82F6)
+val LudoBlue = Color(0xFF2563EB)

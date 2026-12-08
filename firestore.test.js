@@ -11,7 +11,7 @@ const PROJECT_ID = process.env.GCP_PROJECT || "demo-no-project";
 const ALICE_UID = "alice_uid_123";
 const BOB_UID = "bob_uid_456";
 const ADMIN_UID = "admin_uid_001";
-const ADMIN_EMAIL = "souvikpatiofficial@gmail.com";
+const ADMIN_EMAIL = "souvikpati22@gmail.com";
 
 const [emulatorHost, emulatorPortStr] = (
   process.env.FIRESTORE_EMULATOR_HOST || "127.0.0.1:8085"
@@ -261,6 +261,23 @@ test("Single BCP Wallet invariants, AdMob non-cashable enforcement, and ledger q
     })
   );
 
+  // ADMOB_REWARD transaction claiming withdrawableEligible=true must be rejected
+  await assertFails(
+    alice.collection("transactions").doc("tx_ad_bad").set({
+      userId: ALICE_UID,
+      type: "CREDIT",
+      source: "ADMOB_REWARD",
+      amount: 20,
+      withdrawableEligible: true,
+      status: "COMPLETED",
+      description: "Invalid withdrawable ad reward",
+      idempotencyKey: "ad_bad_1",
+      balanceAfter: 40,
+      createdAt: pastDate(900),
+      updatedAt: pastDate(900),
+    })
+  );
+
   // Filtered query succeeds, unfiltered fails, cross-user fails
   await assertSucceeds(
     alice.collection("transactions").where("userId", "==", ALICE_UID).get()
@@ -444,4 +461,64 @@ test("Ludo room visibility, active player move authorization, and leaderboard", 
       updatedAt: pastDate(1000),
     })
   );
+});
+
+test("App Config and Task edit/delete admin enforcement", async () => {
+  const alice = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const admin = testEnv.authenticatedContext(ADMIN_UID, {
+    email: ADMIN_EMAIL,
+    email_verified: true,
+  }).firestore();
+  const ts = pastDate(3000);
+
+  // Regular user cannot update app_config
+  await assertFails(
+    alice.collection("app_settings").doc("app_config").set({
+      settingKey: "app_config",
+      payloadJson: '{"maintenanceMode":true}',
+      updatedBy: ALICE_UID,
+      updatedAt: ts,
+    })
+  );
+
+  // Admin writes app_config and Alice can read it
+  await assertSucceeds(
+    admin.collection("app_settings").doc("app_config").set({
+      settingKey: "app_config",
+      payloadJson: '{"maintenanceMode":false,"accentThemePreset":"OCEAN_BLUE"}',
+      updatedBy: ADMIN_UID,
+      updatedAt: ts,
+    })
+  );
+  await assertSucceeds(alice.collection("app_settings").doc("app_config").get());
+
+  // Admin creates, updates, and deletes task; user denied
+  await assertSucceeds(
+    admin.collection("tasks").doc("task_edit_1").set({
+      title: "Original Task",
+      description: "Desc",
+      instructions: "Instr",
+      category: "QUIZ",
+      rewardBcp: 50,
+      withdrawableEligible: true,
+      active: true,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertFails(alice.collection("tasks").doc("task_edit_1").delete());
+  await assertSucceeds(
+    admin.collection("tasks").doc("task_edit_1").update({
+      title: "Updated Task",
+      description: "Desc",
+      instructions: "Instr",
+      category: "QUIZ",
+      rewardBcp: 75,
+      withdrawableEligible: true,
+      active: false,
+      createdAt: ts,
+      updatedAt: pastDate(1000),
+    })
+  );
+  await assertSucceeds(admin.collection("tasks").doc("task_edit_1").delete());
 });

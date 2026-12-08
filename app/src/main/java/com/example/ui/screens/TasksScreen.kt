@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -18,6 +19,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Assignment
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -43,38 +45,58 @@ import androidx.compose.ui.unit.dp
 import com.example.core.UiState
 import com.example.data.model.EarningTask
 import com.example.data.model.SubmissionStatus
+import com.example.data.model.TaskLifecycleStatus
 import com.example.data.model.TaskSubmission
+import com.example.domain.TaskFilterLogic
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.ShimmerPlaceholder
 import com.example.ui.components.StatusPill
 import com.example.ui.components.formatTimestamp
+import com.example.ui.theme.EmeraldPrimary
 
 private enum class TaskFilter(val label: String) {
     AVAILABLE("Available"),
     PENDING("Pending"),
     APPROVED("Approved"),
     REJECTED("Rejected"),
-    ALL_HISTORY("All Submissions")
+    COMPLETED("Completed")
 }
 
 @Composable
 fun TasksScreen(
     tasksState: UiState<List<EarningTask>>,
     submissions: List<TaskSubmission>,
+    tasksEnabled: Boolean = true,
+    inFlightActions: Set<String> = emptySet(),
     onSubmitTask: (EarningTask, String, String, String, () -> Unit) -> Unit
 ) {
     var selectedFilter by remember { mutableStateOf(TaskFilter.AVAILABLE) }
     var activeTask by remember { mutableStateOf<EarningTask?>(null) }
     val uriHandler = LocalUriHandler.current
 
-    val tasks = (tasksState as? UiState.Success)?.data ?: emptyList()
-    val filteredSubmissions = when (selectedFilter) {
-        TaskFilter.PENDING -> submissions.filter { it.status == SubmissionStatus.PENDING.name }
-        TaskFilter.APPROVED -> submissions.filter { it.status == SubmissionStatus.APPROVED.name }
-        TaskFilter.REJECTED -> submissions.filter { it.status == SubmissionStatus.REJECTED.name }
-        TaskFilter.ALL_HISTORY -> submissions
-        TaskFilter.AVAILABLE -> emptyList()
+    val allTasks = (tasksState as? UiState.Success)?.data ?: emptyList()
+
+    val availableTasks = remember(allTasks, submissions) {
+        allTasks.filter { task ->
+            val status = TaskFilterLogic.classifyTaskStatus(task.id, submissions)
+            status == TaskLifecycleStatus.AVAILABLE || status == TaskLifecycleStatus.REJECTED
+        }
+    }
+    val completedTasks = remember(allTasks, submissions) {
+        allTasks.filter { task ->
+            TaskFilterLogic.classifyTaskStatus(task.id, submissions) == TaskLifecycleStatus.COMPLETED
+        }
+    }
+
+    val pendingSubmissions = remember(submissions) {
+        submissions.filter { it.status == SubmissionStatus.PENDING.name }
+    }
+    val approvedSubmissions = remember(submissions) {
+        submissions.filter { it.status == SubmissionStatus.APPROVED.name }
+    }
+    val rejectedSubmissions = remember(submissions) {
+        submissions.filter { it.status == SubmissionStatus.REJECTED.name }
     }
 
     LazyColumn(
@@ -87,15 +109,30 @@ fun TasksScreen(
                 title = "Tasks & Missions",
                 subtitle = "Verified tasks reward withdrawal-eligible BCP"
             )
+            if (!tasksEnabled) {
+                Spacer(Modifier.height(8.dp))
+                Surface(
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "Task submissions are temporarily paused by Admin.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.padding(12.dp)
+                    )
+                }
+            }
             Spacer(Modifier.height(10.dp))
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(TaskFilter.entries) { filter ->
                     val count = when (filter) {
-                        TaskFilter.AVAILABLE -> tasks.size
-                        TaskFilter.PENDING -> submissions.count { it.status == SubmissionStatus.PENDING.name }
-                        TaskFilter.APPROVED -> submissions.count { it.status == SubmissionStatus.APPROVED.name }
-                        TaskFilter.REJECTED -> submissions.count { it.status == SubmissionStatus.REJECTED.name }
-                        TaskFilter.ALL_HISTORY -> submissions.size
+                        TaskFilter.AVAILABLE -> availableTasks.size
+                        TaskFilter.PENDING -> pendingSubmissions.size
+                        TaskFilter.APPROVED -> approvedSubmissions.size
+                        TaskFilter.REJECTED -> rejectedSubmissions.size
+                        TaskFilter.COMPLETED -> completedTasks.size.coerceAtLeast(approvedSubmissions.size)
                     }
                     FilterChip(
                         selected = selectedFilter == filter,
@@ -107,145 +144,130 @@ fun TasksScreen(
             }
         }
 
-        if (selectedFilter == TaskFilter.AVAILABLE) {
-            if (tasksState is UiState.Loading) {
-                items(3) { ShimmerPlaceholder(height = 120.dp) }
-            } else if (tasks.isEmpty()) {
-                item {
-                    EmptyStateCard(
-                        title = "No Active Tasks",
-                        message = "Admins can create sponsored tasks in the Admin Panel. Approved submissions credit your BCP Wallet automatically."
-                    )
-                }
-            } else {
-                items(tasks, key = { it.id }) { task ->
-                    Surface(
-                        color = MaterialTheme.colorScheme.surface,
-                        shape = RoundedCornerShape(18.dp),
-                        tonalElevation = 2.dp,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { activeTask = task }
-                            .testTag("task_card_${task.id}")
-                    ) {
-                        Column(modifier = Modifier.padding(16.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                StatusPill(
-                                    text = task.category,
-                                    containerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                                    contentColor = MaterialTheme.colorScheme.onTertiaryContainer
-                                )
-                                StatusPill(
-                                    text = "+${task.rewardBcp} BCP",
-                                    containerColor = MaterialTheme.colorScheme.primaryContainer,
-                                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer
-                                )
-                            }
-                            Spacer(Modifier.height(10.dp))
-                            Text(task.title, style = MaterialTheme.typography.titleLarge)
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                text = task.description,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Spacer(Modifier.height(10.dp))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = if (task.withdrawableEligible) "Withdrawal Eligible" else "In-App Bonus",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.secondary
-                                )
-                                Button(
-                                    onClick = { activeTask = task },
-                                    shape = RoundedCornerShape(12.dp)
+        when (selectedFilter) {
+            TaskFilter.AVAILABLE -> {
+                if (tasksState is UiState.Loading) {
+                    items(3) { ShimmerPlaceholder(height = 120.dp) }
+                } else if (availableTasks.isEmpty()) {
+                    item {
+                        EmptyStateCard(
+                            title = "No Open Tasks Available",
+                            message = "All current missions are completed or under review. Check Completed or Pending tabs for updates."
+                        )
+                    }
+                } else {
+                    items(availableTasks, key = { it.id }) { task ->
+                        val lifecycleStatus = TaskFilterLogic.classifyTaskStatus(task.id, submissions)
+                        val wasRejected = lifecycleStatus == TaskLifecycleStatus.REJECTED
+                        Surface(
+                            color = MaterialTheme.colorScheme.surface,
+                            shape = RoundedCornerShape(18.dp),
+                            tonalElevation = 1.dp,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(18.dp))
+                                .clickable(enabled = tasksEnabled) { activeTask = task }
+                                .testTag("task_card_${task.id}")
+                        ) {
+                            Column(modifier = Modifier.padding(16.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text("View & Submit")
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        StatusPill(
+                                            text = task.category,
+                                            containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                                            contentColor = MaterialTheme.colorScheme.onTertiaryContainer
+                                        )
+                                        if (wasRejected) {
+                                            StatusPill(
+                                                text = "RETRY ALLOWED",
+                                                containerColor = MaterialTheme.colorScheme.errorContainer,
+                                                contentColor = MaterialTheme.colorScheme.onErrorContainer
+                                            )
+                                        }
+                                    }
+                                    StatusPill(
+                                        text = "+${task.rewardBcp} BCP",
+                                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                    )
+                                }
+                                Spacer(Modifier.height(10.dp))
+                                Text(task.title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    text = task.description,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Spacer(Modifier.height(10.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = if (task.withdrawableEligible) "Withdrawal Eligible" else "In-App Bonus",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = EmeraldPrimary,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Button(
+                                        onClick = { activeTask = task },
+                                        enabled = tasksEnabled,
+                                        shape = RoundedCornerShape(12.dp)
+                                    ) {
+                                        Text(if (wasRejected) "Resubmit" else "View & Submit")
+                                    }
                                 }
                             }
                         }
                     }
                 }
             }
-        } else {
-            if (filteredSubmissions.isEmpty()) {
-                item {
-                    EmptyStateCard(
-                        title = "No ${selectedFilter.label} Submissions",
-                        message = "Complete available tasks to track review progress, approvals, or feedback here."
-                    )
-                }
-            } else {
-                items(filteredSubmissions, key = { it.id }) { sub ->
-                    val (bg, fg) = when (sub.status) {
-                        SubmissionStatus.APPROVED.name -> MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.onPrimaryContainer
-                        SubmissionStatus.REJECTED.name -> MaterialTheme.colorScheme.errorContainer to MaterialTheme.colorScheme.onErrorContainer
-                        else -> MaterialTheme.colorScheme.secondaryContainer to MaterialTheme.colorScheme.onSecondaryContainer
+
+            TaskFilter.COMPLETED -> {
+                if (approvedSubmissions.isEmpty()) {
+                    item {
+                        EmptyStateCard(
+                            title = "No Completed Tasks Yet",
+                            message = "Once an admin approves your task submission, it moves here as Completed & Credited and cannot be re-submitted."
+                        )
                     }
-                    Surface(
-                        color = MaterialTheme.colorScheme.surface,
-                        shape = RoundedCornerShape(16.dp),
-                        tonalElevation = 1.dp,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(sub.taskTitle, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                                StatusPill(text = sub.status, containerColor = bg, contentColor = fg)
-                            }
-                            Text("Answer: ${sub.answerText}", style = MaterialTheme.typography.bodyMedium)
-                            if (sub.referenceNumber.isNotBlank()) {
-                                Text("Ref: ${sub.referenceNumber}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                            if (sub.reviewNote.isNotBlank()) {
-                                Surface(
-                                    color = if (sub.status == SubmissionStatus.REJECTED.name) {
-                                        MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f)
-                                    } else {
-                                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
-                                    },
-                                    shape = RoundedCornerShape(10.dp),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(10.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Filled.Info,
-                                            contentDescription = null,
-                                            tint = if (sub.status == SubmissionStatus.REJECTED.name) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
-                                        )
-                                        Spacer(Modifier.width(8.dp))
-                                        Text(
-                                            text = if (sub.status == SubmissionStatus.REJECTED.name) {
-                                                "Rejection Reason: ${sub.reviewNote}"
-                                            } else {
-                                                "Admin Note: ${sub.reviewNote}"
-                                            },
-                                            style = MaterialTheme.typography.bodyMedium
-                                        )
-                                    }
-                                }
-                            }
-                            Text(
-                                text = "+${sub.rewardBcp} BCP • ${formatTimestamp(sub.createdAt)}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
+                } else {
+                    items(approvedSubmissions, key = { it.id }) { sub ->
+                        SubmissionCard(sub = sub, completedBanner = true)
+                    }
+                }
+            }
+
+            else -> {
+                val filteredSubmissions = when (selectedFilter) {
+                    TaskFilter.PENDING -> pendingSubmissions
+                    TaskFilter.APPROVED -> approvedSubmissions
+                    TaskFilter.REJECTED -> rejectedSubmissions
+                    else -> emptyList()
+                }
+                if (filteredSubmissions.isEmpty()) {
+                    item {
+                        EmptyStateCard(
+                            title = "No ${selectedFilter.label} Submissions",
+                            message = "Complete available tasks to track review progress, approvals, or rejection notes here."
+                        )
+                    }
+                } else {
+                    items(filteredSubmissions, key = { it.id }) { sub ->
+                        val matchingTask = allTasks.firstOrNull { it.id == sub.taskId }
+                        SubmissionCard(
+                            sub = sub,
+                            completedBanner = sub.status == SubmissionStatus.APPROVED.name,
+                            onRetryRejected = if (sub.status == SubmissionStatus.REJECTED.name && matchingTask != null && TaskFilterLogic.canSubmitTask(matchingTask, submissions).isSuccess && tasksEnabled) {
+                                { activeTask = matchingTask }
+                            } else null
+                        )
                     }
                 }
             }
@@ -256,9 +278,10 @@ fun TasksScreen(
         var answer by remember { mutableStateOf("") }
         var refNumber by remember { mutableStateOf("") }
         var proofUrl by remember { mutableStateOf("") }
+        val isSubmitting = "task_${task.id}" in inFlightActions
 
         AlertDialog(
-            onDismissRequest = { activeTask = null },
+            onDismissRequest = { if (!isSubmitting) activeTask = null },
             title = {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Filled.Assignment, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
@@ -314,16 +337,115 @@ fun TasksScreen(
                             selectedFilter = TaskFilter.PENDING
                         }
                     },
+                    enabled = !isSubmitting,
                     modifier = Modifier.testTag("submit_task_confirm_button")
                 ) {
-                    Text("Submit (+${task.rewardBcp} BCP)", fontWeight = FontWeight.Bold)
+                    Text(
+                        text = if (isSubmitting) "Submitting..." else "Submit (+${task.rewardBcp} BCP)",
+                        fontWeight = FontWeight.Bold
+                    )
                 }
             },
             dismissButton = {
-                TextButton(onClick = { activeTask = null }) {
+                TextButton(onClick = { activeTask = null }, enabled = !isSubmitting) {
                     Text("Cancel")
                 }
             }
         )
+    }
+}
+
+@Composable
+private fun SubmissionCard(
+    sub: TaskSubmission,
+    completedBanner: Boolean,
+    onRetryRejected: (() -> Unit)? = null
+) {
+    val (bg, fg) = when (sub.status) {
+        SubmissionStatus.APPROVED.name -> MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.onPrimaryContainer
+        SubmissionStatus.REJECTED.name -> MaterialTheme.colorScheme.errorContainer to MaterialTheme.colorScheme.onErrorContainer
+        else -> MaterialTheme.colorScheme.secondaryContainer to MaterialTheme.colorScheme.onSecondaryContainer
+    }
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(16.dp),
+        tonalElevation = 1.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(16.dp))
+    ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(sub.taskTitle, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                StatusPill(text = sub.status, containerColor = bg, contentColor = fg)
+            }
+            if (completedBanner) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = EmeraldPrimary)
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = "Completed & Credited (+${sub.rewardBcp} BCP)",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = EmeraldPrimary,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+            Text("Answer: ${sub.answerText}", style = MaterialTheme.typography.bodyMedium)
+            if (sub.referenceNumber.isNotBlank()) {
+                Text("Ref: ${sub.referenceNumber}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            if (sub.reviewNote.isNotBlank()) {
+                Surface(
+                    color = if (sub.status == SubmissionStatus.REJECTED.name) {
+                        MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f)
+                    } else {
+                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Info,
+                            contentDescription = null,
+                            tint = if (sub.status == SubmissionStatus.REJECTED.name) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = if (sub.status == SubmissionStatus.REJECTED.name) {
+                                "Rejection Reason: ${sub.reviewNote}"
+                            } else {
+                                "Admin Note: ${sub.reviewNote}"
+                            },
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                    }
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "+${sub.rewardBcp} BCP • ${formatTimestamp(sub.createdAt)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (onRetryRejected != null) {
+                    OutlinedButton(onClick = onRetryRejected) {
+                        Text("Resubmit")
+                    }
+                }
+            }
+        }
     }
 }

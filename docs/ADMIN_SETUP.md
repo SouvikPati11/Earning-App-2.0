@@ -3,7 +3,7 @@
 Only verified administrators may access **Admin Panel** controls and admin-scoped Firestore queries.
 
 ## First-Admin Bootstrap Procedure
-1. A verified bootstrap admin email (`souvikpatiofficial@gmail.com`) is configured in:
+1. A verified bootstrap admin email (`souvikpati22@gmail.com`) is configured in:
    - `/firestore.rules` (`isBootstrapAdmin()` checks BOTH `request.auth.token.email_verified == true` AND matching lowercase email).
    - `AuthRepository.kt` (`BOOTSTRAP_ADMIN_EMAIL`).
    - `backend/cloudflare-worker/wrangler.toml` (`BOOTSTRAP_ADMIN_EMAIL`).

@@ -5,6 +5,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -39,6 +40,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.example.core.UserPreferences
@@ -57,7 +59,7 @@ fun NotificationsScreen(
     onMarkRead: (String) -> Unit,
     onMarkAllRead: () -> Unit,
     onDeepLink: (String) -> Unit,
-    onUpdatePrefs: (Boolean?, Boolean?, Boolean?, Boolean?) -> Unit
+    onUpdatePrefs: (Boolean?, Boolean?, Boolean?, Boolean?, Boolean?) -> Unit
 ) {
     val context = LocalContext.current
     var permissionGranted by remember {
@@ -83,7 +85,7 @@ fun NotificationsScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Notifications", style = MaterialTheme.typography.headlineMedium)
+                    Text("Notifications", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
                     Text("${notifications.count { !it.read }} unread alerts", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 if (notifications.any { !it.read }) {
@@ -110,8 +112,8 @@ fun NotificationsScreen(
                         Icon(Icons.Filled.NotificationsActive, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                         Spacer(Modifier.width(10.dp))
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Enable Push Alerts", style = MaterialTheme.typography.titleMedium)
-                            Text("Stay notified on task approvals, withdrawals, and Ludo invites.", style = MaterialTheme.typography.bodyMedium)
+                            Text("Enable Push Alerts", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                            Text("Stay notified on check-in streaks, task approvals, withdrawals, and Ludo invites.", style = MaterialTheme.typography.bodyMedium)
                         }
                         Button(onClick = { permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }) {
                             Text("Allow")
@@ -127,21 +129,23 @@ fun NotificationsScreen(
                 Surface(
                     color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
                     shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.25f), RoundedCornerShape(16.dp))
                 ) {
                     Row(modifier = Modifier.padding(14.dp), verticalAlignment = Alignment.Top) {
-                        Icon(Icons.Filled.Campaign, contentDescription = null, tint = MaterialTheme.colorScheme.secondary)
+                        Icon(Icons.Filled.Campaign, contentDescription = null, tint = MaterialTheme.colorScheme.onSecondaryContainer)
                         Spacer(Modifier.width(10.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Text(ann.title, style = MaterialTheme.typography.titleMedium)
+                                Text(ann.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                                 StatusPill(
                                     text = ann.priority,
                                     containerColor = MaterialTheme.colorScheme.secondary.copy(alpha = 0.2f),
-                                    contentColor = MaterialTheme.colorScheme.secondary
+                                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer
                                 )
                             }
                             Spacer(Modifier.height(4.dp))
@@ -167,9 +171,10 @@ fun NotificationsScreen(
                 Surface(
                     color = if (notif.read) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f),
                     shape = RoundedCornerShape(16.dp),
-                    tonalElevation = if (notif.read) 1.dp else 3.dp,
+                    tonalElevation = if (notif.read) 1.dp else 2.dp,
                     modifier = Modifier
                         .fillMaxWidth()
+                        .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(16.dp))
                         .clickable {
                             if (!notif.read) onMarkRead(notif.id)
                             if (notif.deepLinkRoute.isNotBlank()) onDeepLink(notif.deepLinkRoute)
@@ -181,7 +186,7 @@ fun NotificationsScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(notif.title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                            Text(notif.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                             if (!notif.read) {
                                 StatusPill(
                                     text = "NEW",
@@ -204,13 +209,26 @@ fun NotificationsScreen(
                 color = MaterialTheme.colorScheme.surface,
                 shape = RoundedCornerShape(18.dp),
                 tonalElevation = 1.dp,
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(18.dp))
             ) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    PrefToggleRow("Rewards & Task Reviews", preferences.notifyRewards) { onUpdatePrefs(it, null, null, null) }
-                    PrefToggleRow("Withdrawals & Payouts", preferences.notifyWithdrawals) { onUpdatePrefs(null, it, null, null) }
-                    PrefToggleRow("Ludo Invites & Matches", preferences.notifyLudo) { onUpdatePrefs(null, null, it, null) }
-                    PrefToggleRow("Admin Announcements", preferences.notifyAnnouncements) { onUpdatePrefs(null, null, null, it) }
+                    PrefToggleRow("Daily Check-in Reminders", preferences.notifyCheckinReminders, "pref_checkin_reminders") {
+                        onUpdatePrefs(null, null, null, null, it)
+                    }
+                    PrefToggleRow("Rewards & Task Reviews", preferences.notifyRewards, "pref_rewards") {
+                        onUpdatePrefs(it, null, null, null, null)
+                    }
+                    PrefToggleRow("Withdrawals & Payouts", preferences.notifyWithdrawals, "pref_withdrawals") {
+                        onUpdatePrefs(null, it, null, null, null)
+                    }
+                    PrefToggleRow("Ludo Invites & Matches", preferences.notifyLudo, "pref_ludo") {
+                        onUpdatePrefs(null, null, it, null, null)
+                    }
+                    PrefToggleRow("Admin Announcements", preferences.notifyAnnouncements, "pref_announcements") {
+                        onUpdatePrefs(null, null, null, it, null)
+                    }
                 }
             }
         }
@@ -218,13 +236,13 @@ fun NotificationsScreen(
 }
 
 @Composable
-private fun PrefToggleRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+private fun PrefToggleRow(label: String, checked: Boolean, tag: String, onChange: (Boolean) -> Unit) {
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(label, style = MaterialTheme.typography.bodyLarge)
-        Switch(checked = checked, onCheckedChange = onChange)
+        Switch(checked = checked, onCheckedChange = onChange, modifier = Modifier.testTag(tag))
     }
 }

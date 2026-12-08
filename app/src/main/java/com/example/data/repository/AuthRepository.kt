@@ -209,6 +209,6 @@ class AuthRepository(
     }
 
     companion object {
-        const val BOOTSTRAP_ADMIN_EMAIL = "souvikpatiofficial@gmail.com"
+        const val BOOTSTRAP_ADMIN_EMAIL = com.example.domain.AdminAccessPolicy.BOOTSTRAP_ADMIN_EMAIL
     }
 }

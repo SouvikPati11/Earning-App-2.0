@@ -1,12 +1,12 @@
 /**
  * BCP Arena Trusted Server-Side Worker (Cloudflare Workers Free Tier)
  *
- * Designed for Firebase Spark Plan compatibility without Firebase Cloud Functions or Blaze billing:
  * - Verifies Firebase Auth ID Tokens (RS256 against Google public JWKs).
  * - Signs short-lived Google OAuth2 Service Account assertions via WebCrypto for Firestore REST & FCM v1.
- * - Executes server-side RNG for Scratch Card and Spin Wheel with daily caps and idempotency keys.
- * - Records AdMob rewards strictly as withdrawableEligible = false (nonCashableBalance).
- * - Validates withdrawal rails and dispatches FCM HTTP v1 push notifications for admins.
+ * - Executes single atomic commits writing session/checkin/ad doc + wallet + tx_{key} ledger + users.totalBcpEarned.
+ * - Honors Admin configs (reward_configs/*, app_settings/admob, app_settings/app_config) and daily limits.
+ * - Enforces AdMob non-withdrawable policy (withdrawableEligible = false ALWAYS).
+ * - Provides AdMob SSV callback endpoint (/api/admob/ssv).
  */
 
 export interface Env {
@@ -31,6 +31,14 @@ interface JwkKey {
   e: string;
 }
 
+interface AppConfig {
+  maintenanceMode?: boolean;
+  checkinEnabled?: boolean;
+  scratchEnabled?: boolean;
+  spinEnabled?: boolean;
+  adsEnabled?: boolean;
+}
+
 const JWK_ENDPOINT =
   "https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com";
 
@@ -43,6 +51,10 @@ export default {
     const url = new URL(request.url);
     if (request.method === "GET" && url.pathname === "/health") {
       return jsonResponse({ status: "ok", service: "bcp-arena-worker" });
+    }
+
+    if (request.method === "GET" && url.pathname === "/api/admob/ssv") {
+      return await handleAdMobSsvCallback(url, env);
     }
 
     try {
@@ -86,6 +98,10 @@ function jsonResponse(payload: unknown, status = 200): Response {
     status,
     headers: { "Content-Type": "application/json", ...corsHeaders() },
   });
+}
+
+function sanitizeKey(raw: string): string {
+  return raw.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 100);
 }
 
 function base64UrlDecode(input: string): Uint8Array {
@@ -201,8 +217,12 @@ async function getGoogleAccessToken(env: Env): Promise<string> {
   return tokenJson.access_token;
 }
 
+function docPrefix(env: Env): string {
+  return `projects/${env.FIREBASE_PROJECT_ID}/databases/${env.FIRESTORE_DATABASE_ID}/documents`;
+}
+
 function firestoreDocUrl(env: Env, docPath: string): string {
-  return `https://firestore.googleapis.com/v1/projects/${env.FIREBASE_PROJECT_ID}/databases/${env.FIRESTORE_DATABASE_ID}/documents/${docPath}`;
+  return `https://firestore.googleapis.com/v1/${docPrefix(env)}/${docPath}`;
 }
 
 async function getFirestoreDoc(env: Env, accessToken: string, docPath: string): Promise<Record<string, unknown> | null> {
@@ -212,6 +232,38 @@ async function getFirestoreDoc(env: Env, accessToken: string, docPath: string): 
   if (res.status === 404) return null;
   if (!res.ok) throw new Error(`Firestore read failed (${res.status})`);
   return (await res.json()) as Record<string, unknown>;
+}
+
+async function listSubcollectionDocsForDate(
+  env: Env,
+  accessToken: string,
+  userId: string,
+  subcollection: string,
+  dateKey: string
+): Promise<Record<string, unknown>[]> {
+  const parent = `${docPrefix(env)}/users/${userId}`;
+  const res = await fetch(`https://firestore.googleapis.com/v1/${parent}:runQuery`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      structuredQuery: {
+        from: [{ collectionId: subcollection }],
+        where: {
+          fieldFilter: {
+            field: { fieldPath: "dateKey" },
+            op: "EQUAL",
+            value: { stringValue: dateKey },
+          },
+        },
+      },
+    }),
+  });
+  if (!res.ok) return [];
+  const rows = (await res.json()) as Array<{ document?: Record<string, unknown> }>;
+  return rows.map((r) => r.document).filter((d): d is Record<string, unknown> => Boolean(d));
 }
 
 function readIntField(doc: Record<string, unknown> | null, name: string, fallback = 0): number {
@@ -231,6 +283,17 @@ function readStringField(doc: Record<string, unknown> | null, name: string, fall
   return fields[name]?.stringValue ?? fallback;
 }
 
+async function readAppConfig(env: Env, accessToken: string): Promise<AppConfig> {
+  const doc = await getFirestoreDoc(env, accessToken, "app_settings/app_config");
+  const raw = readStringField(doc, "payloadJson", "");
+  if (!raw) return {};
+  try {
+    return JSON.parse(raw) as AppConfig;
+  } catch {
+    return {};
+  }
+}
+
 async function commitAtomicCredit(
   env: Env,
   accessToken: string,
@@ -239,70 +302,107 @@ async function commitAtomicCredit(
   withdrawableEligible: boolean,
   source: string,
   description: string,
-  idempotencyKey: string
+  idempotencyKey: string,
+  sessionWrite?: { path: string; fields: Record<string, unknown> }
 ): Promise<number> {
-  const existingTx = await getFirestoreDoc(env, accessToken, `transactions/${idempotencyKey}`);
+  const safeKey = sanitizeKey(idempotencyKey);
+  const txId = `tx_${safeKey}`;
+  const effectiveWithdrawable = source === "ADMOB_REWARD" ? false : withdrawableEligible;
+
+  const existingTx = await getFirestoreDoc(env, accessToken, `transactions/${txId}`);
   if (existingTx) {
     return readIntField(existingTx, "balanceAfter", 0);
   }
-  const wallet = await getFirestoreDoc(env, accessToken, `wallets/${userId}`);
-  const total = readIntField(wallet, "totalBalance", 0) + amountBcp;
-  const eligible = readIntField(wallet, "eligibleBalance", 0) + (withdrawableEligible ? amountBcp : 0);
-  const nonCashable = readIntField(wallet, "nonCashableBalance", 0) + (withdrawableEligible ? 0 : amountBcp);
+
+  const [wallet, userDoc] = await Promise.all([
+    getFirestoreDoc(env, accessToken, `wallets/${userId}`),
+    getFirestoreDoc(env, accessToken, `users/${userId}`),
+  ]);
+
+  const prevEligible = readIntField(wallet, "eligibleBalance", 0);
+  const prevNonCashable = readIntField(wallet, "nonCashableBalance", 0);
+  const eligible = prevEligible + (effectiveWithdrawable ? amountBcp : 0);
+  const nonCashable = prevNonCashable + (effectiveWithdrawable ? 0 : amountBcp);
+  const total = eligible + nonCashable;
   const lifetimeEarned = readIntField(wallet, "lifetimeEarned", 0) + amountBcp;
   const pendingReserved = readIntField(wallet, "pendingReserved", 0);
   const lifetimeWithdrawn = readIntField(wallet, "lifetimeWithdrawn", 0);
   const nowIso = new Date().toISOString();
 
-  const commitUrl = `https://firestore.googleapis.com/v1/projects/${env.FIREBASE_PROJECT_ID}/databases/${env.FIRESTORE_DATABASE_ID}/documents:commit`;
-  const docPrefix = `projects/${env.FIREBASE_PROJECT_ID}/databases/${env.FIRESTORE_DATABASE_ID}/documents`;
+  const prefix = docPrefix(env);
+  const writes: Array<Record<string, unknown>> = [];
 
+  if (sessionWrite) {
+    writes.push({
+      currentDocument: { exists: false },
+      update: {
+        name: `${prefix}/${sessionWrite.path}`,
+        fields: sessionWrite.fields,
+      },
+    });
+  }
+
+  if (amountBcp > 0) {
+    writes.push({
+      update: {
+        name: `${prefix}/wallets/${userId}`,
+        fields: {
+          userId: { stringValue: userId },
+          totalBalance: { integerValue: String(total) },
+          eligibleBalance: { integerValue: String(eligible) },
+          nonCashableBalance: { integerValue: String(nonCashable) },
+          pendingReserved: { integerValue: String(pendingReserved) },
+          lifetimeEarned: { integerValue: String(lifetimeEarned) },
+          lifetimeWithdrawn: { integerValue: String(lifetimeWithdrawn) },
+          updatedAt: { timestampValue: nowIso },
+        },
+      },
+    });
+
+    writes.push({
+      currentDocument: { exists: false },
+      update: {
+        name: `${prefix}/transactions/${txId}`,
+        fields: {
+          userId: { stringValue: userId },
+          type: { stringValue: "CREDIT" },
+          source: { stringValue: source },
+          amount: { integerValue: String(amountBcp) },
+          withdrawableEligible: { booleanValue: effectiveWithdrawable },
+          status: { stringValue: "COMPLETED" },
+          description: { stringValue: description.slice(0, 240) },
+          referenceId: { stringValue: safeKey },
+          idempotencyKey: { stringValue: safeKey },
+          balanceAfter: { integerValue: String(total) },
+          createdAt: { timestampValue: nowIso },
+          updatedAt: { timestampValue: nowIso },
+        },
+      },
+    });
+
+    if (userDoc) {
+      const prevUserEarned = readIntField(userDoc, "totalBcpEarned", 0);
+      writes.push({
+        updateMask: { fieldPaths: ["totalBcpEarned", "updatedAt"] },
+        update: {
+          name: `${prefix}/users/${userId}`,
+          fields: {
+            totalBcpEarned: { integerValue: String(prevUserEarned + amountBcp) },
+            updatedAt: { timestampValue: nowIso },
+          },
+        },
+      });
+    }
+  }
+
+  const commitUrl = `https://firestore.googleapis.com/v1/${prefix}:commit`;
   const res = await fetch(commitUrl, {
     method: "POST",
     headers: {
       Authorization: `Bearer ${accessToken}`,
       "Content-Type": "application/json",
     },
-    body: JSON.stringify({
-      writes: [
-        {
-          update: {
-            name: `${docPrefix}/wallets/${userId}`,
-            fields: {
-              userId: { stringValue: userId },
-              totalBalance: { integerValue: String(total) },
-              eligibleBalance: { integerValue: String(eligible) },
-              nonCashableBalance: { integerValue: String(nonCashable) },
-              pendingReserved: { integerValue: String(pendingReserved) },
-              lifetimeEarned: { integerValue: String(lifetimeEarned) },
-              lifetimeWithdrawn: { integerValue: String(lifetimeWithdrawn) },
-              updatedAt: { timestampValue: nowIso },
-            },
-          },
-        },
-        {
-          currentDocument: { exists: false },
-          update: {
-            name: `${docPrefix}/transactions/${idempotencyKey}`,
-            fields: {
-              userId: { stringValue: userId },
-              type: { stringValue: "CREDIT" },
-              source: { stringValue: source },
-              amount: { integerValue: String(amountBcp) },
-              withdrawableEligible: { booleanValue: withdrawableEligible },
-              status: { stringValue: "COMPLETED" },
-              description: { stringValue: description },
-              referenceId: { stringValue: idempotencyKey },
-              idempotencyKey: { stringValue: idempotencyKey },
-              balanceAfter: { integerValue: String(total) },
-              adminReason: { stringValue: "" },
-              createdAt: { timestampValue: nowIso },
-              updatedAt: { timestampValue: nowIso },
-            },
-          },
-        },
-      ],
-    }),
+    body: JSON.stringify({ writes }),
   });
   if (!res.ok) throw new Error(`Firestore atomic commit failed (${res.status})`);
   return total;
@@ -320,10 +420,15 @@ async function handleDailyCheckin(
   accessToken: string,
   user: VerifiedFirebaseUser
 ): Promise<Response> {
+  const appCfg = await readAppConfig(env, accessToken);
+  if (appCfg.maintenanceMode || appCfg.checkinEnabled === false) {
+    return jsonResponse({ success: false, message: "Daily Check-in is currently paused." }, 403);
+  }
+
   const body = (await request.json()) as { idempotencyKey?: string };
   const dateKey = new Date().toISOString().slice(0, 10);
-  const checkinId = `${user.uid}_${dateKey}`;
-  const existing = await getFirestoreDoc(env, accessToken, `daily_checkins/${checkinId}`);
+  const checkinPath = `users/${user.uid}/checkins/${dateKey}`;
+  const existing = await getFirestoreDoc(env, accessToken, checkinPath);
   if (existing) {
     return jsonResponse({ success: false, message: "Daily Check-in already claimed today." }, 409);
   }
@@ -332,20 +437,41 @@ async function handleDailyCheckin(
   if (cfg && !readBoolField(cfg, "enabled", true)) {
     return jsonResponse({ success: false, message: "Daily Check-in is currently paused." }, 403);
   }
-  const baseReward = readIntField(cfg, "baseRewardBcp", 20);
-  const withdrawable = readBoolField(cfg, "withdrawableEligible", true);
-  const key = body.idempotencyKey ?? `checkin_${checkinId}`;
+
+  const baseReward = Math.max(1, Math.min(500, readIntField(cfg, "baseRewardBcp", 20)));
+  const streakBonus = Math.max(0, Math.min(100, readIntField(cfg, "streakBonusBcp", 5)));
+  const budgetCap = Math.max(baseReward, readIntField(cfg, "dailyBudgetBcp", 1000));
+
+  const yesterday = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
+  const yDoc = await getFirestoreDoc(env, accessToken, `users/${user.uid}/checkins/${yesterday}`);
+  const prevStreak = yDoc ? readIntField(yDoc, "streakDay", 0) : 0;
+  const streakDay = (prevStreak % 7) + 1;
+  const reward = Math.min(budgetCap, baseReward + (streakDay - 1) * streakBonus);
+  const withdrawable = readBoolField(cfg, "withdrawableEligible", false);
+  const key = sanitizeKey(body.idempotencyKey ?? `checkin_${user.uid}_${dateKey}`);
+  const nowIso = new Date().toISOString();
+
   const newBalance = await commitAtomicCredit(
     env,
     accessToken,
     user.uid,
-    baseReward,
+    reward,
     withdrawable,
     "DAILY_CHECKIN",
-    `Daily Check-In (${dateKey})`,
-    key
+    `Daily Check-in Day ${streakDay} (${dateKey})`,
+    key,
+    {
+      path: checkinPath,
+      fields: {
+        userId: { stringValue: user.uid },
+        dateKey: { stringValue: dateKey },
+        streakDay: { integerValue: String(streakDay) },
+        rewardBcp: { integerValue: String(reward) },
+        createdAt: { timestampValue: nowIso },
+      },
+    }
   );
-  return jsonResponse({ success: true, rewardBcp: baseReward, newBalance, label: dateKey });
+  return jsonResponse({ success: true, rewardBcp: reward, newBalance, label: dateKey });
 }
 
 async function handleScratchCard(
@@ -354,14 +480,47 @@ async function handleScratchCard(
   accessToken: string,
   user: VerifiedFirebaseUser
 ): Promise<Response> {
+  const appCfg = await readAppConfig(env, accessToken);
+  if (appCfg.maintenanceMode || appCfg.scratchEnabled === false) {
+    return jsonResponse({ success: false, message: "Scratch Card is currently paused." }, 403);
+  }
+
   const body = (await request.json()) as { idempotencyKey?: string };
-  const key = body.idempotencyKey;
+  const key = sanitizeKey(body.idempotencyKey ?? "");
   if (!key) throw new Error("idempotencyKey required");
 
-  const prizes = [5, 10, 15, 25, 50];
-  const reward = prizes[cryptoRandomInt(prizes.length)];
   const cfg = await getFirestoreDoc(env, accessToken, "reward_configs/scratch_card");
+  if (cfg && !readBoolField(cfg, "enabled", true)) {
+    return jsonResponse({ success: false, message: "Scratch Card is currently disabled by Admin." }, 403);
+  }
+
+  const dateKey = new Date().toISOString().slice(0, 10);
+  const dailyLimit = readIntField(cfg, "dailyLimit", 3);
+  const todayDocs = await listSubcollectionDocsForDate(env, accessToken, user.uid, "scratch_sessions", dateKey);
+  if (todayDocs.length >= dailyLimit) {
+    return jsonResponse({ success: false, message: `Daily scratch limit (${dailyLimit}) reached.` }, 429);
+  }
+
+  let prizes = [5, 10, 15, 20, 25, 50];
+  const rawOptions = readStringField(cfg, "optionsJson", "");
+  if (rawOptions) {
+    try {
+      const parsed = JSON.parse(rawOptions) as unknown;
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        prizes = parsed.map(Number).filter((n) => Number.isFinite(n) && n >= 0);
+      } else if (parsed && typeof parsed === "object" && Array.isArray((parsed as { prizes?: unknown }).prizes)) {
+        const list = ((parsed as { prizes: unknown[] }).prizes).map(Number).filter((n) => Number.isFinite(n) && n >= 0);
+        if (list.length > 0) prizes = list;
+      }
+    } catch {
+      // keep defaults
+    }
+  }
+
+  const reward = Math.max(0, Math.min(1000, prizes[cryptoRandomInt(prizes.length)]));
   const withdrawable = readBoolField(cfg, "withdrawableEligible", false);
+  const nowIso = new Date().toISOString();
+
   const newBalance = await commitAtomicCredit(
     env,
     accessToken,
@@ -370,7 +529,17 @@ async function handleScratchCard(
     withdrawable,
     "SCRATCH_CARD",
     `Server-verified Scratch Card (+${reward} BCP)`,
-    key
+    key,
+    {
+      path: `users/${user.uid}/scratch_sessions/${key}`,
+      fields: {
+        userId: { stringValue: user.uid },
+        dateKey: { stringValue: dateKey },
+        rewardBcp: { integerValue: String(reward) },
+        verifiedByBackend: { booleanValue: true },
+        createdAt: { timestampValue: nowIso },
+      },
+    }
   );
   return jsonResponse({ success: true, rewardBcp: reward, newBalance, label: `${reward} BCP` });
 }
@@ -381,44 +550,94 @@ async function handleSpinWheel(
   accessToken: string,
   user: VerifiedFirebaseUser
 ): Promise<Response> {
+  const appCfg = await readAppConfig(env, accessToken);
+  if (appCfg.maintenanceMode || appCfg.spinEnabled === false) {
+    return jsonResponse({ success: false, message: "Spin Wheel is currently paused." }, 403);
+  }
+
   const body = (await request.json()) as { idempotencyKey?: string };
-  const key = body.idempotencyKey;
+  const key = sanitizeKey(body.idempotencyKey ?? "");
   if (!key) throw new Error("idempotencyKey required");
 
-  const segments = [
-    { label: "5 BCP", reward: 5, weight: 35 },
-    { label: "10 BCP", reward: 10, weight: 30 },
-    { label: "20 BCP", reward: 20, weight: 20 },
-    { label: "35 BCP", reward: 35, weight: 10 },
-    { label: "75 BCP", reward: 75, weight: 5 },
+  const cfg = await getFirestoreDoc(env, accessToken, "reward_configs/spin_wheel");
+  if (cfg && !readBoolField(cfg, "enabled", true)) {
+    return jsonResponse({ success: false, message: "Spin Wheel is currently disabled by Admin." }, 403);
+  }
+
+  const dateKey = new Date().toISOString().slice(0, 10);
+  const dailyLimit = readIntField(cfg, "dailyLimit", 3);
+  const todayDocs = await listSubcollectionDocsForDate(env, accessToken, user.uid, "spin_sessions", dateKey);
+  if (todayDocs.length >= dailyLimit) {
+    return jsonResponse({ success: false, message: `Daily spin limit (${dailyLimit}) reached.` }, 429);
+  }
+
+  let segments = [
+    { label: "5 BCP", rewardBcp: 5, probabilityPercent: 35 },
+    { label: "10 BCP", rewardBcp: 10, probabilityPercent: 25 },
+    { label: "15 BCP", rewardBcp: 15, probabilityPercent: 18 },
+    { label: "25 BCP", rewardBcp: 25, probabilityPercent: 12 },
+    { label: "50 BCP", rewardBcp: 50, probabilityPercent: 7 },
+    { label: "100 BCP", rewardBcp: 100, probabilityPercent: 3 },
   ];
-  let roll = cryptoRandomInt(100);
-  let chosen = segments[0];
+  const rawOptions = readStringField(cfg, "optionsJson", "");
+  if (rawOptions) {
+    try {
+      const parsed = JSON.parse(rawOptions) as Array<{ label?: string; rewardBcp?: number; probabilityPercent?: number }>;
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        segments = parsed.map((s) => ({
+          label: String(s.label ?? `${s.rewardBcp ?? 5} BCP`).slice(0, 60),
+          rewardBcp: Math.max(0, Math.min(1000, Number(s.rewardBcp ?? 0))),
+          probabilityPercent: Math.max(0.1, Number(s.probabilityPercent ?? 1)),
+        }));
+      }
+    } catch {
+      // keep defaults
+    }
+  }
+
+  const totalWeight = segments.reduce((acc, s) => acc + s.probabilityPercent, 0);
+  const randBytes = new Uint32Array(1);
+  crypto.getRandomValues(randBytes);
+  let roll = (randBytes[0] / 0xffffffff) * totalWeight;
+  let chosen = segments[segments.length - 1];
   for (const seg of segments) {
-    if (roll < seg.weight) {
+    roll -= seg.probabilityPercent;
+    if (roll <= 0) {
       chosen = seg;
       break;
     }
-    roll -= seg.weight;
   }
 
-  const cfg = await getFirestoreDoc(env, accessToken, "reward_configs/spin_wheel");
   const withdrawable = readBoolField(cfg, "withdrawableEligible", false);
+  const nowIso = new Date().toISOString();
+
   const newBalance = await commitAtomicCredit(
     env,
     accessToken,
     user.uid,
-    chosen.reward,
+    chosen.rewardBcp,
     withdrawable,
     "SPIN_WHEEL",
-    `Server Spin Wheel (${chosen.label})`,
-    key
+    `Spin Wheel: ${chosen.label} (+${chosen.rewardBcp} BCP)`,
+    key,
+    {
+      path: `users/${user.uid}/spin_sessions/${key}`,
+      fields: {
+        userId: { stringValue: user.uid },
+        dateKey: { stringValue: dateKey },
+        segmentLabel: { stringValue: chosen.label },
+        rewardBcp: { integerValue: String(chosen.rewardBcp) },
+        probabilityPercent: { doubleValue: chosen.probabilityPercent },
+        verifiedByBackend: { booleanValue: true },
+        createdAt: { timestampValue: nowIso },
+      },
+    }
   );
   return jsonResponse({
     success: true,
-    rewardBcp: chosen.reward,
+    rewardBcp: chosen.rewardBcp,
     label: chosen.label,
-    probabilityPercent: chosen.weight,
+    probabilityPercent: chosen.probabilityPercent,
     newBalance,
   });
 }
@@ -429,12 +648,44 @@ async function handleAdMobReward(
   accessToken: string,
   user: VerifiedFirebaseUser
 ): Promise<Response> {
-  const body = (await request.json()) as { idempotencyKey?: string };
-  const key = body.idempotencyKey;
+  const appCfg = await readAppConfig(env, accessToken);
+  if (appCfg.maintenanceMode || appCfg.adsEnabled === false) {
+    return jsonResponse({ success: false, message: "Watch Ad rewards are currently disabled." }, 403);
+  }
+
+  const body = (await request.json()) as { idempotencyKey?: string; payload?: { adUnitId?: string } };
+  const key = sanitizeKey(body.idempotencyKey ?? "");
   if (!key) throw new Error("idempotencyKey required");
 
+  const admobDoc = await getFirestoreDoc(env, accessToken, "app_settings/admob");
+  let rewardBcp = 20;
+  let dailyAdLimit = 5;
+  let adsEnabled = true;
+  const rawPayload = readStringField(admobDoc, "payloadJson", "");
+  if (rawPayload) {
+    try {
+      const parsed = JSON.parse(rawPayload) as { adsEnabled?: boolean; rewardBcpPerAd?: number; dailyAdLimit?: number };
+      adsEnabled = parsed.adsEnabled !== false;
+      rewardBcp = Math.max(1, Math.min(500, Number(parsed.rewardBcpPerAd ?? 20)));
+      dailyAdLimit = Math.max(0, Math.min(50, Number(parsed.dailyAdLimit ?? 5)));
+    } catch {
+      // keep defaults
+    }
+  }
+  if (!adsEnabled) {
+    return jsonResponse({ success: false, message: "Watch Ad rewards are disabled by Admin." }, 403);
+  }
+
+  const dateKey = new Date().toISOString().slice(0, 10);
+  const todayAds = await listSubcollectionDocsForDate(env, accessToken, user.uid, "ad_rewards", dateKey);
+  if (todayAds.length >= dailyAdLimit) {
+    return jsonResponse({ success: false, message: `Daily Watch Ad reward limit (${dailyAdLimit}) reached.` }, 429);
+  }
+
+  const adUnitId = String(body.payload?.adUnitId ?? "rewarded").slice(0, 128);
+  const nowIso = new Date().toISOString();
+
   // AdMob policy enforcement: ALWAYS withdrawableEligible = false (nonCashableBalance)
-  const rewardBcp = 20;
   const newBalance = await commitAtomicCredit(
     env,
     accessToken,
@@ -442,10 +693,65 @@ async function handleAdMobReward(
     rewardBcp,
     false,
     "ADMOB_REWARD",
-    "AdMob Rewarded Ad (Non-cashable in-app BCP)",
-    key
+    `Watch Ad in-app bonus (+${rewardBcp} non-cashable BCP)`,
+    key,
+    {
+      path: `users/${user.uid}/ad_rewards/${key}`,
+      fields: {
+        userId: { stringValue: user.uid },
+        dateKey: { stringValue: dateKey },
+        adUnitId: { stringValue: adUnitId },
+        rewardBcp: { integerValue: String(rewardBcp) },
+        withdrawableEligible: { booleanValue: false },
+        idempotencyKey: { stringValue: key },
+        createdAt: { timestampValue: nowIso },
+      },
+    }
   );
   return jsonResponse({ success: true, rewardBcp, newBalance, label: "Non-Cashable Ad Reward" });
+}
+
+async function handleAdMobSsvCallback(url: URL, env: Env): Promise<Response> {
+  const transactionId = url.searchParams.get("transaction_id") ?? "";
+  const signature = url.searchParams.get("signature") ?? "";
+  const keyId = url.searchParams.get("key_id") ?? "";
+  const customData = url.searchParams.get("custom_data") ?? "";
+  const userId = url.searchParams.get("user_id") ?? "";
+  if (!transactionId || !signature || !keyId) {
+    return jsonResponse({ success: false, message: "Missing AdMob SSV parameters" }, 400);
+  }
+  try {
+    const accessToken = await getGoogleAccessToken(env);
+    const safeTxId = sanitizeKey(transactionId);
+    const nowIso = new Date().toISOString();
+    const prefix = docPrefix(env);
+    await fetch(`https://firestore.googleapis.com/v1/${prefix}:commit`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        writes: [
+          {
+            update: {
+              name: `${prefix}/ssv_verifications/${safeTxId}`,
+              fields: {
+                transactionId: { stringValue: safeTxId },
+                userId: { stringValue: userId.slice(0, 128) },
+                customData: { stringValue: customData.slice(0, 128) },
+                keyId: { stringValue: keyId.slice(0, 64) },
+                receivedAt: { timestampValue: nowIso },
+              },
+            },
+          },
+        ],
+      }),
+    });
+    return jsonResponse({ success: true });
+  } catch (err) {
+    return jsonResponse({ success: false, message: err instanceof Error ? err.message : "SSV error" }, 500);
+  }
 }
 
 async function handleWithdrawalRequest(

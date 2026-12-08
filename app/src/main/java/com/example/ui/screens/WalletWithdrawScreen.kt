@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -56,6 +57,7 @@ import com.example.ui.components.SectionHeader
 import com.example.ui.components.StatusPill
 import com.example.ui.components.formatBcp
 import com.example.ui.components.formatTimestamp
+import com.example.ui.theme.EmeraldPrimary
 import java.util.Locale
 
 @Composable
@@ -65,6 +67,8 @@ fun WalletWithdrawScreen(
     transactionsState: UiState<List<WalletTransaction>>,
     withdrawalSettings: WithdrawalSettingsPayload,
     withdrawals: List<WithdrawalRequest>,
+    withdrawalsEnabled: Boolean = true,
+    isSubmittingWithdrawal: Boolean = false,
     onNavigateEarn: () -> Unit,
     onRequestWithdrawal: (PaymentMethodRule, Long, String, () -> Unit) -> Unit,
     onCancelWithdrawal: (WithdrawalRequest) -> Unit
@@ -77,6 +81,7 @@ fun WalletWithdrawScreen(
     val filteredTx = when (txFilter) {
         "CREDITS" -> allTransactions.filter { it.type == "CREDIT" || it.type == "LUDO_REWARD" || it.type == "ADJUSTMENT" }
         "WITHDRAWALS" -> allTransactions.filter { it.source == "WITHDRAWAL" }
+        "ADMOB" -> allTransactions.filter { it.source == "ADMOB_REWARD" }
         "LUDO" -> allTransactions.filter { it.source == "LUDO_MATCH" }
         else -> allTransactions
     }
@@ -90,16 +95,19 @@ fun WalletWithdrawScreen(
             BcpWalletHeroCard(
                 wallet = wallet,
                 onEarnClick = onNavigateEarn,
-                onWithdrawClick = { showWithdrawTab = true }
+                onWithdrawClick = { showWithdrawTab = true },
+                onHistoryClick = { showWithdrawTab = false }
             )
         }
 
-        // Unified Wallet Balance Transparency Card
+        // Wallet Balance Transparency Card
         item {
             Surface(
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),
                 shape = RoundedCornerShape(16.dp),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.18f), RoundedCornerShape(16.dp))
             ) {
                 Row(
                     modifier = Modifier.padding(14.dp),
@@ -113,9 +121,9 @@ fun WalletWithdrawScreen(
                     )
                     Spacer(Modifier.width(10.dp))
                     Text(
-                        text = "Your single BCP Wallet combines Withdrawal-Eligible BCP (${formatBcp(wallet.eligibleBalance)}) from approved tasks and Non-Cashable Bonus BCP (${formatBcp(wallet.nonCashableBalance)}) from entertainment/ad modules.",
+                        text = "Your unified BCP Wallet splits Withdrawal-Eligible BCP (${formatBcp(wallet.eligibleBalance)}) from approved tasks and Non-Cashable In-App BCP (${formatBcp(wallet.nonCashableBalance)}) from AdMob rewarded videos.",
                         style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurface
                     )
                 }
             }
@@ -141,7 +149,7 @@ fun WalletWithdrawScreen(
         if (!showWithdrawTab) {
             item {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(listOf("ALL", "CREDITS", "WITHDRAWALS", "LUDO")) { f ->
+                    items(listOf("ALL", "CREDITS", "WITHDRAWALS", "ADMOB", "LUDO")) { f ->
                         FilterChip(
                             selected = txFilter == f,
                             onClick = { txFilter = f },
@@ -155,7 +163,7 @@ fun WalletWithdrawScreen(
                 item {
                     EmptyStateCard(
                         title = "No Ledger Entries",
-                        message = "Every check-in, scratch, spin, task reward, Ludo match, and withdrawal creates an immutable audit record here.",
+                        message = "Every check-in, scratch, spin, task reward, AdMob reward, Ludo match, and withdrawal creates an immutable audit record here.",
                         showArtwork = true
                     )
                 }
@@ -166,7 +174,9 @@ fun WalletWithdrawScreen(
                         color = MaterialTheme.colorScheme.surface,
                         shape = RoundedCornerShape(16.dp),
                         tonalElevation = 1.dp,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(16.dp))
                     ) {
                         Column(modifier = Modifier.padding(14.dp)) {
                             Row(
@@ -198,13 +208,14 @@ fun WalletWithdrawScreen(
                                     Spacer(Modifier.width(10.dp))
                                     Text(
                                         text = tx.description,
-                                        style = MaterialTheme.typography.titleMedium
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.SemiBold
                                     )
                                 }
                                 Text(
                                     text = "${if (isDebit) "-" else "+"}${formatBcp(tx.amount)} BCP",
                                     style = MaterialTheme.typography.titleMedium,
-                                    color = if (isDebit) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                                    color = if (isDebit) MaterialTheme.colorScheme.error else EmeraldPrimary,
                                     fontWeight = FontWeight.Bold
                                 )
                             }
@@ -215,7 +226,7 @@ fun WalletWithdrawScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = "${tx.type} • ${tx.status}",
+                                    text = "${tx.source} • ${tx.status}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -240,6 +251,8 @@ fun WalletWithdrawScreen(
                 WithdrawalRequestForm(
                     eligibleBalance = wallet.eligibleBalance,
                     methods = withdrawalSettings.methods,
+                    withdrawalsEnabled = withdrawalsEnabled,
+                    isSubmitting = isSubmittingWithdrawal,
                     onRequestWithdrawal = onRequestWithdrawal
                 )
             }
@@ -271,6 +284,8 @@ fun WalletWithdrawScreen(
 private fun WithdrawalRequestForm(
     eligibleBalance: Long,
     methods: List<PaymentMethodRule>,
+    withdrawalsEnabled: Boolean,
+    isSubmitting: Boolean,
     onRequestWithdrawal: (PaymentMethodRule, Long, String, () -> Unit) -> Unit
 ) {
     var selectedMethod by remember(methods) {
@@ -287,15 +302,18 @@ private fun WithdrawalRequestForm(
     Surface(
         color = MaterialTheme.colorScheme.surface,
         shape = RoundedCornerShape(20.dp),
-        tonalElevation = 2.dp,
-        modifier = Modifier.fillMaxWidth()
+        tonalElevation = 1.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(20.dp))
     ) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("Request Payout", style = MaterialTheme.typography.titleLarge)
+            Text("Request Payout", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
             Text(
                 text = "Available Withdrawable BCP: ${formatBcp(eligibleBalance)} BCP",
                 style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.primary
+                color = EmeraldPrimary,
+                fontWeight = FontWeight.Bold
             )
 
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -321,7 +339,7 @@ private fun WithdrawalRequestForm(
                         text = if (selectedMethod.enabled) "Active Rail • ${selectedMethod.complianceNote}"
                         else "Disabled by Admin • ${selectedMethod.complianceNote}",
                         style = MaterialTheme.typography.bodyMedium,
-                        color = if (selectedMethod.enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+                        color = if (selectedMethod.enabled) EmeraldPrimary else MaterialTheme.colorScheme.error
                     )
                     Spacer(Modifier.height(4.dp))
                     Text(
@@ -360,7 +378,7 @@ private fun WithdrawalRequestForm(
                         selectedMethod.currencyCode
                     ),
                     style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.secondary
+                    color = MaterialTheme.colorScheme.primary
                 )
             }
 
@@ -371,14 +389,21 @@ private fun WithdrawalRequestForm(
                         detailsText = ""
                     }
                 },
-                enabled = selectedMethod.enabled && amountBcp > 0L && detailsText.trim().length >= 3,
+                enabled = withdrawalsEnabled && !isSubmitting && selectedMethod.enabled && amountBcp > 0L && detailsText.trim().length >= 3,
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(50.dp)
                     .testTag("submit_withdrawal_button")
             ) {
-                Text("Submit Withdrawal Request", fontWeight = FontWeight.Bold)
+                Text(
+                    text = when {
+                        !withdrawalsEnabled -> "Withdrawals Paused by Admin"
+                        isSubmitting -> "Reserving & Submitting..."
+                        else -> "Submit Withdrawal Request"
+                    },
+                    fontWeight = FontWeight.Bold
+                )
             }
         }
     }
@@ -402,7 +427,9 @@ private fun WithdrawalHistoryCard(
         color = MaterialTheme.colorScheme.surface,
         shape = RoundedCornerShape(16.dp),
         tonalElevation = 1.dp,
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(16.dp))
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(
@@ -410,7 +437,7 @@ private fun WithdrawalHistoryCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("${req.method} • ${formatBcp(req.amountBcp)} BCP", style = MaterialTheme.typography.titleMedium)
+                Text("${req.method} • ${formatBcp(req.amountBcp)} BCP", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                 StatusPill(text = req.status, containerColor = bg, contentColor = fg)
             }
             Text(
