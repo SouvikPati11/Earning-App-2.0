@@ -27,46 +27,45 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
 
       - name: Decode and Validate Debug Keystore
+        env:
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
-          if [ ! -s debug.keystore.base64 ]; then
-            echo "ERROR: Required repository file 'debug.keystore.base64' is missing or empty." >&2
+          if [ -z "${DEBUG_KEYSTORE_BASE64//[$'\t\r\n ']}" ]; then
+            echo "ERROR: GitHub Actions secret 'DEBUG_KEYSTORE_BASE64' is not configured or is empty." >&2
+            echo "Fix:" >&2
+            echo "  1. Encode your local debug keystore as single-line Base64: base64 -w 0 debug.keystore" >&2
+            echo "  2. Add it under GitHub Repo -> Settings -> Secrets and variables -> Actions as DEBUG_KEYSTORE_BASE64." >&2
             exit 1
           fi
 
-          if ! base64 --decode debug.keystore.base64 > debug.keystore; then
-            echo "ERROR: Failed to decode 'debug.keystore.base64' into 'debug.keystore'." >&2
+          if ! printf '%s' "$DEBUG_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > debug.keystore; then
+            echo "ERROR: Failed to decode GitHub secret 'DEBUG_KEYSTORE_BASE64' into 'debug.keystore'." >&2
             rm -f debug.keystore
             exit 1
           fi
 
           if [ ! -s debug.keystore ]; then
             echo "ERROR: Decoded 'debug.keystore' is missing or empty." >&2
+            rm -f debug.keystore
             exit 1
           fi
 
           if ! KEYTOOL_OUT="$(keytool -list -v -keystore debug.keystore -alias androiddebugkey -storepass android -keypass android 2>&1)"; then
             echo "ERROR: Invalid 'debug.keystore' or missing alias 'androiddebugkey'." >&2
-            echo "$KEYTOOL_OUT" >&2
+            rm -f debug.keystore
             exit 1
           fi
 
-          EXPECTED_SHA1="4F:03:93:C3:8A:19:30:BA:39:6E:80:47:52:1F:54:2F:51:0E:A6:FB"
-          EXPECTED_SHA256="25:03:97:D0:08:22:A6:FF:5C:2E:0F:30:DD:84:AE:1B:E5:20:C7:FB:B6:E8:39:B5:2D:62:68:22:41:76:FF:36"
-
-          ACTUAL_SHA1="$(printf '%s\n' "$KEYTOOL_OUT" | sed -nE 's/.*SHA-?1:[[:space:]]*([0-9A-Fa-f:]{59}).*/\1/p' | head -n 1 | tr '[:lower:]' '[:upper:]')"
-          ACTUAL_SHA256="$(printf '%s\n' "$KEYTOOL_OUT" | sed -nE 's/.*SHA-?256:[[:space:]]*([0-9A-Fa-f:]{95}).*/\1/p' | head -n 1 | tr '[:lower:]' '[:upper:]')"
+          EXPECTED_SHA1="4f0393c38a1930ba396e8047521f542f510ea6fb"
+          ACTUAL_SHA1="$(printf '%s\n' "$KEYTOOL_OUT" | sed -nE 's/.*SHA-?1:[[:space:]]*([0-9A-Fa-f:]{59}).*/\1/p' | head -n 1 | tr -d ':' | tr '[:upper:]' '[:lower:]')"
 
           if [ "$ACTUAL_SHA1" != "$EXPECTED_SHA1" ]; then
             echo "ERROR: Debug keystore SHA-1 mismatch. Expected '$EXPECTED_SHA1', got '${ACTUAL_SHA1:-<none>}'." >&2
+            rm -f debug.keystore
             exit 1
           fi
 
-          if [ "$ACTUAL_SHA256" != "$EXPECTED_SHA256" ]; then
-            echo "ERROR: Debug keystore SHA-256 mismatch. Expected '$EXPECTED_SHA256', got '${ACTUAL_SHA256:-<none>}'." >&2
-            exit 1
-          fi
-
-          echo "Verified debug.keystore (alias=androiddebugkey, SHA1=$ACTUAL_SHA1)."
+          echo "Verified debug.keystore from DEBUG_KEYSTORE_BASE64 (alias=androiddebugkey, sha1=$ACTUAL_SHA1)."
 
       - name: Decode and Validate Firebase google-services.json
         env:
@@ -179,7 +178,7 @@ jobs:
             app/build/outputs/bundle/debug/*.aab
           retention-days: 14
 
-      - name: Clean Up Decoded Firebase Config
+      - name: Clean Up Ephemeral Firebase & Debug Keystore Files
         if: always()
         run: rm -f app/google-services.json debug.keystore
 
