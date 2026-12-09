@@ -19,14 +19,14 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.Casino
 import androidx.compose.material.icons.filled.EmojiEvents
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Vibration
-import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -49,7 +49,10 @@ import com.example.domain.RemoveAdsPolicy
 import com.example.ludo.LudoBoardView
 import com.example.ludo.LudoEngine
 import com.example.ui.components.Arena3dCard
+import com.example.ui.components.Arena3dCompactButton
 import com.example.ui.components.Arena3dIconBadge
+import com.example.ui.components.Arena3dSecondaryButton
+import com.example.ui.components.ShimmerPlaceholder
 import com.example.ui.components.StatusPill
 import com.example.ui.components.Tactile3dButton
 import com.example.ui.theme.BrandBlueSkirt
@@ -90,9 +93,32 @@ fun OnlineLudoMatchScreen(
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Text("Loading room...", style = MaterialTheme.typography.titleMedium)
-            Spacer(Modifier.height(12.dp))
-            OutlinedButton(onClick = onBack) { Text("Back to Lobby") }
+            Arena3dCard(
+                cornerRadius = 24.dp,
+                elevation = 8.dp,
+                accentColor = GamePointsTeal,
+                contentPadding = PaddingValues(20.dp)
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Arena3dIconBadge(
+                        icon = Icons.Filled.Casino,
+                        accent = GamePointsTeal,
+                        size = 54.dp,
+                        iconSize = 28.dp
+                    )
+                    Text("Syncing 3D Ludo Room...", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                    ShimmerPlaceholder(height = 54.dp, cornerRadius = 14.dp)
+                    Arena3dSecondaryButton(
+                        text = "Back to Lobby",
+                        onClick = onBack,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
         }
         return
     }
@@ -171,7 +197,11 @@ fun OnlineLudoMatchScreen(
                             tint = if (hapticsEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    OutlinedButton(onClick = onBack) { Text("Lobby") }
+                    Arena3dCompactButton(
+                        text = "Lobby",
+                        onClick = onBack,
+                        filled = false
+                    )
                 }
             }
         }
@@ -220,16 +250,26 @@ fun OnlineLudoMatchScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Spacer(Modifier.height(12.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = shareInviteCode, modifier = Modifier.weight(1f)) {
-                            Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Invite Friend")
-                        }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Arena3dSecondaryButton(
+                            text = "Invite Friend",
+                            icon = Icons.Filled.Share,
+                            onClick = shareInviteCode,
+                            modifier = Modifier.weight(1f)
+                        )
                         if (room.hostUserId == currentUserId && room.playerUids.size >= 2) {
-                            Button(onClick = { onStartRoom(room) }, modifier = Modifier.weight(1f)) {
-                                Text("Start Match")
-                            }
+                            Tactile3dButton(
+                                text = "Start Match",
+                                icon = Icons.Filled.PlayArrow,
+                                onClick = { onStartRoom(room) },
+                                containerColor = MaterialTheme.colorScheme.primary,
+                                skirtColor = BrandBlueSkirt,
+                                height = 46.dp,
+                                modifier = Modifier.weight(1f)
+                            )
                         }
                     }
                 }

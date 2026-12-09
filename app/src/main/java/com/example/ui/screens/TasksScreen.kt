@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -19,16 +20,10 @@ import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Assignment
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Info
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -47,14 +42,21 @@ import com.example.data.model.TaskLifecycleStatus
 import com.example.data.model.TaskSubmission
 import com.example.domain.TaskFilterLogic
 import com.example.ui.components.Arena3dCard
+import com.example.ui.components.Arena3dCompactButton
+import com.example.ui.components.Arena3dDialog
+import com.example.ui.components.Arena3dIconBadge
+import com.example.ui.components.Arena3dPageHeroHeader
+import com.example.ui.components.Arena3dPillTab
+import com.example.ui.components.Arena3dSecondaryButton
+import com.example.ui.components.Arena3dTextField
 import com.example.ui.components.EmptyStateCard
-import com.example.ui.components.SectionHeader
 import com.example.ui.components.ShimmerPlaceholder
 import com.example.ui.components.StatusPill
 import com.example.ui.components.Tactile3dButton
 import com.example.ui.components.formatTimestamp
 import com.example.ui.theme.BrandBlueSkirt
 import com.example.ui.theme.EmeraldPrimary
+import com.example.ui.theme.GoldAccent
 
 private enum class TaskFilter(val label: String) {
     AVAILABLE("Available"),
@@ -106,26 +108,30 @@ fun TasksScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         item {
-            SectionHeader(
+            Arena3dPageHeroHeader(
                 title = "Tasks & Missions",
-                subtitle = "Verified tasks reward withdrawal-eligible BCP"
+                subtitle = "Verified missions credit withdrawal-eligible BCP",
+                icon = Icons.Filled.Assignment,
+                badgeText = "${availableTasks.size} OPEN",
+                badgeColor = GoldAccent
             )
             if (!tasksEnabled) {
-                Spacer(Modifier.height(8.dp))
-                Surface(
-                    color = MaterialTheme.colorScheme.secondaryContainer,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth()
+                Spacer(Modifier.height(10.dp))
+                Arena3dCard(
+                    cornerRadius = 16.dp,
+                    elevation = 3.dp,
+                    accentColor = GoldAccent,
+                    containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f),
+                    contentPadding = PaddingValues(12.dp)
                 ) {
                     Text(
                         text = "Task submissions are temporarily paused by Admin.",
                         style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer,
-                        modifier = Modifier.padding(12.dp)
+                        color = MaterialTheme.colorScheme.onSecondaryContainer
                     )
                 }
             }
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(12.dp))
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(TaskFilter.entries) { filter ->
                     val count = when (filter) {
@@ -135,10 +141,10 @@ fun TasksScreen(
                         TaskFilter.REJECTED -> rejectedSubmissions.size
                         TaskFilter.COMPLETED -> completedTasks.size.coerceAtLeast(approvedSubmissions.size)
                     }
-                    FilterChip(
+                    Arena3dPillTab(
                         selected = selectedFilter == filter,
+                        label = "${filter.label} ($count)",
                         onClick = { selectedFilter = filter },
-                        label = { Text("${filter.label} ($count)") },
                         modifier = Modifier.testTag("tasks_filter_${filter.name.lowercase()}")
                     )
                 }
@@ -195,13 +201,24 @@ fun TasksScreen(
                                 )
                             }
                             Spacer(Modifier.height(10.dp))
-                            Text(task.title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                text = task.description,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Arena3dIconBadge(
+                                    icon = Icons.Filled.Assignment,
+                                    accent = MaterialTheme.colorScheme.primary,
+                                    size = 42.dp,
+                                    iconSize = 20.dp
+                                )
+                                Spacer(Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(task.title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                                    Spacer(Modifier.height(2.dp))
+                                    Text(
+                                        text = task.description,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
                             Spacer(Modifier.height(12.dp))
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -281,57 +298,22 @@ fun TasksScreen(
         var proofUrl by remember { mutableStateOf("") }
         val isSubmitting = "task_${task.id}" in inFlightActions
 
-        AlertDialog(
+        Arena3dDialog(
+            title = task.title,
+            subtitle = "+${task.rewardBcp} BCP • ${task.category}",
+            icon = Icons.Filled.Assignment,
+            accentColor = MaterialTheme.colorScheme.primary,
             onDismissRequest = { if (!isSubmitting) activeTask = null },
-            title = {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Filled.Assignment, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                    Spacer(Modifier.width(8.dp))
-                    Text(task.title)
-                }
+            dismissContent = {
+                Arena3dSecondaryButton(
+                    text = "Cancel",
+                    onClick = { activeTask = null },
+                    enabled = !isSubmitting
+                )
             },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(task.instructions, style = MaterialTheme.typography.bodyMedium)
-                    if (task.externalUrl.isNotBlank()) {
-                        OutlinedButton(
-                            onClick = {
-                                try { uriHandler.openUri(task.externalUrl) } catch (_: Exception) { }
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null)
-                            Spacer(Modifier.width(6.dp))
-                            Text("Open Task Link")
-                        }
-                    }
-                    OutlinedTextField(
-                        value = answer,
-                        onValueChange = { answer = it },
-                        label = { Text("Your Answer / Completion Notes *") },
-                        modifier = Modifier.fillMaxWidth().testTag("task_answer_input"),
-                        minLines = 2
-                    )
-                    if (task.requiresReference) {
-                        OutlinedTextField(
-                            value = refNumber,
-                            onValueChange = { refNumber = it },
-                            label = { Text("Reference / Confirmation Number *") },
-                            modifier = Modifier.fillMaxWidth().testTag("task_ref_input")
-                        )
-                    }
-                    if (task.requiresUrl) {
-                        OutlinedTextField(
-                            value = proofUrl,
-                            onValueChange = { proofUrl = it },
-                            label = { Text("External Proof URL *") },
-                            modifier = Modifier.fillMaxWidth().testTag("task_url_input")
-                        )
-                    }
-                }
-            },
-            confirmButton = {
-                Button(
+            confirmContent = {
+                Tactile3dButton(
+                    text = if (isSubmitting) "Submitting..." else "Submit (+${task.rewardBcp} BCP)",
                     onClick = {
                         onSubmitTask(task, answer, refNumber, proofUrl) {
                             activeTask = null
@@ -339,20 +321,56 @@ fun TasksScreen(
                         }
                     },
                     enabled = !isSubmitting,
-                    modifier = Modifier.testTag("submit_task_confirm_button")
-                ) {
-                    Text(
-                        text = if (isSubmitting) "Submitting..." else "Submit (+${task.rewardBcp} BCP)",
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { activeTask = null }, enabled = !isSubmitting) {
-                    Text("Cancel")
-                }
+                    isLoading = isSubmitting,
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    skirtColor = BrandBlueSkirt,
+                    height = 44.dp,
+                    modifier = Modifier
+                        .widthIn(min = 160.dp)
+                        .testTag("submit_task_confirm_button")
+                )
             }
-        )
+        ) {
+            Text(
+                text = task.instructions,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            if (task.externalUrl.isNotBlank()) {
+                Arena3dSecondaryButton(
+                    text = "Open Task Link",
+                    icon = Icons.AutoMirrored.Filled.OpenInNew,
+                    onClick = {
+                        try { uriHandler.openUri(task.externalUrl) } catch (_: Exception) { }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+            Arena3dTextField(
+                value = answer,
+                onValueChange = { answer = it },
+                label = "Your Answer / Completion Notes *",
+                singleLine = false,
+                minLines = 2,
+                modifier = Modifier.testTag("task_answer_input")
+            )
+            if (task.requiresReference) {
+                Arena3dTextField(
+                    value = refNumber,
+                    onValueChange = { refNumber = it },
+                    label = "Reference / Confirmation Number *",
+                    modifier = Modifier.testTag("task_ref_input")
+                )
+            }
+            if (task.requiresUrl) {
+                Arena3dTextField(
+                    value = proofUrl,
+                    onValueChange = { proofUrl = it },
+                    label = "External Proof URL *",
+                    modifier = Modifier.testTag("task_url_input")
+                )
+            }
+        }
     }
 }
 
@@ -439,9 +457,11 @@ private fun SubmissionCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 if (onRetryRejected != null) {
-                    OutlinedButton(onClick = onRetryRejected) {
-                        Text("Resubmit")
-                    }
+                    Arena3dCompactButton(
+                        text = "Resubmit",
+                        onClick = onRetryRejected,
+                        filled = false
+                    )
                 }
             }
         }

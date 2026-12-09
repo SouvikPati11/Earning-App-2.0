@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
@@ -20,9 +19,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.CardGiftcard
 import androidx.compose.material.icons.filled.Insights
+import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.PowerSettingsNew
+import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -44,12 +44,14 @@ import com.example.data.model.ReferralSettingsPayload
 import com.example.data.model.RemoveAdsSettingsPayload
 import com.example.ui.components.Arena3dCard
 import com.example.ui.components.Arena3dIconBadge
+import com.example.ui.components.Arena3dTextField
+import com.example.ui.components.Arena3dToggleRow
+import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.StatusPill
 import com.example.ui.components.Tactile3dButton
 import com.example.ui.components.formatBcp
 import com.example.ui.components.formatTimestamp
-import com.example.ui.theme.BrandBlueSkirt
 import com.example.ui.theme.EmeraldBright
 import com.example.ui.theme.GamePointsSkirt
 import com.example.ui.theme.GamePointsTeal
@@ -168,43 +170,42 @@ fun AdminRemoveAdsAndReferralSection(
                 Spacer(Modifier.width(12.dp))
                 SectionHeader(
                     title = "Remove Ads Experience",
-                    subtitle = "Suppresses passive Banner & Interstitial ads while preserving Rewarded Videos"
+                    subtitle = "Suppresses passive Banner & Interstitial ads while preserving Rewarded Videos",
+                    modifier = Modifier.weight(1f)
                 )
             }
             Spacer(Modifier.height(10.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("Remove Ads Feature Enabled", style = MaterialTheme.typography.bodyMedium)
-                Switch(checked = removeEnabled, onCheckedChange = { removeEnabled = it })
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("Allow Student Unlock with BCP", style = MaterialTheme.typography.bodyMedium)
-                Switch(checked = allowSelfUnlock, onCheckedChange = { allowSelfUnlock = it })
-            }
-            OutlinedTextField(
-                value = unlockCostText,
-                onValueChange = { unlockCostText = it },
-                label = { Text("Unlock Cost (BCP)") },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
+            Arena3dToggleRow(
+                title = "Remove Ads Feature Enabled",
+                icon = Icons.Filled.PowerSettingsNew,
+                accentColor = IndigoAccent,
+                checked = removeEnabled,
+                onCheckedChange = { removeEnabled = it }
             )
             Spacer(Modifier.height(8.dp))
-            OutlinedTextField(
-                value = descText,
-                onValueChange = { descText = it },
-                label = { Text("Feature Description") },
-                minLines = 2,
-                modifier = Modifier.fillMaxWidth()
+            Arena3dToggleRow(
+                title = "Allow Student Unlock with BCP",
+                icon = Icons.Filled.LockOpen,
+                accentColor = IndigoAccent,
+                checked = allowSelfUnlock,
+                onCheckedChange = { allowSelfUnlock = it }
             )
             Spacer(Modifier.height(10.dp))
+            Arena3dTextField(
+                value = unlockCostText,
+                onValueChange = { unlockCostText = it },
+                label = "Unlock Cost (BCP)",
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
+            )
+            Spacer(Modifier.height(8.dp))
+            Arena3dTextField(
+                value = descText,
+                onValueChange = { descText = it },
+                label = "Feature Description",
+                singleLine = false,
+                minLines = 2
+            )
+            Spacer(Modifier.height(12.dp))
             Tactile3dButton(
                 text = "Save Remove Ads Rules",
                 onClick = {
@@ -240,55 +241,51 @@ fun AdminRemoveAdsAndReferralSection(
                 Spacer(Modifier.width(12.dp))
                 SectionHeader(
                     title = "Referral Program & Anti-Fraud Caps",
-                    subtitle = "Server & client reject self-referrals, duplicates, and capped accounts"
+                    subtitle = "Server & client reject self-referrals, duplicates, and capped accounts",
+                    modifier = Modifier.weight(1f)
                 )
             }
             Spacer(Modifier.height(10.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("Referral Claims Enabled", style = MaterialTheme.typography.bodyMedium)
-                Switch(checked = refEnabled, onCheckedChange = { refEnabled = it })
-            }
+            Arena3dToggleRow(
+                title = "Referral Claims Enabled",
+                icon = Icons.Filled.PowerSettingsNew,
+                accentColor = GamePointsTeal,
+                checked = refEnabled,
+                onCheckedChange = { refEnabled = it }
+            )
+            Spacer(Modifier.height(10.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(
+                Arena3dTextField(
                     value = referrerBonusText,
                     onValueChange = { referrerBonusText = it },
-                    label = { Text("Referrer BCP") },
+                    label = "Referrer BCP",
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    singleLine = true,
                     modifier = Modifier.weight(1f)
                 )
-                OutlinedTextField(
+                Arena3dTextField(
                     value = refereeBonusText,
                     onValueChange = { refereeBonusText = it },
-                    label = { Text("Friend BCP") },
+                    label = "Friend BCP",
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    singleLine = true,
                     modifier = Modifier.weight(1f)
                 )
-                OutlinedTextField(
+                Arena3dTextField(
                     value = maxRefText,
                     onValueChange = { maxRefText = it },
-                    label = { Text("Max/User") },
+                    label = "Max/User",
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    singleLine = true,
                     modifier = Modifier.weight(1f)
                 )
             }
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 6.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("Withdrawable-eligible Referral Bonus", style = MaterialTheme.typography.bodyMedium)
-                Switch(checked = refWithdrawable, onCheckedChange = { refWithdrawable = it })
-            }
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(8.dp))
+            Arena3dToggleRow(
+                title = "Withdrawable-eligible Referral Bonus",
+                icon = Icons.Filled.VerifiedUser,
+                accentColor = GamePointsTeal,
+                checked = refWithdrawable,
+                onCheckedChange = { refWithdrawable = it }
+            )
+            Spacer(Modifier.height(12.dp))
             Tactile3dButton(
                 text = "Save Referral Config",
                 onClick = {
@@ -318,13 +315,10 @@ fun AdminRemoveAdsAndReferralSection(
             subtitle = "Latest verified campus invite redemptions"
         )
         if (allReferrals.isEmpty()) {
-            Arena3dCard(accentColor = MaterialTheme.colorScheme.outline, contentPadding = PaddingValues(14.dp)) {
-                Text(
-                    text = "No referral redemptions logged yet.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
+            EmptyStateCard(
+                title = "No Referral Redemptions",
+                message = "Verified campus invite claims will appear here automatically."
+            )
         } else {
             allReferrals.take(15).forEach { rec ->
                 Arena3dCard(accentColor = MaterialTheme.colorScheme.primary, contentPadding = PaddingValues(12.dp)) {

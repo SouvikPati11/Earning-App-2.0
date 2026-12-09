@@ -21,11 +21,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.NotificationsActive
-import androidx.compose.material3.Button
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -34,6 +30,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -43,11 +40,15 @@ import com.example.core.UserPreferences
 import com.example.data.model.Announcement
 import com.example.data.model.UserNotification
 import com.example.ui.components.Arena3dCard
+import com.example.ui.components.Arena3dCompactButton
 import com.example.ui.components.Arena3dIconBadge
+import com.example.ui.components.Arena3dPageHeroHeader
+import com.example.ui.components.Arena3dToggleRow
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.StatusPill
 import com.example.ui.components.formatTimestamp
+import com.example.ui.theme.GoldAccent
 import com.example.ui.theme.GoldDeepLight
 
 @Composable
@@ -78,23 +79,25 @@ fun NotificationsScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("Notifications", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-                    Text("${notifications.count { !it.read }} unread alerts", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                if (notifications.any { !it.read }) {
-                    OutlinedButton(onClick = onMarkAllRead, modifier = Modifier.testTag("mark_all_read_button")) {
-                        Icon(Icons.Filled.DoneAll, contentDescription = null)
-                        Spacer(Modifier.width(6.dp))
-                        Text("Read All")
+            Arena3dPageHeroHeader(
+                title = "Notifications",
+                subtitle = "${notifications.count { !it.read }} unread alerts",
+                icon = Icons.Filled.NotificationsActive,
+                badgeColor = GoldAccent,
+                trailingContent = if (notifications.any { !it.read }) {
+                    {
+                        Arena3dCompactButton(
+                            text = "Read All",
+                            icon = Icons.Filled.DoneAll,
+                            onClick = onMarkAllRead,
+                            containerColor = Color.White,
+                            contentColor = Color.White,
+                            filled = false,
+                            modifier = Modifier.testTag("mark_all_read_button")
+                        )
                     }
-                }
-            }
+                } else null
+            )
         }
 
         if (!permissionGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -113,9 +116,10 @@ fun NotificationsScreen(
                             Text("Stay notified on check-in streaks, task approvals, withdrawals, and Ludo invites.", style = MaterialTheme.typography.bodyMedium)
                         }
                         Spacer(Modifier.width(8.dp))
-                        Button(onClick = { permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }) {
-                            Text("Allow")
-                        }
+                        Arena3dCompactButton(
+                            text = "Allow",
+                            onClick = { permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
+                        )
                     }
                 }
             }
@@ -230,12 +234,10 @@ fun NotificationsScreen(
 
 @Composable
 private fun PrefToggleRow(label: String, checked: Boolean, tag: String, onChange: (Boolean) -> Unit) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(label, style = MaterialTheme.typography.bodyLarge)
-        Switch(checked = checked, onCheckedChange = onChange, modifier = Modifier.testTag(tag))
-    }
+    Arena3dToggleRow(
+        title = label,
+        checked = checked,
+        onCheckedChange = onChange,
+        switchModifier = Modifier.testTag(tag)
+    )
 }

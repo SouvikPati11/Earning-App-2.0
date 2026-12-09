@@ -22,11 +22,8 @@ import androidx.compose.material.icons.automirrored.filled.CallMade
 import androidx.compose.material.icons.automirrored.filled.CallReceived
 import androidx.compose.material.icons.filled.Casino
 import androidx.compose.material.icons.filled.Info
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -48,7 +45,10 @@ import com.example.data.model.WithdrawalRequest
 import com.example.data.model.WithdrawalSettingsPayload
 import com.example.data.model.WithdrawalStatus
 import com.example.ui.components.Arena3dCard
+import com.example.ui.components.Arena3dCompactButton
 import com.example.ui.components.Arena3dIconBadge
+import com.example.ui.components.Arena3dPillTab
+import com.example.ui.components.Arena3dTextField
 import com.example.ui.components.BcpWalletHeroCard
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.SectionHeader
@@ -58,6 +58,7 @@ import com.example.ui.components.WalletSplitGaugeBar
 import com.example.ui.components.formatBcp
 import com.example.ui.components.formatTimestamp
 import com.example.ui.theme.BrandBlueSkirt
+import com.example.ui.theme.CoralDanger
 import com.example.ui.theme.EmeraldPrimary
 import com.example.ui.theme.GamePointsTeal
 import java.util.Locale
@@ -161,16 +162,16 @@ fun WalletWithdrawScreen(
 
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                FilterChip(
+                Arena3dPillTab(
                     selected = !showWithdrawTab,
+                    label = "Transaction Ledger",
                     onClick = { showWithdrawTab = false },
-                    label = { Text("Transaction Ledger") },
                     modifier = Modifier.testTag("wallet_ledger_tab")
                 )
-                FilterChip(
+                Arena3dPillTab(
                     selected = showWithdrawTab,
+                    label = "Withdrawals (${withdrawals.size})",
                     onClick = { showWithdrawTab = true },
-                    label = { Text("Withdrawals (${withdrawals.size})") },
                     modifier = Modifier.testTag("wallet_withdraw_tab")
                 )
             }
@@ -180,10 +181,10 @@ fun WalletWithdrawScreen(
             item {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(listOf("ALL", "CREDITS", "WITHDRAWALS", "ADMOB", "GAME POINTS")) { f ->
-                        FilterChip(
+                        Arena3dPillTab(
                             selected = txFilter == f,
-                            onClick = { txFilter = f },
-                            label = { Text(f) }
+                            label = f,
+                            onClick = { txFilter = f }
                         )
                     }
                 }
@@ -341,12 +342,10 @@ private fun WithdrawalRequestForm(
 
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(methods, key = { it.method }) { rule ->
-                    FilterChip(
+                    Arena3dPillTab(
                         selected = selectedMethod.method == rule.method,
+                        label = if (rule.enabled) rule.displayName else "${rule.method} (Disabled)",
                         onClick = { selectedMethod = rule },
-                        label = {
-                            Text(if (rule.enabled) rule.displayName else "${rule.method} (Disabled)")
-                        },
                         modifier = Modifier.testTag("withdraw_method_${rule.method}")
                     )
                 }
@@ -354,8 +353,10 @@ private fun WithdrawalRequestForm(
 
             Surface(
                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.fillMaxWidth()
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.7f), RoundedCornerShape(14.dp))
             ) {
                 Column(modifier = Modifier.padding(12.dp)) {
                     Text(
@@ -373,21 +374,19 @@ private fun WithdrawalRequestForm(
                 }
             }
 
-            OutlinedTextField(
+            Arena3dTextField(
                 value = amountText,
                 onValueChange = { if (it.all { ch -> ch.isDigit() }) amountText = it },
-                label = { Text("Amount (Min ${selectedMethod.minBcp} BCP)") },
+                label = "Amount (Min ${selectedMethod.minBcp} BCP)",
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                modifier = Modifier.fillMaxWidth().testTag("withdraw_amount_input"),
-                singleLine = true
+                modifier = Modifier.testTag("withdraw_amount_input")
             )
 
-            OutlinedTextField(
+            Arena3dTextField(
                 value = detailsText,
                 onValueChange = { detailsText = it },
-                label = { Text(selectedMethod.hint) },
-                modifier = Modifier.fillMaxWidth().testTag("withdraw_details_input"),
-                singleLine = true
+                label = selectedMethod.hint,
+                modifier = Modifier.testTag("withdraw_details_input")
             )
 
             if (amountBcp > 0L) {
@@ -484,9 +483,13 @@ private fun WithdrawalHistoryCard(
             ) {
                 Text(formatTimestamp(req.createdAt), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (canCancel) {
-                    OutlinedButton(onClick = onCancel, modifier = Modifier.testTag("cancel_withdrawal_${req.id}")) {
-                        Text("Cancel & Release")
-                    }
+                    Arena3dCompactButton(
+                        text = "Cancel & Release",
+                        onClick = onCancel,
+                        filled = false,
+                        containerColor = CoralDanger,
+                        modifier = Modifier.testTag("cancel_withdrawal_${req.id}")
+                    )
                 }
             }
         }

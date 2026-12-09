@@ -38,13 +38,10 @@ import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -87,7 +84,11 @@ import com.example.domain.RemoveAdsPolicy
 import com.example.ui.auth.findActivity
 import com.example.ui.components.AdMobBannerBar
 import com.example.ui.components.Arena3dCard
+import com.example.ui.components.Arena3dCompactButton
 import com.example.ui.components.Arena3dIconBadge
+import com.example.ui.components.Arena3dPageHeroHeader
+import com.example.ui.components.Arena3dPillTab
+import com.example.ui.components.Arena3dSecondaryButton
 import com.example.ui.components.ArenaFeedback
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.StatusPill
@@ -98,10 +99,14 @@ import com.example.ui.theme.BrandBlueSkirt
 import com.example.ui.theme.EmeraldBright
 import com.example.ui.theme.EmeraldPrimary
 import com.example.ui.theme.EmeraldSkirt
+import com.example.ui.theme.FoilSlateEnd
+import com.example.ui.theme.FoilSlateMid
+import com.example.ui.theme.FoilSlateStart
 import com.example.ui.theme.GoldAccent
 import com.example.ui.theme.GoldDeepLight
 import com.example.ui.theme.GoldSkirt
 import com.example.ui.theme.IndigoSkirt
+import com.example.ui.theme.VaultTextLight
 import com.example.ui.theme.WalletNavyMid
 import com.example.ui.theme.WalletNavyStart
 import com.example.ui.viewmodel.AdRewardVerificationState
@@ -209,17 +214,27 @@ fun EarnScreen(
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         item {
-            SectionHeader(
-                title = "3D Earn Hub",
-                subtitle = "Streaks, metallic scratch cards, spin wheel & verified ads"
+            Arena3dPageHeroHeader(
+                title = "3D Earn Studio",
+                subtitle = "Streaks, metallic scratch cards, spin wheel & verified ads",
+                icon = Icons.Filled.AutoAwesome,
+                badgeText = "4 MODULES",
+                badgeColor = GoldAccent
             )
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(12.dp))
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(EarnTab.entries) { tab ->
-                    FilterChip(
+                    val tabIcon = when (tab) {
+                        EarnTab.CHECKIN -> Icons.Filled.CalendarToday
+                        EarnTab.SCRATCH -> Icons.Filled.TouchApp
+                        EarnTab.SPIN -> Icons.Filled.AutoAwesome
+                        EarnTab.WATCH_AD -> Icons.Filled.OndemandVideo
+                    }
+                    Arena3dPillTab(
                         selected = selectedTab == tab,
+                        label = tab.label,
+                        icon = tabIcon,
                         onClick = { selectedTab = tab },
-                        label = { Text(tab.label) },
                         modifier = Modifier.testTag("earn_tab_${tab.name.lowercase()}")
                     )
                 }
@@ -683,7 +698,7 @@ private fun ScratchCardModule(
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     drawRect(
                         brush = Brush.linearGradient(
-                            listOf(Color(0xFF475569), Color(0xFF94A3B8), Color(0xFF334155))
+                            listOf(FoilSlateStart, FoilSlateMid, VaultTextLight, FoilSlateEnd)
                         ),
                         alpha = (1f - (scratchPoints.size / 20f)).coerceIn(0.14f, 0.92f)
                     )
@@ -1076,14 +1091,15 @@ private fun WatchAdModule(
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onErrorContainer
                         )
-                        OutlinedButton(
+                        Arena3dSecondaryButton(
+                            text = "Retry Reward Verification",
+                            icon = Icons.Filled.Refresh,
                             onClick = onRetryVerification,
-                            modifier = Modifier.fillMaxWidth().testTag("retry_ad_verification_button")
-                        ) {
-                            Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Retry Reward Verification")
-                        }
+                            accentColor = MaterialTheme.colorScheme.error,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("retry_ad_verification_button")
+                        )
                     }
                 }
             }
@@ -1114,9 +1130,12 @@ private fun WatchAdModule(
                     .testTag("watch_ad_button")
             )
             if (adState is AdLoadState.Failed || adState is AdLoadState.Idle) {
-                TextButton(onClick = onLoadAd, modifier = Modifier.height(50.dp)) {
-                    Icon(Icons.Filled.Refresh, contentDescription = "Reload Ad")
-                }
+                Arena3dCompactButton(
+                    text = "Reload",
+                    icon = Icons.Filled.Refresh,
+                    onClick = onLoadAd,
+                    filled = false
+                )
             }
         }
 

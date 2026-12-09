@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -31,18 +32,10 @@ import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.Vibration
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -70,7 +63,13 @@ import com.example.data.model.LudoVisibility
 import com.example.domain.GamePointsPolicy
 import com.example.ludo.LudoBoardView
 import com.example.ui.components.Arena3dCard
+import com.example.ui.components.Arena3dCompactButton
+import com.example.ui.components.Arena3dDialog
 import com.example.ui.components.Arena3dIconBadge
+import com.example.ui.components.Arena3dPillTab
+import com.example.ui.components.Arena3dSecondaryButton
+import com.example.ui.components.Arena3dTextField
+import com.example.ui.components.Arena3dToggleRow
 import com.example.ui.components.ArenaOverlayChipBox
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.SectionHeader
@@ -79,6 +78,7 @@ import com.example.ui.components.Tactile3dButton
 import com.example.ui.components.formatBcp
 import com.example.ui.components.formatTimestamp
 import com.example.ui.theme.BrandBlueSkirt
+import com.example.ui.theme.CoralDanger
 import com.example.ui.theme.GamePointsSkirt
 import com.example.ui.theme.GamePointsTeal
 import com.example.ui.theme.GamePointsTealBright
@@ -169,9 +169,13 @@ fun LudoScreen(
                                 tint = if (hapticsEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                        OutlinedButton(onClick = onExitLocalPractice, modifier = Modifier.testTag("ludo_exit_local_button")) {
-                            Text("Exit")
-                        }
+                        Arena3dCompactButton(
+                            text = "Exit",
+                            onClick = onExitLocalPractice,
+                            filled = false,
+                            containerColor = CoralDanger,
+                            modifier = Modifier.testTag("ludo_exit_local_button")
+                        )
                     }
                 }
             }
@@ -343,10 +347,10 @@ fun LudoScreen(
         item {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(LudoTab.entries) { tab ->
-                    FilterChip(
+                    Arena3dPillTab(
                         selected = selectedTab == tab,
+                        label = tab.label,
                         onClick = { selectedTab = tab },
-                        label = { Text(tab.label) },
                         modifier = Modifier.testTag("ludo_tab_${tab.name.lowercase()}")
                     )
                 }
@@ -367,25 +371,20 @@ fun LudoScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            OutlinedTextField(
+                            Arena3dTextField(
                                 value = joinCode,
                                 onValueChange = { joinCode = it.uppercase().take(8) },
-                                label = { Text("Room Code") },
-                                singleLine = true,
+                                label = "Room Code",
                                 modifier = Modifier
                                     .weight(1f)
                                     .testTag("ludo_join_code_input")
                             )
-                            Button(
+                            Arena3dCompactButton(
+                                text = "Join",
                                 onClick = { onJoinByCode(joinCode, onOpenOnlineRoom) },
                                 enabled = ludoEnabled && joinCode.length >= 4,
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier
-                                    .height(54.dp)
-                                    .testTag("ludo_join_code_button")
-                            ) {
-                                Text("Join", fontWeight = FontWeight.Bold)
-                            }
+                                modifier = Modifier.testTag("ludo_join_code_button")
+                            )
                         }
                         Spacer(Modifier.height(12.dp))
                         Tactile3dButton(
@@ -429,22 +428,34 @@ fun LudoScreen(
                         Spacer(Modifier.height(10.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             if (ludoSettings.twoPlayerEnabled) {
-                                OutlinedButton(
+                                Arena3dSecondaryButton(
+                                    text = "2P Friends",
                                     onClick = { onStartLocalMultiplayer(LudoMode.TWO_PLAYER) },
-                                    modifier = Modifier.weight(1f).testTag("ludo_pass_play_2p")
-                                ) { Text("2P Friends") }
+                                    accentColor = IndigoAccent,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("ludo_pass_play_2p")
+                                )
                             }
                             if (ludoSettings.threePlayerEnabled) {
-                                OutlinedButton(
+                                Arena3dSecondaryButton(
+                                    text = "3P Friends",
                                     onClick = { onStartLocalMultiplayer(LudoMode.THREE_PLAYER) },
-                                    modifier = Modifier.weight(1f).testTag("ludo_pass_play_3p")
-                                ) { Text("3P Friends") }
+                                    accentColor = IndigoAccent,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("ludo_pass_play_3p")
+                                )
                             }
                             if (ludoSettings.fourPlayerEnabled) {
-                                OutlinedButton(
+                                Arena3dSecondaryButton(
+                                    text = "4P Friends",
                                     onClick = { onStartLocalMultiplayer(LudoMode.FOUR_PLAYER) },
-                                    modifier = Modifier.weight(1f).testTag("ludo_pass_play_4p")
-                                ) { Text("4P Friends") }
+                                    accentColor = IndigoAccent,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("ludo_pass_play_4p")
+                                )
                             }
                         }
                     }
@@ -476,22 +487,34 @@ fun LudoScreen(
                         Spacer(Modifier.height(10.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             if (ludoSettings.twoPlayerEnabled) {
-                                OutlinedButton(
+                                Arena3dSecondaryButton(
+                                    text = "2P Bot",
                                     onClick = { onStartLocalPractice(LudoMode.TWO_PLAYER) },
-                                    modifier = Modifier.weight(1f).testTag("ludo_local_2p")
-                                ) { Text("2P Bot") }
+                                    accentColor = GoldAccent,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("ludo_local_2p")
+                                )
                             }
                             if (ludoSettings.threePlayerEnabled) {
-                                OutlinedButton(
+                                Arena3dSecondaryButton(
+                                    text = "3P Bot",
                                     onClick = { onStartLocalPractice(LudoMode.THREE_PLAYER) },
-                                    modifier = Modifier.weight(1f).testTag("ludo_local_3p")
-                                ) { Text("3P Bot") }
+                                    accentColor = GoldAccent,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("ludo_local_3p")
+                                )
                             }
                             if (ludoSettings.fourPlayerEnabled) {
-                                OutlinedButton(
+                                Arena3dSecondaryButton(
+                                    text = "4P Bot",
                                     onClick = { onStartLocalPractice(LudoMode.FOUR_PLAYER) },
-                                    modifier = Modifier.weight(1f).testTag("ludo_local_4p")
-                                ) { Text("4P Bot") }
+                                    accentColor = GoldAccent,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("ludo_local_4p")
+                                )
                             }
                         }
                     }
@@ -632,77 +655,75 @@ fun LudoScreen(
         val feeGp = if (freePlay) 0L else ludoSettings.defaultEntryFeeBcp
         val prizeGp = GamePointsPolicy.computeContestPrize(mode, feeGp, ludoSettings)
 
-        AlertDialog(
+        Arena3dDialog(
+            title = "Create 3D Ludo Room",
+            subtitle = "Choose format, visibility & contest rules",
+            icon = Icons.Filled.Casino,
+            accentColor = GamePointsTeal,
             onDismissRequest = { showCreateDialog = false },
-            title = { Text("Create 3D Ludo Room", fontWeight = FontWeight.Bold) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Players", style = MaterialTheme.typography.labelLarge)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        allowedModes.forEach { m ->
-                            FilterChip(
-                                selected = mode == m,
-                                onClick = { mode = m },
-                                label = { Text("${m.playerCount}P") }
-                            )
-                        }
-                    }
-                    Text("Visibility", style = MaterialTheme.typography.labelLarge)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(
-                            selected = visibility == LudoVisibility.PUBLIC,
-                            onClick = { visibility = LudoVisibility.PUBLIC },
-                            label = { Text("Public") }
-                        )
-                        FilterChip(
-                            selected = visibility == LudoVisibility.PRIVATE,
-                            onClick = { visibility = LudoVisibility.PRIVATE },
-                            label = { Text("Private") }
-                        )
-                    }
-                    if (contestAllowed) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = if (freePlay) "Free-Play Mode (0 GP)" else "Contest Mode (Entry: ${ludoSettings.defaultEntryFeeBcp} GP)",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                Text(
-                                    text = if (freePlay) "Zero GP entry • Non-cashable practice"
-                                    else "Winner Prize: $prizeGp GP (Available: $gamePointsBalance GP)",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = GamePointsTeal
-                                )
-                            }
-                            Switch(checked = !freePlay, onCheckedChange = { useContest -> freePlay = !useContest })
-                        }
-                    } else {
-                        Text(
-                            text = "Free-Play mode active (0 GP entry • Non-cashable).",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
+            dismissContent = {
+                Arena3dSecondaryButton(
+                    text = "Cancel",
+                    onClick = { showCreateDialog = false }
+                )
             },
-            confirmButton = {
-                Button(
+            confirmContent = {
+                Tactile3dButton(
+                    text = "Create & Enter",
                     onClick = {
                         showCreateDialog = false
                         onCreateRoom(mode, visibility, freePlay, ludoSettings.defaultEntryFeeBcp, onOpenOnlineRoom)
                     },
-                    modifier = Modifier.testTag("confirm_create_room_button")
-                ) { Text("Create & Enter") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showCreateDialog = false }) { Text("Cancel") }
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    skirtColor = BrandBlueSkirt,
+                    height = 44.dp,
+                    modifier = Modifier
+                        .widthIn(min = 148.dp)
+                        .testTag("confirm_create_room_button")
+                )
             }
-        )
+        ) {
+            Text("Players", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                allowedModes.forEach { m ->
+                    Arena3dPillTab(
+                        selected = mode == m,
+                        label = "${m.playerCount}P",
+                        onClick = { mode = m }
+                    )
+                }
+            }
+            Text("Visibility", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Arena3dPillTab(
+                    selected = visibility == LudoVisibility.PUBLIC,
+                    label = "Public",
+                    onClick = { visibility = LudoVisibility.PUBLIC }
+                )
+                Arena3dPillTab(
+                    selected = visibility == LudoVisibility.PRIVATE,
+                    label = "Private",
+                    onClick = { visibility = LudoVisibility.PRIVATE }
+                )
+            }
+            if (contestAllowed) {
+                Arena3dToggleRow(
+                    title = if (freePlay) "Free-Play Mode (0 GP)" else "Contest Mode (Entry: ${ludoSettings.defaultEntryFeeBcp} GP)",
+                    subtitle = if (freePlay) "Zero GP entry • Non-cashable practice"
+                    else "Winner Prize: $prizeGp GP (Available: $gamePointsBalance GP)",
+                    icon = Icons.Filled.EmojiEvents,
+                    accentColor = GamePointsTeal,
+                    checked = !freePlay,
+                    onCheckedChange = { useContest -> freePlay = !useContest }
+                )
+            } else {
+                Text(
+                    text = "Free-Play mode active (0 GP entry • Non-cashable).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
     }
 }
 
@@ -743,9 +764,11 @@ private fun RoomCard(
                     )
                 }
             }
-            Button(onClick = onAction, shape = RoundedCornerShape(12.dp)) {
-                Text(if (isMember) "Open" else "Join")
-            }
+            Arena3dCompactButton(
+                text = if (isMember) "Open" else "Join",
+                onClick = onAction,
+                containerColor = if (room.freePlay) MaterialTheme.colorScheme.primary else GamePointsTeal
+            )
         }
     }
 }

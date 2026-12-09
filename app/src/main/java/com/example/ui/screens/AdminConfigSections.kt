@@ -7,14 +7,32 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.FilterChip
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccountBalance
+import androidx.compose.material.icons.filled.AdminPanelSettings
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.Campaign
+import androidx.compose.material.icons.filled.CardGiftcard
+import androidx.compose.material.icons.filled.Casino
+import androidx.compose.material.icons.filled.EventAvailable
+import androidx.compose.material.icons.filled.MonetizationOn
+import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.Payments
+import androidx.compose.material.icons.filled.PlayCircle
+import androidx.compose.material.icons.filled.PowerSettingsNew
+import androidx.compose.material.icons.filled.SportsEsports
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.TaskAlt
+import androidx.compose.material.icons.filled.TouchApp
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -24,6 +42,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -40,16 +59,25 @@ import com.example.data.model.SupportStatus
 import com.example.data.model.WithdrawalSettingsPayload
 import com.example.domain.RewardEngineLogic
 import com.example.ui.components.Arena3dCard
+import com.example.ui.components.Arena3dIconBadge
+import com.example.ui.components.Arena3dPillTab
+import com.example.ui.components.Arena3dTextField
+import com.example.ui.components.Arena3dToggleRow
+import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.StatusPill
 import com.example.ui.components.Tactile3dButton
 import com.example.ui.components.formatTimestamp
 import com.example.ui.theme.AccentThemePreset
 import com.example.ui.theme.BrandBlueSkirt
+import com.example.ui.theme.CoralDanger
+import com.example.ui.theme.EmeraldPrimary
 import com.example.ui.theme.GamePointsSkirt
 import com.example.ui.theme.GamePointsTeal
 import com.example.ui.theme.GoldAccent
+import com.example.ui.theme.GoldSkirt
 import com.example.ui.theme.IndigoAccent
+import com.example.ui.theme.IndigoSkirt
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
@@ -63,18 +91,27 @@ fun AdminPaymentRailsEditor(
     val current = rules.getOrNull(selectedIdx)
 
     Arena3dCard(accentColor = MaterialTheme.colorScheme.primary, contentPadding = PaddingValues(16.dp)) {
-        SectionHeader(
-            title = "Payment Methods, Rates & Fees",
-            subtitle = "IMPS/Crypto rails default off until regional compliance checks pass"
-        )
-        Spacer(Modifier.height(8.dp))
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Arena3dIconBadge(
+                icon = Icons.Filled.AccountBalance,
+                accent = MaterialTheme.colorScheme.primary,
+                contentDescription = null
+            )
+            Spacer(Modifier.width(12.dp))
+            SectionHeader(
+                title = "Payment Methods, Rates & Fees",
+                subtitle = "IMPS/Crypto rails default off until regional compliance checks pass",
+                modifier = Modifier.weight(1f)
+            )
+        }
+        Spacer(Modifier.height(10.dp))
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
             items(rules.indices.toList()) { idx ->
                 val rule = rules[idx]
-                FilterChip(
+                Arena3dPillTab(
                     selected = idx == selectedIdx,
-                    onClick = { selectedIdx = idx },
-                    label = { Text(rule.method) }
+                    label = rule.method,
+                    onClick = { selectedIdx = idx }
                 )
             }
         }
@@ -85,58 +122,51 @@ fun AdminPaymentRailsEditor(
             var minText by remember(selectedIdx, current) { mutableStateOf(current.minBcp.toString()) }
             var maxText by remember(selectedIdx, current) { mutableStateOf(current.maxBcp.toString()) }
 
-            Spacer(Modifier.height(8.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(current.displayName, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                    Text(current.complianceNote, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                Switch(checked = enabled, onCheckedChange = { enabled = it })
-            }
+            Spacer(Modifier.height(10.dp))
+            Arena3dToggleRow(
+                title = current.displayName,
+                subtitle = current.complianceNote,
+                icon = Icons.Filled.Payments,
+                accentColor = if (enabled) EmeraldPrimary else MaterialTheme.colorScheme.primary,
+                checked = enabled,
+                onCheckedChange = { enabled = it }
+            )
 
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(10.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(
+                Arena3dTextField(
                     value = rateText,
                     onValueChange = { rateText = it },
-                    label = { Text("${current.currencyCode}/BCP") },
+                    label = "${current.currencyCode}/BCP",
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    singleLine = true,
                     modifier = Modifier.weight(1f)
                 )
-                OutlinedTextField(
+                Arena3dTextField(
                     value = feeText,
                     onValueChange = { feeText = it },
-                    label = { Text("Fee %") },
+                    label = "Fee %",
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    singleLine = true,
                     modifier = Modifier.weight(1f)
                 )
             }
             Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(
+                Arena3dTextField(
                     value = minText,
                     onValueChange = { minText = it },
-                    label = { Text("Min BCP") },
+                    label = "Min BCP",
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    singleLine = true,
                     modifier = Modifier.weight(1f)
                 )
-                OutlinedTextField(
+                Arena3dTextField(
                     value = maxText,
                     onValueChange = { maxText = it },
-                    label = { Text("Max BCP") },
+                    label = "Max BCP",
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    singleLine = true,
                     modifier = Modifier.weight(1f)
                 )
             }
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(12.dp))
             Tactile3dButton(
                 text = "Save ${current.method} Rail",
                 onClick = {
@@ -191,40 +221,74 @@ fun AdminRewardsAdMobLudoConfigSection(
         var referralsEn by remember(appConfig) { mutableStateOf(appConfig.referralsEnabled) }
 
         Arena3dCard(accentColor = MaterialTheme.colorScheme.primary, contentPadding = PaddingValues(16.dp)) {
-            SectionHeader(
-                title = "App Config, Maintenance & Accent Theme",
-                subtitle = "Global feature gates, maintenance notice & student brand theme"
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Arena3dIconBadge(
+                    icon = Icons.Filled.Tune,
+                    accent = MaterialTheme.colorScheme.primary,
+                    contentDescription = null
+                )
+                Spacer(Modifier.width(12.dp))
+                SectionHeader(
+                    title = "App Config & Maintenance",
+                    subtitle = "Global feature gates, maintenance notice & student brand theme",
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            Spacer(Modifier.height(10.dp))
+            Arena3dToggleRow(
+                title = "Maintenance Mode",
+                subtitle = "Blocks student users; Admins still bypass safely",
+                icon = Icons.Filled.Build,
+                accentColor = CoralDanger,
+                checked = maintenanceMode,
+                onCheckedChange = { maintenanceMode = it }
             )
-            Spacer(Modifier.height(6.dp))
-            AdminToggleRow("Maintenance Mode (Admins Bypass)", maintenanceMode) { maintenanceMode = it }
-            OutlinedTextField(
+            Spacer(Modifier.height(8.dp))
+            Arena3dTextField(
                 value = maintenanceMsg,
                 onValueChange = { maintenanceMsg = it },
-                label = { Text("Maintenance Banner Message") },
-                minLines = 2,
-                modifier = Modifier.fillMaxWidth()
+                label = "Maintenance Banner Message",
+                singleLine = false,
+                minLines = 2
             )
-            Spacer(Modifier.height(6.dp))
-            Text("Accent Theme Preset", style = MaterialTheme.typography.labelLarge)
+            Spacer(Modifier.height(10.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Arena3dIconBadge(
+                    icon = Icons.Filled.Palette,
+                    accent = IndigoAccent,
+                    size = 32.dp,
+                    iconSize = 17.dp
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "Accent Theme Preset",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+            Spacer(Modifier.height(8.dp))
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(AccentThemePreset.entries) { preset ->
-                    FilterChip(
+                    Arena3dPillTab(
                         selected = accentPreset == preset.id,
-                        onClick = { accentPreset = preset.id },
-                        label = { Text(preset.label) }
+                        label = preset.label,
+                        onClick = { accentPreset = preset.id }
                     )
                 }
             }
-            AdminToggleRow("Daily Check-In Enabled", checkinEn) { checkinEn = it }
-            AdminToggleRow("Scratch Card Enabled", scratchEn) { scratchEn = it }
-            AdminToggleRow("Spin Wheel Enabled", spinEn) { spinEn = it }
-            AdminToggleRow("Tasks Enabled", tasksEn) { tasksEn = it }
-            AdminToggleRow("Rewarded Ads Enabled", adsEn) { adsEn = it }
-            AdminToggleRow("Withdrawals Enabled", withdrawalsEn) { withdrawalsEn = it }
-            AdminToggleRow("Online Ludo Rooms Enabled", ludoEn) { ludoEn = it }
-            AdminToggleRow("Referral Program Enabled", referralsEn) { referralsEn = it }
+            Spacer(Modifier.height(10.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Arena3dToggleRow("Daily Check-In Enabled", checkinEn, { checkinEn = it }, icon = Icons.Filled.EventAvailable)
+                Arena3dToggleRow("Scratch Card Enabled", scratchEn, { scratchEn = it }, icon = Icons.Filled.AutoAwesome)
+                Arena3dToggleRow("Spin Wheel Enabled", spinEn, { spinEn = it }, icon = Icons.Filled.Casino)
+                Arena3dToggleRow("Tasks Enabled", tasksEn, { tasksEn = it }, icon = Icons.Filled.TaskAlt)
+                Arena3dToggleRow("Rewarded Ads Enabled", adsEn, { adsEn = it }, icon = Icons.Filled.PlayCircle)
+                Arena3dToggleRow("Withdrawals Enabled", withdrawalsEn, { withdrawalsEn = it }, icon = Icons.Filled.Payments)
+                Arena3dToggleRow("Online Ludo Rooms Enabled", ludoEn, { ludoEn = it }, icon = Icons.Filled.SportsEsports, accentColor = GamePointsTeal)
+                Arena3dToggleRow("Referral Program Enabled", referralsEn, { referralsEn = it }, icon = Icons.Filled.CardGiftcard)
+            }
 
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(12.dp))
             Tactile3dButton(
                 text = "Save Global App Config",
                 onClick = {
@@ -257,6 +321,7 @@ fun AdminRewardsAdMobLudoConfigSection(
         // Daily Checkin / Scratch / Spin Config with Ad-Gate + Lifetime Cap
         listOf("daily_checkin", "scratch_card", "spin_wheel").forEach { key ->
             val cfg = rewardConfigs[key] ?: RewardConfig(id = key, featureKey = key)
+            val (featureTitle, featureIcon) = rewardFeatureMeta(key)
             var enabled by remember(cfg) { mutableStateOf(cfg.enabled) }
             var dailyLimit by remember(cfg) { mutableStateOf(cfg.dailyLimit.toString()) }
             var totalLimit by remember(cfg) { mutableStateOf(cfg.perUserTotalLimit.toString()) }
@@ -273,80 +338,106 @@ fun AdminRewardsAdMobLudoConfigSection(
             Arena3dCard(accentColor = GoldAccent, contentPadding = PaddingValues(16.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(key.replace("_", " ").uppercase(), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    Switch(checked = enabled, onCheckedChange = { enabled = it })
+                    Arena3dIconBadge(icon = featureIcon, accent = GoldAccent, contentDescription = null)
+                    Spacer(Modifier.width(12.dp))
+                    SectionHeader(
+                        title = featureTitle,
+                        subtitle = if (enabled) "Feature active for students" else "Currently paused",
+                        modifier = Modifier.weight(1f)
+                    )
                 }
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(10.dp))
+                Arena3dToggleRow(
+                    title = "$featureTitle Enabled",
+                    icon = Icons.Filled.PowerSettingsNew,
+                    accentColor = GoldAccent,
+                    checked = enabled,
+                    onCheckedChange = { enabled = it }
+                )
+                Spacer(Modifier.height(10.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
+                    Arena3dTextField(
                         value = dailyLimit,
                         onValueChange = { dailyLimit = it },
-                        label = { Text("Daily Cap") },
+                        label = "Daily Cap",
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        singleLine = true,
                         modifier = Modifier.weight(1f)
                     )
-                    OutlinedTextField(
+                    Arena3dTextField(
                         value = totalLimit,
                         onValueChange = { totalLimit = it },
-                        label = { Text("Lifetime Cap") },
+                        label = "Lifetime Cap",
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        singleLine = true,
                         modifier = Modifier.weight(1f)
                     )
-                    OutlinedTextField(
+                    Arena3dTextField(
                         value = baseReward,
                         onValueChange = { baseReward = it },
-                        label = { Text("Base BCP") },
+                        label = "Base BCP",
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        singleLine = true,
                         modifier = Modifier.weight(1f)
                     )
                 }
                 if (key == "daily_checkin") {
-                    Spacer(Modifier.height(6.dp))
-                    OutlinedTextField(
+                    Spacer(Modifier.height(8.dp))
+                    Arena3dTextField(
                         value = streakBonus,
                         onValueChange = { streakBonus = it },
-                        label = { Text("7-Day Streak Bonus (+BCP/day)") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
+                        label = "7-Day Streak Bonus (+BCP/day)",
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
                     )
                 }
 
                 if (key == "scratch_card") {
-                    Spacer(Modifier.height(6.dp))
-                    OutlinedTextField(
+                    Spacer(Modifier.height(8.dp))
+                    Arena3dTextField(
                         value = scratchPrizesText,
                         onValueChange = { scratchPrizesText = it },
-                        label = { Text("Scratch Prize Pool (comma-separated BCP)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
+                        label = "Scratch Prize Pool (comma-separated BCP)"
                     )
-                    AdminToggleRow("Require Foil Scratch Before Claim", revealBeforeClaim) { revealBeforeClaim = it }
+                    Spacer(Modifier.height(8.dp))
+                    Arena3dToggleRow(
+                        title = "Require Foil Scratch Before Claim",
+                        icon = Icons.Filled.TouchApp,
+                        accentColor = GoldAccent,
+                        checked = revealBeforeClaim,
+                        onCheckedChange = { revealBeforeClaim = it }
+                    )
                 }
 
                 if (key == "spin_wheel") {
-                    Spacer(Modifier.height(6.dp))
-                    OutlinedTextField(
+                    Spacer(Modifier.height(8.dp))
+                    Arena3dTextField(
                         value = spinJsonText,
                         onValueChange = { spinJsonText = it },
-                        label = { Text("Spin Segments JSON (optional override)") },
-                        minLines = 2,
-                        modifier = Modifier.fillMaxWidth()
+                        label = "Spin Segments JSON (optional override)",
+                        singleLine = false,
+                        minLines = 2
                     )
                 }
 
-                AdminToggleRow("Require Rewarded Ad Before Unlock", requireAd) { requireAd = it }
-                AdminToggleRow("Withdrawable-eligible BCP", withdrawable) { withdrawable = it }
-
                 Spacer(Modifier.height(8.dp))
+                Arena3dToggleRow(
+                    title = "Require Rewarded Ad Before Unlock",
+                    icon = Icons.Filled.PlayCircle,
+                    accentColor = GoldAccent,
+                    checked = requireAd,
+                    onCheckedChange = { requireAd = it }
+                )
+                Spacer(Modifier.height(8.dp))
+                Arena3dToggleRow(
+                    title = "Withdrawable-eligible BCP",
+                    icon = Icons.Filled.VerifiedUser,
+                    accentColor = EmeraldPrimary,
+                    checked = withdrawable,
+                    onCheckedChange = { withdrawable = it }
+                )
+
+                Spacer(Modifier.height(12.dp))
                 Tactile3dButton(
-                    text = "Update $key",
+                    text = "Save $featureTitle",
                     onClick = {
                         val updatedOptionsJson = when (key) {
                             "scratch_card" -> {
@@ -377,7 +468,7 @@ fun AdminRewardsAdMobLudoConfigSection(
                     containerColor = MaterialTheme.colorScheme.primary,
                     contentColor = MaterialTheme.colorScheme.onPrimary,
                     skirtColor = BrandBlueSkirt,
-                    height = 44.dp,
+                    height = 46.dp,
                     modifier = Modifier.fillMaxWidth()
                 )
             }
@@ -395,55 +486,59 @@ fun AdminRewardsAdMobLudoConfigSection(
         var adTotalLimit by remember(adMobSettings) { mutableStateOf(adMobSettings.perUserTotalAdLimit.toString()) }
 
         Arena3dCard(accentColor = IndigoAccent, contentPadding = PaddingValues(16.dp)) {
-            SectionHeader(title = "AdMob Placements & Caps", subtitle = "Rewarded Ad BCP is strictly locked non-cashable")
-            Spacer(Modifier.height(6.dp))
-            AdminToggleRow("Enable Ads Globally", adsEnabled) { adsEnabled = it }
-            AdminToggleRow("Home Screen Banner Enabled", homeBannerEnabled) { homeBannerEnabled = it }
-            AdminToggleRow("Earn Screen Banner Enabled", earnBannerEnabled) { earnBannerEnabled = it }
-            AdminToggleRow("Post-Match Ludo Interstitial Enabled", ludoInterstitialEnabled) { ludoInterstitialEnabled = it }
-            OutlinedTextField(
-                value = rewardedUnit,
-                onValueChange = { rewardedUnit = it },
-                label = { Text("Rewarded Ad Unit ID (blank = Google Test)") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-            Spacer(Modifier.height(6.dp))
-            OutlinedTextField(
-                value = bannerUnit,
-                onValueChange = { bannerUnit = it },
-                label = { Text("Banner Ad Unit ID (blank = Google Test)") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-            Spacer(Modifier.height(6.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(
-                    value = adRewardBcp,
-                    onValueChange = { adRewardBcp = it },
-                    label = { Text("BCP / Ad") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    singleLine = true,
-                    modifier = Modifier.weight(1f)
-                )
-                OutlinedTextField(
-                    value = adLimit,
-                    onValueChange = { adLimit = it },
-                    label = { Text("Daily Cap") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    singleLine = true,
-                    modifier = Modifier.weight(1f)
-                )
-                OutlinedTextField(
-                    value = adTotalLimit,
-                    onValueChange = { adTotalLimit = it },
-                    label = { Text("Lifetime Cap") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    singleLine = true,
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Arena3dIconBadge(icon = Icons.Filled.PlayCircle, accent = IndigoAccent, contentDescription = null)
+                Spacer(Modifier.width(12.dp))
+                SectionHeader(
+                    title = "AdMob Placements & Caps",
+                    subtitle = "Rewarded Ad BCP is strictly locked non-cashable",
                     modifier = Modifier.weight(1f)
                 )
             }
             Spacer(Modifier.height(10.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Arena3dToggleRow("Enable Ads Globally", adsEnabled, { adsEnabled = it }, icon = Icons.Filled.PowerSettingsNew, accentColor = IndigoAccent)
+                Arena3dToggleRow("Home Screen Banner Enabled", homeBannerEnabled, { homeBannerEnabled = it }, accentColor = IndigoAccent)
+                Arena3dToggleRow("Earn Screen Banner Enabled", earnBannerEnabled, { earnBannerEnabled = it }, accentColor = IndigoAccent)
+                Arena3dToggleRow("Post-Match Ludo Interstitial Enabled", ludoInterstitialEnabled, { ludoInterstitialEnabled = it }, accentColor = IndigoAccent)
+            }
+            Spacer(Modifier.height(10.dp))
+            Arena3dTextField(
+                value = rewardedUnit,
+                onValueChange = { rewardedUnit = it },
+                label = "Rewarded Ad Unit ID (blank = Google Test)"
+            )
+            Spacer(Modifier.height(8.dp))
+            Arena3dTextField(
+                value = bannerUnit,
+                onValueChange = { bannerUnit = it },
+                label = "Banner Ad Unit ID (blank = Google Test)"
+            )
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Arena3dTextField(
+                    value = adRewardBcp,
+                    onValueChange = { adRewardBcp = it },
+                    label = "BCP / Ad",
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.weight(1f)
+                )
+                Arena3dTextField(
+                    value = adLimit,
+                    onValueChange = { adLimit = it },
+                    label = "Daily Cap",
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.weight(1f)
+                )
+                Arena3dTextField(
+                    value = adTotalLimit,
+                    onValueChange = { adTotalLimit = it },
+                    label = "Lifetime Cap",
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            Spacer(Modifier.height(12.dp))
             Tactile3dButton(
                 text = "Save AdMob Config",
                 onClick = {
@@ -463,9 +558,9 @@ fun AdminRewardsAdMobLudoConfigSection(
                         )
                     )
                 },
-                containerColor = MaterialTheme.colorScheme.primary,
-                contentColor = MaterialTheme.colorScheme.onPrimary,
-                skirtColor = BrandBlueSkirt,
+                containerColor = IndigoAccent,
+                contentColor = Color.White,
+                skirtColor = IndigoSkirt,
                 height = 46.dp,
                 modifier = Modifier.fillMaxWidth()
             )
@@ -487,69 +582,82 @@ fun AdminRewardsAdMobLudoConfigSection(
         var extraCapture by remember(ludoSettings) { mutableStateOf(ludoSettings.extraTurnOnCapture) }
 
         Arena3dCard(accentColor = GamePointsTeal, contentPadding = PaddingValues(16.dp)) {
-            SectionHeader(
-                title = "Ludo Contest & Game Points Rules",
-                subtitle = "Strict non-cashable contest points — never convertible to real cash"
-            )
-            Spacer(Modifier.height(6.dp))
-            AdminToggleRow("Contest Mode (GP Entry -> GP Prize)", contestMode) { contestMode = it }
-            AdminToggleRow("Free-Play Mode Enabled", freePlay) { freePlay = it }
-            AdminToggleRow("GP Entry Fees Enabled", entryFees) { entryFees = it }
-            AdminToggleRow("2P / 3P / 4P Modes Enabled", p2Enabled && p3Enabled && p4Enabled) {
-                p2Enabled = true
-                p3Enabled = it
-                p4Enabled = it
-            }
-            AdminToggleRow("Extra Turn on 6 / Capture", extraSix && extraCapture) {
-                extraSix = it
-                extraCapture = it
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(
-                    value = defaultFeeGp,
-                    onValueChange = { defaultFeeGp = it },
-                    label = { Text("Entry GP") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    singleLine = true,
-                    modifier = Modifier.weight(1f)
-                )
-                OutlinedTextField(
-                    value = starterGp,
-                    onValueChange = { starterGp = it },
-                    label = { Text("Starter GP/Day") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    singleLine = true,
-                    modifier = Modifier.weight(1f)
-                )
-            }
-            Spacer(Modifier.height(6.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(
-                    value = win2pGp,
-                    onValueChange = { win2pGp = it },
-                    label = { Text("2P Prize GP") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    singleLine = true,
-                    modifier = Modifier.weight(1f)
-                )
-                OutlinedTextField(
-                    value = win3pGp,
-                    onValueChange = { win3pGp = it },
-                    label = { Text("3P Prize GP") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    singleLine = true,
-                    modifier = Modifier.weight(1f)
-                )
-                OutlinedTextField(
-                    value = win4pGp,
-                    onValueChange = { win4pGp = it },
-                    label = { Text("4P Prize GP") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    singleLine = true,
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Arena3dIconBadge(icon = Icons.Filled.SportsEsports, accent = GamePointsTeal, contentDescription = null)
+                Spacer(Modifier.width(12.dp))
+                SectionHeader(
+                    title = "Ludo Contest & Game Points Rules",
+                    subtitle = "Strict non-cashable contest points — never convertible to real cash",
                     modifier = Modifier.weight(1f)
                 )
             }
             Spacer(Modifier.height(10.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Arena3dToggleRow("Contest Mode (GP Entry -> GP Prize)", contestMode, { contestMode = it }, icon = Icons.Filled.MonetizationOn, accentColor = GamePointsTeal)
+                Arena3dToggleRow("Free-Play Mode Enabled", freePlay, { freePlay = it }, accentColor = GamePointsTeal)
+                Arena3dToggleRow("GP Entry Fees Enabled", entryFees, { entryFees = it }, accentColor = GamePointsTeal)
+                Arena3dToggleRow(
+                    title = "2P / 3P / 4P Modes Enabled",
+                    checked = p2Enabled && p3Enabled && p4Enabled,
+                    onCheckedChange = {
+                        p2Enabled = true
+                        p3Enabled = it
+                        p4Enabled = it
+                    },
+                    accentColor = GamePointsTeal
+                )
+                Arena3dToggleRow(
+                    title = "Extra Turn on 6 / Capture",
+                    checked = extraSix && extraCapture,
+                    onCheckedChange = {
+                        extraSix = it
+                        extraCapture = it
+                    },
+                    accentColor = GamePointsTeal
+                )
+            }
+            Spacer(Modifier.height(10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Arena3dTextField(
+                    value = defaultFeeGp,
+                    onValueChange = { defaultFeeGp = it },
+                    label = "Entry GP",
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.weight(1f)
+                )
+                Arena3dTextField(
+                    value = starterGp,
+                    onValueChange = { starterGp = it },
+                    label = "Starter GP/Day",
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Arena3dTextField(
+                    value = win2pGp,
+                    onValueChange = { win2pGp = it },
+                    label = "2P Prize GP",
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.weight(1f)
+                )
+                Arena3dTextField(
+                    value = win3pGp,
+                    onValueChange = { win3pGp = it },
+                    label = "3P Prize GP",
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.weight(1f)
+                )
+                Arena3dTextField(
+                    value = win4pGp,
+                    onValueChange = { win4pGp = it },
+                    label = "4P Prize GP",
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            Spacer(Modifier.height(12.dp))
             Tactile3dButton(
                 text = "Save Ludo Contest Rules",
                 onClick = {
@@ -581,16 +689,11 @@ fun AdminRewardsAdMobLudoConfigSection(
     }
 }
 
-@Composable
-private fun AdminToggleRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-        Switch(checked = checked, onCheckedChange = onChange)
-    }
+private fun rewardFeatureMeta(key: String): Pair<String, ImageVector> = when (key) {
+    "daily_checkin" -> "Daily Check-In" to Icons.Filled.EventAvailable
+    "scratch_card" -> "Scratch Card" to Icons.Filled.AutoAwesome
+    "spin_wheel" -> "Spin Wheel" to Icons.Filled.Casino
+    else -> key.replace("_", " ").replaceFirstChar { it.uppercase() } to Icons.Filled.Star
 }
 
 @Composable
@@ -608,18 +711,44 @@ fun AdminOpsSection(
         var annPriority by remember { mutableStateOf("INFO") }
 
         Arena3dCard(accentColor = MaterialTheme.colorScheme.primary, contentPadding = PaddingValues(16.dp)) {
-            SectionHeader(title = "Broadcast Announcement")
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Arena3dIconBadge(icon = Icons.Filled.Campaign, accent = MaterialTheme.colorScheme.primary, contentDescription = null)
+                Spacer(Modifier.width(12.dp))
+                SectionHeader(
+                    title = "Broadcast Announcement",
+                    subtitle = "Push live notice banners across all student home feeds",
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            Spacer(Modifier.height(10.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf("INFO", "PROMO", "ALERT").forEach { p ->
-                    FilterChip(selected = annPriority == p, onClick = { annPriority = p }, label = { Text(p) })
+                    Arena3dPillTab(
+                        selected = annPriority == p,
+                        label = p,
+                        selectedColor = when (p) {
+                            "ALERT" -> CoralDanger
+                            "PROMO" -> GoldAccent
+                            else -> MaterialTheme.colorScheme.primary
+                        },
+                        selectedSecondaryColor = when (p) {
+                            "ALERT" -> CoralDanger
+                            "PROMO" -> GoldAccent
+                            else -> MaterialTheme.colorScheme.primary
+                        },
+                        onClick = { annPriority = p },
+                        modifier = Modifier.weight(1f)
+                    )
                 }
             }
-            OutlinedTextField(value = annTitle, onValueChange = { annTitle = it }, label = { Text("Title") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-            Spacer(Modifier.height(6.dp))
-            OutlinedTextField(value = annBody, onValueChange = { annBody = it }, label = { Text("Message") }, minLines = 2, modifier = Modifier.fillMaxWidth())
             Spacer(Modifier.height(10.dp))
+            Arena3dTextField(value = annTitle, onValueChange = { annTitle = it }, label = "Title")
+            Spacer(Modifier.height(8.dp))
+            Arena3dTextField(value = annBody, onValueChange = { annBody = it }, label = "Message", singleLine = false, minLines = 2)
+            Spacer(Modifier.height(12.dp))
             Tactile3dButton(
                 text = "Publish Announcement",
+                icon = Icons.Filled.NotificationsActive,
                 onClick = {
                     if (annTitle.isNotBlank() && annBody.isNotBlank()) {
                         onPublishAnnouncement(annTitle, annBody, annPriority)
@@ -627,6 +756,7 @@ fun AdminOpsSection(
                         annBody = ""
                     }
                 },
+                enabled = annTitle.isNotBlank() && annBody.isNotBlank(),
                 height = 46.dp,
                 modifier = Modifier.fillMaxWidth()
             )
@@ -636,22 +766,29 @@ fun AdminOpsSection(
         var campSponsor by remember { mutableStateOf("") }
         var campReward by remember { mutableStateOf("50") }
         Arena3dCard(accentColor = GoldAccent, contentPadding = PaddingValues(16.dp)) {
-            SectionHeader(title = "Sponsored Campaign")
-            Spacer(Modifier.height(6.dp))
-            OutlinedTextField(value = campTitle, onValueChange = { campTitle = it }, label = { Text("Campaign Title") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-            Spacer(Modifier.height(6.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(value = campSponsor, onValueChange = { campSponsor = it }, label = { Text("Sponsor") }, singleLine = true, modifier = Modifier.weight(1f))
-                OutlinedTextField(
-                    value = campReward,
-                    onValueChange = { campReward = it },
-                    label = { Text("Reward BCP") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    singleLine = true,
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Arena3dIconBadge(icon = Icons.Filled.Star, accent = GoldAccent, contentDescription = null)
+                Spacer(Modifier.width(12.dp))
+                SectionHeader(
+                    title = "Sponsored Campaign",
+                    subtitle = "Create featured partner tasks and bonus pools",
                     modifier = Modifier.weight(1f)
                 )
             }
             Spacer(Modifier.height(10.dp))
+            Arena3dTextField(value = campTitle, onValueChange = { campTitle = it }, label = "Campaign Title")
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Arena3dTextField(value = campSponsor, onValueChange = { campSponsor = it }, label = "Sponsor", modifier = Modifier.weight(1f))
+                Arena3dTextField(
+                    value = campReward,
+                    onValueChange = { campReward = it },
+                    label = "Reward BCP",
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            Spacer(Modifier.height(12.dp))
             Tactile3dButton(
                 text = "Create Campaign",
                 onClick = {
@@ -662,36 +799,48 @@ fun AdminOpsSection(
                         campSponsor = ""
                     }
                 },
+                enabled = campTitle.isNotBlank() && campSponsor.isNotBlank(),
+                containerColor = GoldAccent,
+                contentColor = Color.White,
+                skirtColor = GoldSkirt,
                 height = 46.dp,
                 modifier = Modifier.fillMaxWidth()
             )
         }
 
-        SectionHeader(title = "Support Tickets (${supportRequests.size})")
-        supportRequests.take(15).forEach { req ->
-            var replyText by remember(req.id) { mutableStateOf(req.adminReply) }
-            Arena3dCard(accentColor = MaterialTheme.colorScheme.secondary, contentPadding = PaddingValues(14.dp)) {
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text(req.subject, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                    StatusPill(req.status, MaterialTheme.colorScheme.secondaryContainer, MaterialTheme.colorScheme.onSecondaryContainer)
+        SectionHeader(title = "Support Tickets (${supportRequests.size})", subtitle = "Respond to student queries and payout inquiries")
+        if (supportRequests.isEmpty()) {
+            EmptyStateCard(
+                title = "No Support Tickets",
+                message = "Student help desk requests will appear here as soon as they are submitted."
+            )
+        } else {
+            supportRequests.take(15).forEach { req ->
+                var replyText by remember(req.id) { mutableStateOf(req.adminReply) }
+                Arena3dCard(accentColor = MaterialTheme.colorScheme.secondary, contentPadding = PaddingValues(14.dp)) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(req.subject, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                        StatusPill(req.status, MaterialTheme.colorScheme.secondaryContainer, MaterialTheme.colorScheme.onSecondaryContainer)
+                    }
+                    Text("${req.category} • User: ${req.userId.take(10)} • ${formatTimestamp(req.createdAt)}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.height(4.dp))
+                    Text(req.message, style = MaterialTheme.typography.bodyMedium)
+                    Spacer(Modifier.height(8.dp))
+                    Arena3dTextField(
+                        value = replyText,
+                        onValueChange = { replyText = it },
+                        label = "Admin Reply",
+                        singleLine = false,
+                        minLines = 2
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Tactile3dButton(
+                        text = "Resolve & Reply",
+                        onClick = { onReplySupport(req.id, SupportStatus.RESOLVED, replyText) },
+                        height = 44.dp,
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
-                Text("${req.category} • User: ${req.userId.take(10)} • ${formatTimestamp(req.createdAt)}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Spacer(Modifier.height(4.dp))
-                Text(req.message, style = MaterialTheme.typography.bodyMedium)
-                Spacer(Modifier.height(6.dp))
-                OutlinedTextField(
-                    value = replyText,
-                    onValueChange = { replyText = it },
-                    label = { Text("Admin Reply") },
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Spacer(Modifier.height(8.dp))
-                Tactile3dButton(
-                    text = "Resolve & Reply",
-                    onClick = { onReplySupport(req.id, SupportStatus.RESOLVED, replyText) },
-                    height = 44.dp,
-                    modifier = Modifier.fillMaxWidth()
-                )
             }
         }
 
@@ -699,18 +848,32 @@ fun AdminOpsSection(
         var newAdminEmail by remember { mutableStateOf("") }
         var selectedRole by remember { mutableStateOf(AdminRoleType.MODERATOR) }
         Arena3dCard(accentColor = IndigoAccent, contentPadding = PaddingValues(16.dp)) {
-            SectionHeader(title = "Admin Role Management", subtitle = "Active admins: ${adminRoles.count { it.active }}")
-            Spacer(Modifier.height(6.dp))
-            OutlinedTextField(value = newAdminUid, onValueChange = { newAdminUid = it }, label = { Text("Target Firebase UID") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-            Spacer(Modifier.height(6.dp))
-            OutlinedTextField(value = newAdminEmail, onValueChange = { newAdminEmail = it }, label = { Text("Target Google Email") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-            Spacer(Modifier.height(6.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                AdminRoleType.entries.forEach { r ->
-                    FilterChip(selected = selectedRole == r, onClick = { selectedRole = r }, label = { Text(r.name) })
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Arena3dIconBadge(icon = Icons.Filled.AdminPanelSettings, accent = IndigoAccent, contentDescription = null)
+                Spacer(Modifier.width(12.dp))
+                SectionHeader(
+                    title = "Admin Role Management",
+                    subtitle = "Active admins: ${adminRoles.count { it.active }}",
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            Spacer(Modifier.height(10.dp))
+            Arena3dTextField(value = newAdminUid, onValueChange = { newAdminUid = it }, label = "Target Firebase UID")
+            Spacer(Modifier.height(8.dp))
+            Arena3dTextField(value = newAdminEmail, onValueChange = { newAdminEmail = it }, label = "Target Google Email")
+            Spacer(Modifier.height(10.dp))
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(AdminRoleType.entries) { r ->
+                    Arena3dPillTab(
+                        selected = selectedRole == r,
+                        label = r.name,
+                        selectedColor = IndigoAccent,
+                        selectedSecondaryColor = IndigoAccent,
+                        onClick = { selectedRole = r }
+                    )
                 }
             }
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(12.dp))
             Tactile3dButton(
                 text = "Grant Admin Role",
                 onClick = {
@@ -720,14 +883,42 @@ fun AdminOpsSection(
                         newAdminEmail = ""
                     }
                 },
-                height = 44.dp,
+                enabled = newAdminUid.isNotBlank() && newAdminEmail.isNotBlank(),
+                containerColor = IndigoAccent,
+                contentColor = Color.White,
+                skirtColor = IndigoSkirt,
+                height = 46.dp,
                 modifier = Modifier.fillMaxWidth()
             )
-            Spacer(Modifier.height(6.dp))
-            adminRoles.forEach { role ->
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("${role.email} (${role.userId.take(8)}...)", style = MaterialTheme.typography.bodyMedium)
-                    Text(role.role, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+            if (adminRoles.isNotEmpty()) {
+                Spacer(Modifier.height(12.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    adminRoles.forEach { role ->
+                        Arena3dCard(
+                            accentColor = IndigoAccent,
+                            elevation = 2.dp,
+                            cornerRadius = 14.dp,
+                            contentPadding = PaddingValues(12.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "${role.email} (${role.userId.take(8)}...)",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                StatusPill(
+                                    text = role.role,
+                                    containerColor = IndigoAccent.copy(alpha = 0.14f),
+                                    contentColor = IndigoAccent
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }

@@ -16,19 +16,30 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.AccountBalanceWallet
+import androidx.compose.material.icons.filled.AdminPanelSettings
+import androidx.compose.material.icons.filled.AssignmentTurnedIn
+import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Dashboard
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.Payments
+import androidx.compose.material.icons.filled.People
+import androidx.compose.material.icons.filled.PlayCircle
+import androidx.compose.material.icons.filled.PowerSettingsNew
+import androidx.compose.material.icons.filled.ReceiptLong
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shield
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import androidx.compose.material.icons.filled.SportsEsports
+import androidx.compose.material.icons.filled.Tag
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -38,6 +49,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -52,13 +64,19 @@ import com.example.data.model.UserProfile
 import com.example.data.model.WithdrawalSettingsPayload
 import com.example.data.model.WithdrawalStatus
 import com.example.ui.components.Arena3dCard
+import com.example.ui.components.Arena3dCompactButton
 import com.example.ui.components.Arena3dIconBadge
+import com.example.ui.components.Arena3dPageHeroHeader
+import com.example.ui.components.Arena3dPillTab
+import com.example.ui.components.Arena3dTextField
+import com.example.ui.components.Arena3dToggleRow
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.StatusPill
 import com.example.ui.components.Tactile3dButton
 import com.example.ui.components.formatBcp
 import com.example.ui.components.formatTimestamp
+import com.example.ui.theme.AuthGoldBright
 import com.example.ui.theme.BrandBlueSkirt
 import com.example.ui.theme.CoralDanger
 import com.example.ui.theme.EmeraldPrimary
@@ -67,13 +85,13 @@ import com.example.ui.theme.GoldAccent
 import com.example.ui.theme.IndigoAccent
 import com.example.ui.viewmodel.AdminViewModel
 
-private enum class AdminTab(val label: String) {
-    OVERVIEW("Overview"),
-    USERS("Users & Wallet"),
-    TASKS("Tasks & Queue"),
-    WITHDRAWALS("Withdrawals"),
-    CONFIG("Config"),
-    OPS("Ops & RBAC")
+private enum class AdminTab(val label: String, val icon: ImageVector) {
+    OVERVIEW("Overview", Icons.Filled.Dashboard),
+    USERS("Users & Wallet", Icons.Filled.People),
+    TASKS("Tasks & Queue", Icons.Filled.AssignmentTurnedIn),
+    WITHDRAWALS("Withdrawals", Icons.Filled.Payments),
+    CONFIG("Config", Icons.Filled.Tune),
+    OPS("Ops & RBAC", Icons.Filled.AdminPanelSettings)
 }
 
 @Composable
@@ -115,48 +133,47 @@ fun AdminPanelScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         item {
-            Arena3dCard(
-                accentColor = MaterialTheme.colorScheme.primary,
-                contentPadding = PaddingValues(12.dp)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = onBack) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                        }
-                        Arena3dIconBadge(
-                            icon = Icons.Filled.Shield,
-                            accent = MaterialTheme.colorScheme.primary,
-                            contentDescription = null,
-                            size = 40.dp,
-                            iconSize = 20.dp
-                        )
-                        Spacer(Modifier.width(10.dp))
-                        Column {
-                            Text("Admin Control Center", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                            Text("Zero-Trust Operations & Audit", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
+                Arena3dCompactButton(
+                    text = "Back to App",
+                    icon = Icons.AutoMirrored.Filled.ArrowBack,
+                    filled = false,
+                    onClick = onBack
+                )
+                StatusPill(
+                    text = if (appConfig.maintenanceMode) "MAINTENANCE ON" else "SYSTEM LIVE",
+                    containerColor = if (appConfig.maintenanceMode) {
+                        MaterialTheme.colorScheme.errorContainer
+                    } else {
+                        EmeraldPrimary.copy(alpha = 0.14f)
+                    },
+                    contentColor = if (appConfig.maintenanceMode) {
+                        MaterialTheme.colorScheme.onErrorContainer
+                    } else {
+                        EmeraldPrimary
                     }
-                    if (appConfig.maintenanceMode) {
-                        StatusPill(
-                            text = "MAINTENANCE",
-                            containerColor = MaterialTheme.colorScheme.errorContainer,
-                            contentColor = MaterialTheme.colorScheme.onErrorContainer
-                        )
-                    }
-                }
+                )
             }
             Spacer(Modifier.height(10.dp))
+            Arena3dPageHeroHeader(
+                title = "Admin Control Center",
+                subtitle = "Zero-Trust Operations, Economy & Audit",
+                icon = Icons.Filled.Shield,
+                badgeText = "${users.size} Users",
+                badgeColor = AuthGoldBright
+            )
+            Spacer(Modifier.height(12.dp))
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(AdminTab.entries) { tab ->
-                    FilterChip(
+                    Arena3dPillTab(
                         selected = selectedTab == tab,
+                        label = tab.label,
+                        icon = tab.icon,
                         onClick = { selectedTab = tab },
-                        label = { Text(tab.label) },
                         modifier = Modifier.testTag("admin_tab_${tab.name.lowercase()}")
                     )
                 }
@@ -196,16 +213,52 @@ fun AdminPanelScreen(
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                            AdminMetricCard("Users (Active)", "${users.size} ($activeUsers)", Modifier.weight(1f))
-                            AdminMetricCard("Circulating BCP", formatBcp(circulating), Modifier.weight(1f))
+                            AdminMetricCard(
+                                title = "Users (Active)",
+                                value = "${users.size} ($activeUsers)",
+                                icon = Icons.Filled.People,
+                                accent = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.weight(1f)
+                            )
+                            AdminMetricCard(
+                                title = "Circulating BCP",
+                                value = formatBcp(circulating),
+                                icon = Icons.Filled.AccountBalanceWallet,
+                                accent = EmeraldPrimary,
+                                modifier = Modifier.weight(1f)
+                            )
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                            AdminMetricCard("Tasks (Pend/Appr)", "$pendingSubs / $approvedTasks", Modifier.weight(1f))
-                            AdminMetricCard("Payouts (Open/Paid)", "$pendingWithdrawals / $paidWithdrawals", Modifier.weight(1f))
+                            AdminMetricCard(
+                                title = "Tasks (Pend/Appr)",
+                                value = "$pendingSubs / $approvedTasks",
+                                icon = Icons.Filled.AssignmentTurnedIn,
+                                accent = GoldAccent,
+                                modifier = Modifier.weight(1f)
+                            )
+                            AdminMetricCard(
+                                title = "Payouts (Open/Paid)",
+                                value = "$pendingWithdrawals / $paidWithdrawals",
+                                icon = Icons.Filled.Payments,
+                                accent = IndigoAccent,
+                                modifier = Modifier.weight(1f)
+                            )
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                            AdminMetricCard("AdMob (Recent)", "${adMobTxList.size} (+${formatBcp(adMobTxList.sumOf { it.amount })})", Modifier.weight(1f))
-                            AdminMetricCard("Ludo / Tickets", "${ludoRooms.size} / ${supportRequests.count { it.status != "RESOLVED" }}", Modifier.weight(1f))
+                            AdminMetricCard(
+                                title = "AdMob (Recent)",
+                                value = "${adMobTxList.size} (+${formatBcp(adMobTxList.sumOf { it.amount })})",
+                                icon = Icons.Filled.PlayCircle,
+                                accent = IndigoAccent,
+                                modifier = Modifier.weight(1f)
+                            )
+                            AdminMetricCard(
+                                title = "Ludo / Tickets",
+                                value = "${ludoRooms.size} / ${supportRequests.count { it.status != "RESOLVED" }}",
+                                icon = Icons.Filled.SportsEsports,
+                                accent = GamePointsTeal,
+                                modifier = Modifier.weight(1f)
+                            )
                         }
                     }
                 }
@@ -266,15 +319,19 @@ fun AdminPanelScreen(
             AdminTab.USERS -> {
                 item {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(
+                        Arena3dPillTab(
                             selected = !showGlobalLedger,
+                            label = "Users (${users.size})",
+                            icon = Icons.Filled.People,
                             onClick = { showGlobalLedger = false },
-                            label = { Text("Users (${users.size})") }
+                            modifier = Modifier.weight(1f)
                         )
-                        FilterChip(
+                        Arena3dPillTab(
                             selected = showGlobalLedger,
+                            label = "Global Ledger (${recentTransactions.size})",
+                            icon = Icons.Filled.ReceiptLong,
                             onClick = { showGlobalLedger = true },
-                            label = { Text("Global Ledger (${recentTransactions.size})") }
+                            modifier = Modifier.weight(1f)
                         )
                     }
                 }
@@ -282,12 +339,11 @@ fun AdminPanelScreen(
                 if (!showGlobalLedger) {
                     item {
                         var query by remember { mutableStateOf("") }
-                        OutlinedTextField(
+                        Arena3dTextField(
                             value = query,
                             onValueChange = { query = it },
-                            label = { Text("Search users by name, email, or UID") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
+                            label = "Search users by name, email, or UID",
+                            leadingIcon = Icons.Filled.Search
                         )
                         Spacer(Modifier.height(10.dp))
                         val filtered = users.filter {
@@ -296,62 +352,94 @@ fun AdminPanelScreen(
                                 it.email.contains(query, ignoreCase = true) ||
                                 it.userId.contains(query, ignoreCase = true)
                         }
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            filtered.forEach { user ->
-                                val w = wallets[user.userId] ?: BcpWallet()
-                                Arena3dCard(
-                                    accentColor = if (user.removeAdsUnlocked) IndigoAccent else MaterialTheme.colorScheme.primary,
-                                    contentPadding = PaddingValues(14.dp)
-                                ) {
-                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(user.displayName.ifBlank { "Unnamed" }, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                                            Text(user.email, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                            Text("UID: ${user.userId}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                        }
-                                        Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                            StatusPill(user.accountStatus, MaterialTheme.colorScheme.primaryContainer, MaterialTheme.colorScheme.onPrimaryContainer)
-                                            if (user.removeAdsUnlocked) {
-                                                StatusPill("AD-FREE", IndigoAccent.copy(alpha = 0.16f), IndigoAccent)
+                        if (filtered.isEmpty()) {
+                            EmptyStateCard(
+                                title = "No Matching Users",
+                                message = "Try a different student name, email, or Firebase UID."
+                            )
+                        } else {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                filtered.forEach { user ->
+                                    val w = wallets[user.userId] ?: BcpWallet()
+                                    Arena3dCard(
+                                        accentColor = if (user.removeAdsUnlocked) IndigoAccent else MaterialTheme.colorScheme.primary,
+                                        contentPadding = PaddingValues(14.dp)
+                                    ) {
+                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(user.displayName.ifBlank { "Unnamed" }, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                                                Text(user.email, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                Text("UID: ${user.userId}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            }
+                                            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                StatusPill(user.accountStatus, MaterialTheme.colorScheme.primaryContainer, MaterialTheme.colorScheme.onPrimaryContainer)
+                                                if (user.removeAdsUnlocked) {
+                                                    StatusPill("AD-FREE", IndigoAccent.copy(alpha = 0.16f), IndigoAccent)
+                                                }
                                             }
                                         }
-                                    }
-                                    Spacer(Modifier.height(6.dp))
-                                    Text(
-                                        text = "BCP: ${formatBcp(w.totalBalance)} (Eligible: ${formatBcp(w.eligibleBalance)} • Bonus: ${formatBcp(w.nonCashableBalance)})",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
-                                    Text(
-                                        text = "Contest Game Points: ${formatBcp(w.gamePointsBalance)} GP • Invites: ${user.referralCount}",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = GamePointsTeal
-                                    )
-                                    Spacer(Modifier.height(8.dp))
-                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        item {
-                                            OutlinedButton(onClick = { inspectTargetUser = user }) { Text("Activity") }
-                                        }
-                                        item {
-                                            OutlinedButton(onClick = { adjustTargetUser = user }) { Text("Adjust BCP") }
-                                        }
-                                        item {
-                                            OutlinedButton(onClick = { adjustGpTargetUser = user }) { Text("Adjust GP") }
-                                        }
-                                        item {
-                                            OutlinedButton(onClick = {
-                                                val grant = !user.removeAdsUnlocked
-                                                adminViewModel.setUserRemoveAds(user.userId, grant, if (grant) "Admin Ad-Free grant" else "Admin Ad-Free revoke")
-                                            }) {
-                                                Text(if (user.removeAdsUnlocked) "Revoke Ad-Free" else "Grant Ad-Free")
+                                        Spacer(Modifier.height(6.dp))
+                                        Text(
+                                            text = "BCP: ${formatBcp(w.totalBalance)} (Eligible: ${formatBcp(w.eligibleBalance)} • Bonus: ${formatBcp(w.nonCashableBalance)})",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                        Text(
+                                            text = "Contest Game Points: ${formatBcp(w.gamePointsBalance)} GP • Invites: ${user.referralCount}",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = GamePointsTeal
+                                        )
+                                        Spacer(Modifier.height(10.dp))
+                                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            item {
+                                                Arena3dCompactButton(
+                                                    text = "Activity",
+                                                    icon = Icons.Filled.History,
+                                                    filled = false,
+                                                    onClick = { inspectTargetUser = user }
+                                                )
                                             }
-                                        }
-                                        item {
-                                            val nextStatus = if (user.accountStatus == AccountStatus.ACTIVE.name) AccountStatus.SUSPENDED else AccountStatus.ACTIVE
-                                            OutlinedButton(onClick = {
-                                                adminViewModel.updateUserStatus(user.userId, nextStatus, "Admin status toggle")
-                                            }) {
-                                                Text(if (nextStatus == AccountStatus.SUSPENDED) "Suspend" else "Activate")
+                                            item {
+                                                Arena3dCompactButton(
+                                                    text = "Adjust BCP",
+                                                    icon = Icons.Filled.AccountBalanceWallet,
+                                                    filled = false,
+                                                    containerColor = EmeraldPrimary,
+                                                    onClick = { adjustTargetUser = user }
+                                                )
+                                            }
+                                            item {
+                                                Arena3dCompactButton(
+                                                    text = "Adjust GP",
+                                                    icon = Icons.Filled.SportsEsports,
+                                                    filled = false,
+                                                    containerColor = GamePointsTeal,
+                                                    onClick = { adjustGpTargetUser = user }
+                                                )
+                                            }
+                                            item {
+                                                Arena3dCompactButton(
+                                                    text = if (user.removeAdsUnlocked) "Revoke Ad-Free" else "Grant Ad-Free",
+                                                    icon = Icons.Filled.Block,
+                                                    filled = false,
+                                                    containerColor = IndigoAccent,
+                                                    onClick = {
+                                                        val grant = !user.removeAdsUnlocked
+                                                        adminViewModel.setUserRemoveAds(user.userId, grant, if (grant) "Admin Ad-Free grant" else "Admin Ad-Free revoke")
+                                                    }
+                                                )
+                                            }
+                                            item {
+                                                val nextStatus = if (user.accountStatus == AccountStatus.ACTIVE.name) AccountStatus.SUSPENDED else AccountStatus.ACTIVE
+                                                Arena3dCompactButton(
+                                                    text = if (nextStatus == AccountStatus.SUSPENDED) "Suspend" else "Activate",
+                                                    icon = Icons.Filled.PowerSettingsNew,
+                                                    filled = false,
+                                                    containerColor = if (nextStatus == AccountStatus.SUSPENDED) CoralDanger else EmeraldPrimary,
+                                                    onClick = {
+                                                        adminViewModel.updateUserStatus(user.userId, nextStatus, "Admin status toggle")
+                                                    }
+                                                )
                                             }
                                         }
                                     }
@@ -360,23 +448,32 @@ fun AdminPanelScreen(
                         }
                     }
                 } else {
-                    items(recentTransactions.take(40), key = { "${it.userId}_${it.id}" }) { tx ->
-                        val unit = if (tx.currencyBucket == "GAME_POINTS") "GP" else "BCP"
-                        Arena3dCard(accentColor = MaterialTheme.colorScheme.outline, contentPadding = PaddingValues(12.dp)) {
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text(tx.description, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                    if (recentTransactions.isEmpty()) {
+                        item {
+                            EmptyStateCard(
+                                title = "No Ledger Entries",
+                                message = "Global reward, contest, and payout events appear here in real time."
+                            )
+                        }
+                    } else {
+                        items(recentTransactions.take(40), key = { "${it.userId}_${it.id}" }) { tx ->
+                            val unit = if (tx.currencyBucket == "GAME_POINTS") "GP" else "BCP"
+                            Arena3dCard(accentColor = MaterialTheme.colorScheme.outline, contentPadding = PaddingValues(12.dp)) {
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Text(tx.description, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                                    Text(
+                                        text = "${tx.amount} $unit (${tx.type})",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = if (unit == "GP") GamePointsTeal else EmeraldPrimary,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
                                 Text(
-                                    text = "${tx.amount} $unit (${tx.type})",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = if (unit == "GP") GamePointsTeal else EmeraldPrimary,
-                                    fontWeight = FontWeight.Bold
+                                    text = "User: ${tx.userId.take(12)} • Source: ${tx.source} • ${if (tx.withdrawableEligible) "Eligible" else "Non-Cashable"} • ${formatTimestamp(tx.createdAt)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
-                            Text(
-                                text = "User: ${tx.userId.take(12)} • Source: ${tx.source} • ${if (tx.withdrawableEligible) "Eligible" else "Non-Cashable"} • ${formatTimestamp(tx.createdAt)}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
                         }
                     }
                 }
@@ -398,35 +495,33 @@ fun AdminPanelScreen(
                             actionText = if (editingTask != null) "Cancel Edit" else null,
                             onActionClick = if (editingTask != null) { { editingTask = null } } else null
                         )
-                        Spacer(Modifier.height(6.dp))
-                        OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Task Title") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                        Spacer(Modifier.height(6.dp))
-                        OutlinedTextField(value = desc, onValueChange = { desc = it }, label = { Text("Instructions & Description") }, minLines = 2, modifier = Modifier.fillMaxWidth())
-                        Spacer(Modifier.height(6.dp))
+                        Spacer(Modifier.height(8.dp))
+                        Arena3dTextField(value = title, onValueChange = { title = it }, label = "Task Title")
+                        Spacer(Modifier.height(8.dp))
+                        Arena3dTextField(value = desc, onValueChange = { desc = it }, label = "Instructions & Description", singleLine = false, minLines = 2)
+                        Spacer(Modifier.height(8.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedTextField(
+                            Arena3dTextField(
                                 value = reward,
                                 onValueChange = { reward = it },
-                                label = { Text("Reward BCP") },
+                                label = "Reward BCP",
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                singleLine = true,
                                 modifier = Modifier.weight(1f)
                             )
-                            OutlinedTextField(value = url, onValueChange = { url = it }, label = { Text("External URL (optional)") }, singleLine = true, modifier = Modifier.weight(1f))
+                            Arena3dTextField(
+                                value = url,
+                                onValueChange = { url = it },
+                                label = "External URL (optional)",
+                                modifier = Modifier.weight(1f)
+                            )
                         }
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Text("Withdrawable Eligible")
-                            Switch(checked = withdrawable, onCheckedChange = { withdrawable = it })
+                        Spacer(Modifier.height(10.dp))
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Arena3dToggleRow("Withdrawable Eligible", withdrawable, { withdrawable = it }, icon = Icons.Filled.VerifiedUser)
+                            Arena3dToggleRow("Require Reference ID", requiresRef, { requiresRef = it }, icon = Icons.Filled.Tag)
+                            Arena3dToggleRow("Require Proof URL", requiresUrl, { requiresUrl = it }, icon = Icons.Filled.Link)
                         }
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Text("Require Reference ID")
-                            Switch(checked = requiresRef, onCheckedChange = { requiresRef = it })
-                        }
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Text("Require Proof URL")
-                            Switch(checked = requiresUrl, onCheckedChange = { requiresUrl = it })
-                        }
-                        Spacer(Modifier.height(8.dp))
+                        Spacer(Modifier.height(12.dp))
                         Tactile3dButton(
                             text = if (editingTask == null) "Publish Task" else "Update Task",
                             onClick = {
@@ -453,61 +548,91 @@ fun AdminPanelScreen(
                 }
 
                 item { SectionHeader(title = "Manage All Tasks (${tasks.size})", subtitle = "Edit, activate/deactivate, or permanently delete") }
-                items(tasks, key = { it.id }) { task ->
-                    Arena3dCard(accentColor = if (task.active) EmeraldPrimary else MaterialTheme.colorScheme.outline, contentPadding = PaddingValues(14.dp)) {
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Text("${task.title} (+${task.rewardBcp} BCP)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                            StatusPill(
-                                text = if (task.active) "ACTIVE" else "INACTIVE",
-                                containerColor = if (task.active) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
-                                contentColor = if (task.active) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Spacer(Modifier.height(4.dp))
-                        Text(task.description, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Spacer(Modifier.height(8.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(onClick = { editingTask = task }) { Text("Edit") }
-                            OutlinedButton(onClick = {
-                                adminViewModel.saveTask(
-                                    task.id, task.title, task.description, task.instructions, task.category,
-                                    task.rewardBcp, task.withdrawableEligible, task.requiresReference, task.requiresUrl,
-                                    task.externalUrl, !task.active
+                if (tasks.isEmpty()) {
+                    item { EmptyStateCard("No Tasks Created", "Publish your first student earning task using the builder above.") }
+                } else {
+                    items(tasks, key = { it.id }) { task ->
+                        Arena3dCard(accentColor = if (task.active) EmeraldPrimary else MaterialTheme.colorScheme.outline, contentPadding = PaddingValues(14.dp)) {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Text("${task.title} (+${task.rewardBcp} BCP)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                                StatusPill(
+                                    text = if (task.active) "ACTIVE" else "INACTIVE",
+                                    containerColor = if (task.active) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                                    contentColor = if (task.active) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
                                 )
-                            }) {
-                                Text(if (task.active) "Deactivate" else "Activate")
                             }
-                            OutlinedButton(onClick = { deleteTaskConfirm = task }) {
-                                Text("Delete", color = MaterialTheme.colorScheme.error)
+                            Spacer(Modifier.height(4.dp))
+                            Text(task.description, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Spacer(Modifier.height(10.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Arena3dCompactButton(
+                                    text = "Edit",
+                                    icon = Icons.Filled.Edit,
+                                    filled = false,
+                                    onClick = { editingTask = task }
+                                )
+                                Arena3dCompactButton(
+                                    text = if (task.active) "Deactivate" else "Activate",
+                                    icon = Icons.Filled.PowerSettingsNew,
+                                    filled = false,
+                                    containerColor = if (task.active) GoldAccent else EmeraldPrimary,
+                                    onClick = {
+                                        adminViewModel.saveTask(
+                                            task.id, task.title, task.description, task.instructions, task.category,
+                                            task.rewardBcp, task.withdrawableEligible, task.requiresReference, task.requiresUrl,
+                                            task.externalUrl, !task.active
+                                        )
+                                    }
+                                )
+                                Arena3dCompactButton(
+                                    text = "Delete",
+                                    icon = Icons.Filled.Delete,
+                                    filled = false,
+                                    containerColor = CoralDanger,
+                                    onClick = { deleteTaskConfirm = task }
+                                )
                             }
                         }
                     }
                 }
 
                 item { SectionHeader(title = "Submission Review Queue (${submissions.count { it.status == SubmissionStatus.PENDING.name }})") }
-                items(submissions.take(25), key = { it.id }) { sub ->
-                    var reviewNote by remember(sub.id) { mutableStateOf("") }
-                    Arena3dCard(accentColor = GoldAccent, contentPadding = PaddingValues(14.dp)) {
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("${sub.taskTitle} (+${sub.rewardBcp} BCP)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                            StatusPill(sub.status, MaterialTheme.colorScheme.secondaryContainer, MaterialTheme.colorScheme.onSecondaryContainer)
-                        }
-                        Text("User: ${sub.userId.take(12)} • Answer: ${sub.answerText}", style = MaterialTheme.typography.bodyMedium)
-                        if (sub.referenceNumber.isNotBlank()) Text("Ref: ${sub.referenceNumber}", style = MaterialTheme.typography.labelSmall)
-                        if (sub.proofUrl.isNotBlank()) Text("Proof: ${sub.proofUrl}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-                        if (sub.status == SubmissionStatus.PENDING.name) {
-                            Spacer(Modifier.height(6.dp))
-                            OutlinedTextField(value = reviewNote, onValueChange = { reviewNote = it }, label = { Text("Review Note") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                            Spacer(Modifier.height(8.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Button(
-                                    onClick = { adminViewModel.reviewSubmission(sub, true, reviewNote.ifBlank { "Verified" }) },
-                                    modifier = Modifier.weight(1f)
-                                ) { Text("Approve & Credit") }
-                                OutlinedButton(
-                                    onClick = { adminViewModel.reviewSubmission(sub, false, reviewNote.ifBlank { "Insufficient proof" }) },
-                                    modifier = Modifier.weight(1f)
-                                ) { Text("Reject") }
+                if (submissions.isEmpty()) {
+                    item { EmptyStateCard("Review Queue Clear", "Student task submissions waiting for approval will appear here.") }
+                } else {
+                    items(submissions.take(25), key = { it.id }) { sub ->
+                        var reviewNote by remember(sub.id) { mutableStateOf("") }
+                        Arena3dCard(accentColor = GoldAccent, contentPadding = PaddingValues(14.dp)) {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("${sub.taskTitle} (+${sub.rewardBcp} BCP)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                                StatusPill(sub.status, MaterialTheme.colorScheme.secondaryContainer, MaterialTheme.colorScheme.onSecondaryContainer)
+                            }
+                            Text("User: ${sub.userId.take(12)} • Answer: ${sub.answerText}", style = MaterialTheme.typography.bodyMedium)
+                            if (sub.referenceNumber.isNotBlank()) Text("Ref: ${sub.referenceNumber}", style = MaterialTheme.typography.labelSmall)
+                            if (sub.proofUrl.isNotBlank()) Text("Proof: ${sub.proofUrl}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                            if (sub.status == SubmissionStatus.PENDING.name) {
+                                Spacer(Modifier.height(8.dp))
+                                Arena3dTextField(value = reviewNote, onValueChange = { reviewNote = it }, label = "Review Note")
+                                Spacer(Modifier.height(10.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Arena3dCompactButton(
+                                        text = "Approve & Credit",
+                                        icon = Icons.Filled.CheckCircle,
+                                        filled = true,
+                                        containerColor = EmeraldPrimary,
+                                        contentColor = Color.White,
+                                        onClick = { adminViewModel.reviewSubmission(sub, true, reviewNote.ifBlank { "Verified" }) },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Arena3dCompactButton(
+                                        text = "Reject",
+                                        icon = Icons.Filled.Close,
+                                        filled = false,
+                                        containerColor = CoralDanger,
+                                        onClick = { adminViewModel.reviewSubmission(sub, false, reviewNote.ifBlank { "Insufficient proof" }) },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
                             }
                         }
                     }
@@ -522,38 +647,55 @@ fun AdminPanelScreen(
                     )
                 }
                 item { SectionHeader(title = "Withdrawal Queue (${withdrawals.size})") }
-                items(withdrawals.take(30), key = { it.id }) { req ->
-                    var payoutRef by remember(req.id) { mutableStateOf(req.paymentReference) }
-                    var adminNote by remember(req.id) { mutableStateOf(req.adminNote) }
-                    Arena3dCard(accentColor = MaterialTheme.colorScheme.primary, contentPadding = PaddingValues(14.dp)) {
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("${req.method} • ${req.amountBcp} BCP", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                            StatusPill(req.status, MaterialTheme.colorScheme.secondaryContainer, MaterialTheme.colorScheme.onSecondaryContainer)
-                        }
-                        Text("Est. Payout: ${"%.2f".format(req.estimatedPayoutAmount)} ${req.currencyCode} • Dest: ${req.paymentDetails}", style = MaterialTheme.typography.bodyMedium)
-                        Text("User: ${req.userId.take(12)} • ${formatTimestamp(req.createdAt)}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (withdrawals.isEmpty()) {
+                    item { EmptyStateCard("No Withdrawal Requests", "Student payout requests appear here once submitted.") }
+                } else {
+                    items(withdrawals.take(30), key = { it.id }) { req ->
+                        var payoutRef by remember(req.id) { mutableStateOf(req.paymentReference) }
+                        var adminNote by remember(req.id) { mutableStateOf(req.adminNote) }
+                        Arena3dCard(accentColor = MaterialTheme.colorScheme.primary, contentPadding = PaddingValues(14.dp)) {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("${req.method} • ${req.amountBcp} BCP", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                                StatusPill(req.status, MaterialTheme.colorScheme.secondaryContainer, MaterialTheme.colorScheme.onSecondaryContainer)
+                            }
+                            Text("Est. Payout: ${"%.2f".format(req.estimatedPayoutAmount)} ${req.currencyCode} • Dest: ${req.paymentDetails}", style = MaterialTheme.typography.bodyMedium)
+                            Text("User: ${req.userId.take(12)} • ${formatTimestamp(req.createdAt)}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
-                        val terminal = req.status in listOf(
-                            WithdrawalStatus.PAID.name,
-                            WithdrawalStatus.REJECTED.name,
-                            WithdrawalStatus.CANCELLED.name,
-                            WithdrawalStatus.FAILED.name
-                        )
-                        if (!terminal) {
-                            Spacer(Modifier.height(6.dp))
-                            OutlinedTextField(value = payoutRef, onValueChange = { payoutRef = it }, label = { Text("Payout Reference / UTR") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                            Spacer(Modifier.height(6.dp))
-                            OutlinedTextField(value = adminNote, onValueChange = { adminNote = it }, label = { Text("Admin Note") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                            Spacer(Modifier.height(8.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                OutlinedButton(onClick = { adminViewModel.advanceWithdrawal(req, WithdrawalStatus.UNDER_REVIEW, payoutRef, adminNote) }) {
-                                    Text("Review")
-                                }
-                                Button(onClick = { adminViewModel.advanceWithdrawal(req, WithdrawalStatus.PAID, payoutRef.ifBlank { "TXN-${System.currentTimeMillis()}" }, adminNote) }) {
-                                    Text("Mark Paid")
-                                }
-                                OutlinedButton(onClick = { adminViewModel.advanceWithdrawal(req, WithdrawalStatus.REJECTED, "", adminNote.ifBlank { "Rejected by admin" }) }) {
-                                    Text("Reject")
+                            val terminal = req.status in listOf(
+                                WithdrawalStatus.PAID.name,
+                                WithdrawalStatus.REJECTED.name,
+                                WithdrawalStatus.CANCELLED.name,
+                                WithdrawalStatus.FAILED.name
+                            )
+                            if (!terminal) {
+                                Spacer(Modifier.height(8.dp))
+                                Arena3dTextField(value = payoutRef, onValueChange = { payoutRef = it }, label = "Payout Reference / UTR")
+                                Spacer(Modifier.height(8.dp))
+                                Arena3dTextField(value = adminNote, onValueChange = { adminNote = it }, label = "Admin Note")
+                                Spacer(Modifier.height(10.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Arena3dCompactButton(
+                                        text = "Review",
+                                        filled = false,
+                                        containerColor = MaterialTheme.colorScheme.primary,
+                                        onClick = { adminViewModel.advanceWithdrawal(req, WithdrawalStatus.UNDER_REVIEW, payoutRef, adminNote) }
+                                    )
+                                    Arena3dCompactButton(
+                                        text = "Mark Paid",
+                                        icon = Icons.Filled.CheckCircle,
+                                        filled = true,
+                                        containerColor = EmeraldPrimary,
+                                        contentColor = Color.White,
+                                        onClick = { adminViewModel.advanceWithdrawal(req, WithdrawalStatus.PAID, payoutRef.ifBlank { "TXN-${System.currentTimeMillis()}" }, adminNote) },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Arena3dCompactButton(
+                                        text = "Reject",
+                                        icon = Icons.Filled.Close,
+                                        filled = false,
+                                        containerColor = CoralDanger,
+                                        onClick = { adminViewModel.advanceWithdrawal(req, WithdrawalStatus.REJECTED, "", adminNote.ifBlank { "Rejected by admin" }) }
+                                    )
                                 }
                             }
                         }
@@ -600,7 +742,6 @@ fun AdminPanelScreen(
         }
     }
 
-    // Inspect User Activity Modal
     inspectTargetUser?.let { target ->
         val userTx by remember(target.userId) {
             adminViewModel.observeUserTransactions(target.userId)
@@ -608,191 +749,86 @@ fun AdminPanelScreen(
         val userSubs = submissions.filter { it.userId == target.userId }
         val userWithdrawals = withdrawals.filter { it.userId == target.userId }
 
-        AlertDialog(
-            onDismissRequest = { inspectTargetUser = null },
-            title = { Text("Activity: ${target.displayName.ifBlank { target.email }}") },
-            text = {
-                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.height(340.dp)) {
-                    item {
-                        Text(
-                            text = "Submissions: ${userSubs.size} (${userSubs.count { it.status == SubmissionStatus.APPROVED.name }} approved) • Withdrawals: ${userWithdrawals.size}",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                    if (userTx.isEmpty()) {
-                        item { Text("No transactions recorded yet.", style = MaterialTheme.typography.bodyMedium) }
-                    } else {
-                        items(userTx.take(25), key = { it.id }) { tx ->
-                            val unit = if (tx.currencyBucket == "GAME_POINTS") "GP" else "BCP"
-                            Column {
-                                Text(
-                                    text = "${tx.type} ${tx.amount} $unit (${tx.source})",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                Text(
-                                    text = "${tx.description} • ${if (tx.withdrawableEligible) "Eligible" else "Non-Cashable"} • ${formatTimestamp(tx.createdAt)}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { inspectTargetUser = null }) { Text("Close") }
-            }
+        AdminInspectUserDialog(
+            target = target,
+            userTransactions = userTx,
+            submissionsCount = userSubs.size,
+            approvedSubmissionsCount = userSubs.count { it.status == SubmissionStatus.APPROVED.name },
+            withdrawalsCount = userWithdrawals.size,
+            onDismiss = { inspectTargetUser = null }
         )
     }
 
-    // Adjust User BCP Wallet Dialog
     adjustTargetUser?.let { target ->
-        var amountText by remember { mutableStateOf("50") }
-        var isCredit by remember { mutableStateOf(true) }
-        var withdrawable by remember { mutableStateOf(false) }
-        var reason by remember { mutableStateOf("") }
-
-        AlertDialog(
-            onDismissRequest = { adjustTargetUser = null },
-            title = { Text("Adjust BCP Wallet: ${target.displayName}") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = "Policy Guard: AdMob / Game Points / non-cashable rewards can never be converted or credited as withdrawable balance.",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = CoralDanger
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(selected = isCredit, onClick = { isCredit = true }, label = { Text("Credit (+)") })
-                        FilterChip(selected = !isCredit, onClick = { isCredit = false }, label = { Text("Debit (-)") })
-                    }
-                    OutlinedTextField(
-                        value = amountText,
-                        onValueChange = { amountText = it },
-                        label = { Text("Amount (BCP)") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text("Withdrawable-eligible")
-                        Switch(checked = withdrawable, onCheckedChange = { withdrawable = it })
-                    }
-                    OutlinedTextField(
-                        value = reason,
-                        onValueChange = { reason = it },
-                        label = { Text("Mandatory Audit Reason *") },
-                        minLines = 2,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        val amt = amountText.toLongOrNull() ?: 0L
-                        if (amt > 0 && reason.trim().length >= 3) {
-                            adminViewModel.adjustWallet(target.userId, amt, isCredit, withdrawable, reason.trim())
-                            adjustTargetUser = null
-                        }
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
-                ) { Text("Execute Adjustment") }
-            },
-            dismissButton = {
-                TextButton(onClick = { adjustTargetUser = null }) { Text("Cancel") }
+        AdminAdjustBcpDialog(
+            target = target,
+            onDismiss = { adjustTargetUser = null },
+            onConfirm = { amt, isCredit, withdrawable, reason ->
+                adminViewModel.adjustWallet(target.userId, amt, isCredit, withdrawable, reason)
+                adjustTargetUser = null
             }
         )
     }
 
-    // Adjust User Contest Game Points Dialog
     adjustGpTargetUser?.let { target ->
-        var amountGpText by remember { mutableStateOf("25") }
-        var isCredit by remember { mutableStateOf(true) }
-        var reason by remember { mutableStateOf("") }
-
-        AlertDialog(
-            onDismissRequest = { adjustGpTargetUser = null },
-            title = { Text("Adjust Contest GP: ${target.displayName}") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = "Isolated Contest Pool: Game Points are strictly non-cashable and can never convert into withdrawable BCP.",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = GamePointsTeal
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(selected = isCredit, onClick = { isCredit = true }, label = { Text("Grant (+GP)") })
-                        FilterChip(selected = !isCredit, onClick = { isCredit = false }, label = { Text("Deduct (-GP)") })
-                    }
-                    OutlinedTextField(
-                        value = amountGpText,
-                        onValueChange = { amountGpText = it },
-                        label = { Text("Amount (GP)") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = reason,
-                        onValueChange = { reason = it },
-                        label = { Text("Mandatory Audit Reason *") },
-                        minLines = 2,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        val amt = amountGpText.toLongOrNull() ?: 0L
-                        if (amt > 0 && reason.trim().length >= 3) {
-                            adminViewModel.adjustGamePoints(target.userId, amt, isCredit, reason.trim())
-                            adjustGpTargetUser = null
-                        }
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = GamePointsTeal, contentColor = Color.White)
-                ) { Text("Update Game Points") }
-            },
-            dismissButton = {
-                TextButton(onClick = { adjustGpTargetUser = null }) { Text("Cancel") }
+        AdminAdjustGpDialog(
+            target = target,
+            onDismiss = { adjustGpTargetUser = null },
+            onConfirm = { amt, isCredit, reason ->
+                adminViewModel.adjustGamePoints(target.userId, amt, isCredit, reason)
+                adjustGpTargetUser = null
             }
         )
     }
 
-    // Delete Task Confirmation
     deleteTaskConfirm?.let { task ->
-        AlertDialog(
-            onDismissRequest = { deleteTaskConfirm = null },
-            title = { Text("Delete Task?") },
-            text = { Text("Permanently remove \"${task.title}\" from Firestore? Past user submissions remain safely in the ledger.") },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        adminViewModel.deleteOrDeactivateTask(task.id, permanentDelete = true)
-                        deleteTaskConfirm = null
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
-                ) { Text("Delete Permanently") }
-            },
-            dismissButton = {
-                TextButton(onClick = { deleteTaskConfirm = null }) { Text("Cancel") }
+        AdminDeleteTaskDialog(
+            task = task,
+            onDismiss = { deleteTaskConfirm = null },
+            onConfirmDelete = {
+                adminViewModel.deleteOrDeactivateTask(task.id, permanentDelete = true)
+                deleteTaskConfirm = null
             }
         )
     }
 }
 
 @Composable
-private fun AdminMetricCard(title: String, value: String, modifier: Modifier = Modifier) {
+private fun AdminMetricCard(
+    title: String,
+    value: String,
+    icon: ImageVector,
+    accent: Color,
+    modifier: Modifier = Modifier
+) {
     Arena3dCard(
-        accentColor = MaterialTheme.colorScheme.primary,
+        accentColor = accent,
         contentPadding = PaddingValues(14.dp),
         modifier = modifier
     ) {
-        Text(title, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Spacer(Modifier.height(4.dp))
-        Text(value, style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Arena3dIconBadge(
+                icon = icon,
+                accent = accent,
+                size = 32.dp,
+                iconSize = 17.dp
+            )
+            Text(
+                text = title,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f)
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = value,
+            style = MaterialTheme.typography.titleLarge,
+            color = accent,
+            fontWeight = FontWeight.Bold
+        )
     }
 }

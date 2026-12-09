@@ -109,3 +109,15 @@ val GoogleLogoRed = Color(0xFFEA4335)
 val GoogleLogoYellow = Color(0xFFFBBC05)
 val GoogleLogoGreen = Color(0xFF34A853)
 val AuthGiftCoral = Color(0xFFEF4444)
+
+// Unified 3D Vault, Scratch Foil & Header Semantic Tokens
+val VaultSubtleBlue = Color(0xFFBFDBFE)
+val VaultHistoryTint = Color(0xFFE0E7FF)
+val VaultMintGlow = Color(0xFFA7F3D0)
+val VaultTextLight = Color(0xFFCBD5E1)
+val PressedEmeraldInk = Color(0xFF022C22)
+val FoilSlateStart = Color(0xFF475569)
+val FoilSlateMid = Color(0xFF64748B)
+val FoilSlateEnd = Color(0xFF334155)
+val HeroGoldTint = Color(0xFFFDE68A)
+

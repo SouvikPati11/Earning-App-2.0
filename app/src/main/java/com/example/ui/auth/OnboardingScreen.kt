@@ -23,7 +23,6 @@ import androidx.compose.material.icons.filled.AssignmentTurnedIn
 import androidx.compose.material.icons.filled.Casino
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -32,15 +31,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.example.ui.components.Arena3dAtmosphericBackground
 import com.example.ui.components.Arena3dCard
+import com.example.ui.components.Arena3dCompactButton
 import com.example.ui.components.Arena3dIconBadge
+import com.example.ui.components.BcpArenaCompactBrandMark
 import com.example.ui.components.StatusPill
 import com.example.ui.components.Tactile3dButton
 import com.example.ui.theme.BrandBlueSkirt
@@ -87,46 +88,34 @@ fun OnboardingScreen(
     var stepIndex by remember { mutableIntStateOf(0) }
     val step = onboardingSteps[stepIndex]
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(
-                        MaterialTheme.colorScheme.background,
-                        step.accent.copy(alpha = 0.08f),
-                        MaterialTheme.colorScheme.background
-                    )
-                )
-            )
-            .safeDrawingPadding()
-            .padding(24.dp)
-    ) {
-        Column(
+    Arena3dAtmosphericBackground {
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                .widthIn(max = 520.dp)
-                .align(Alignment.Center),
-            verticalArrangement = Arrangement.SpaceBetween,
-            horizontalAlignment = Alignment.CenterHorizontally
+                .safeDrawingPadding()
+                .padding(24.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .widthIn(max = 520.dp)
+                    .align(Alignment.Center),
+                verticalArrangement = Arrangement.SpaceBetween,
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                StatusPill(
-                    text = "WELCOME TO BCP ARENA",
-                    containerColor = MaterialTheme.colorScheme.primaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer
-                )
-                TextButton(
-                    onClick = onFinish,
-                    modifier = Modifier.testTag("onboarding_skip_button")
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Skip", fontWeight = FontWeight.SemiBold)
+                    BcpArenaCompactBrandMark(showSubtitle = true)
+                    Arena3dCompactButton(
+                        text = "Skip",
+                        filled = false,
+                        onClick = onFinish,
+                        modifier = Modifier.testTag("onboarding_skip_button")
+                    )
                 }
-            }
 
             AnimatedContent(
                 targetState = step,
@@ -211,6 +200,7 @@ fun OnboardingScreen(
                         .testTag("onboarding_next_button")
                 )
             }
+        }
         }
     }
 }

@@ -39,7 +39,6 @@ import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -75,6 +74,7 @@ import com.example.data.model.WalletTransaction
 import com.example.domain.TaskFilterLogic
 import com.example.ui.components.Arena3dCard
 import com.example.ui.components.Arena3dIconBadge
+import com.example.ui.components.Arena3dSecondaryButton
 import com.example.ui.components.ArenaRadialRingCanvas
 import com.example.ui.components.BcpWalletHeroCard
 import com.example.ui.components.EmptyStateCard
@@ -90,6 +90,7 @@ import com.example.ui.theme.EmeraldPrimary
 import com.example.ui.theme.GamePointsTeal
 import com.example.ui.theme.GoldAccent
 import com.example.ui.theme.GoldDeepLight
+import com.example.ui.theme.VaultTextLight
 import com.example.ui.theme.WalletNavyStart
 import java.util.Calendar
 
@@ -578,7 +579,7 @@ fun HomeScreen(
                                 Text(
                                     text = "Play Game Points contests or free practice vs AI.",
                                     style = MaterialTheme.typography.bodyMedium,
-                                    color = Color(0xFFE2E8F0)
+                                    color = VaultTextLight
                                 )
                             }
                             Icon(
@@ -597,36 +598,30 @@ fun HomeScreen(
                         .padding(12.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    OutlinedButton(
+                    Arena3dSecondaryButton(
+                        text = "Play vs AI",
+                        icon = Icons.Filled.SmartToy,
                         onClick = {
                             onStartLocalPractice(LudoMode.TWO_PLAYER)
                             onNavigateLudo()
                         },
-                        shape = RoundedCornerShape(14.dp),
+                        accentColor = GamePointsTeal,
                         modifier = Modifier
                             .weight(1f)
-                            .height(48.dp)
                             .testTag("home_quick_ai_ludo")
-                    ) {
-                        Icon(Icons.Filled.SmartToy, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Play vs AI", maxLines = 1)
-                    }
-                    OutlinedButton(
+                    )
+                    Arena3dSecondaryButton(
+                        text = "Pass & Play",
+                        icon = Icons.Filled.Group,
                         onClick = {
                             onStartLocalPassAndPlay(LudoMode.TWO_PLAYER)
                             onNavigateLudo()
                         },
-                        shape = RoundedCornerShape(14.dp),
+                        accentColor = MaterialTheme.colorScheme.primary,
                         modifier = Modifier
                             .weight(1f)
-                            .height(48.dp)
                             .testTag("home_quick_pass_play_ludo")
-                    ) {
-                        Icon(Icons.Filled.Group, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Pass & Play", maxLines = 1)
-                    }
+                    )
                 }
             }
         }

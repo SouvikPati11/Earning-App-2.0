@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountBalanceWallet
@@ -29,20 +30,21 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Casino
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Logout
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -61,11 +63,23 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.example.ui.components.Arena3dAtmosphericBackground
+import com.example.ui.components.Arena3dCard
+import com.example.ui.components.Arena3dIconBadge
+import com.example.ui.components.BcpArenaCompactBrandMark
+import com.example.ui.components.Tactile3dButton
+import com.example.ui.theme.AuthCardBorderLight
+import com.example.ui.theme.AuthRoyalBlue
+import com.example.ui.theme.BrandBlueSkirt
+import com.example.ui.theme.GoldAccent
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -175,47 +189,57 @@ fun AuthenticatedAppScaffold(
 
     // Maintenance Mode Gate for non-admin users
     if (appConfig.maintenanceMode && !isAdmin) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(MaterialTheme.colorScheme.background)
-                .safeDrawingPadding()
-                .padding(24.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Surface(
-                color = MaterialTheme.colorScheme.surface,
-                shape = RoundedCornerShape(24.dp),
-                tonalElevation = 2.dp,
+        Arena3dAtmosphericBackground {
+            Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .widthIn(max = 480.dp)
-                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(24.dp))
+                    .fillMaxSize()
+                    .safeDrawingPadding()
+                    .padding(24.dp),
+                contentAlignment = Alignment.Center
             ) {
-                Column(
-                    modifier = Modifier.padding(24.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                Arena3dCard(
+                    cornerRadius = 28.dp,
+                    elevation = 12.dp,
+                    accentColor = GoldAccent,
+                    modifier = Modifier.widthIn(max = 480.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Filled.Build,
-                        contentDescription = "Maintenance Mode",
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(48.dp)
-                    )
-                    Text(
-                        text = "Scheduled Maintenance",
-                        style = MaterialTheme.typography.headlineMedium,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = appConfig.maintenanceMessage,
-                        style = MaterialTheme.typography.bodyLarge,
-                        textAlign = TextAlign.Center,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    OutlinedButton(onClick = onSignOut, modifier = Modifier.fillMaxWidth().testTag("maintenance_sign_out_button")) {
-                        Text("Sign Out")
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Arena3dIconBadge(
+                            icon = Icons.Filled.Build,
+                            accent = GoldAccent,
+                            contentDescription = "Maintenance Mode",
+                            size = 68.dp,
+                            iconSize = 34.dp
+                        )
+                        Text(
+                            text = "Scheduled Maintenance",
+                            style = MaterialTheme.typography.headlineMedium,
+                            fontWeight = FontWeight.Bold,
+                            textAlign = TextAlign.Center
+                        )
+                        Text(
+                            text = appConfig.maintenanceMessage,
+                            style = MaterialTheme.typography.bodyLarge,
+                            textAlign = TextAlign.Center,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Tactile3dButton(
+                            text = "Sign Out",
+                            icon = Icons.Filled.Logout,
+                            onClick = onSignOut,
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary,
+                            skirtColor = BrandBlueSkirt,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("maintenance_sign_out_button")
+                        )
                     }
                 }
             }
@@ -274,170 +298,243 @@ fun AuthenticatedAppScaffold(
         userRemoveAdsUnlocked = removeAdsUnlocked
     )
 
-    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val useRail = maxWidth >= 600.dp
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.3f
 
-        Row(modifier = Modifier.fillMaxSize()) {
-            if (useRail && showPrimaryChrome) {
-                NavigationRail(modifier = Modifier.fillMaxHeight()) {
-                    Spacer(Modifier.weight(0.1f))
-                    topLevelNavItems.forEach { item ->
-                        val selected = currentDestination?.hasRoute(item.route::class) == true
-                        NavigationRailItem(
-                            selected = selected,
-                            onClick = { navigateTopLevel(item.route) },
-                            icon = { Icon(item.icon, contentDescription = item.label) },
-                            label = { Text(item.label) },
-                            modifier = Modifier.testTag(item.tag)
-                        )
+    Arena3dAtmosphericBackground {
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val useRail = maxWidth >= 600.dp
+
+            Row(modifier = Modifier.fillMaxSize()) {
+                if (useRail && showPrimaryChrome) {
+                    NavigationRail(
+                        containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .border(
+                                width = 1.dp,
+                                color = if (isDark) MaterialTheme.colorScheme.outline else AuthCardBorderLight
+                            )
+                    ) {
+                        Spacer(Modifier.weight(0.1f))
+                        topLevelNavItems.forEach { item ->
+                            val selected = currentDestination?.hasRoute(item.route::class) == true
+                            NavigationRailItem(
+                                selected = selected,
+                                onClick = { navigateTopLevel(item.route) },
+                                icon = { Icon(item.icon, contentDescription = item.label) },
+                                label = { Text(item.label, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium) },
+                                colors = NavigationRailItemDefaults.colors(
+                                    selectedIconColor = AuthRoyalBlue,
+                                    selectedTextColor = MaterialTheme.colorScheme.primary,
+                                    indicatorColor = MaterialTheme.colorScheme.primaryContainer
+                                ),
+                                modifier = Modifier.testTag(item.tag)
+                            )
+                        }
+                        Spacer(Modifier.weight(1f))
                     }
-                    Spacer(Modifier.weight(1f))
                 }
-            }
 
-            Scaffold(
-                modifier = Modifier.weight(1f),
-                contentWindowInsets = WindowInsets(0, 0, 0, 0),
-                snackbarHost = { SnackbarHost(snackbarHostState) },
-                topBar = {
-                    if (showPrimaryChrome) {
-                        Column {
-                            TopAppBar(
-                                title = {
-                                    Text(
-                                        text = "BCP Arena",
-                                        style = MaterialTheme.typography.titleLarge,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                },
-                                actions = {
-                                    GamePointsPill(
-                                        gamePoints = wallet.gamePointsBalance,
-                                        onClick = { navigateTopLevel(AppRoute.Ludo) },
-                                        modifier = Modifier
-                                            .padding(end = 6.dp)
-                                            .testTag("topbar_gp_chip")
-                                    )
+                Scaffold(
+                    modifier = Modifier.weight(1f),
+                    containerColor = Color.Transparent,
+                    contentWindowInsets = WindowInsets(0, 0, 0, 0),
+                    snackbarHost = { SnackbarHost(snackbarHostState) },
+                    topBar = {
+                        if (showPrimaryChrome) {
+                            Column {
+                                TopAppBar(
+                                    title = {
+                                        BcpArenaCompactBrandMark()
+                                    },
+                                    actions = {
+                                        GamePointsPill(
+                                            gamePoints = wallet.gamePointsBalance,
+                                            onClick = { navigateTopLevel(AppRoute.Ludo) },
+                                            modifier = Modifier
+                                                .padding(end = 6.dp)
+                                                .testTag("topbar_gp_chip")
+                                        )
 
-                                    Surface(
-                                        color = MaterialTheme.colorScheme.primaryContainer,
-                                        shape = RoundedCornerShape(999.dp),
-                                        modifier = Modifier
-                                            .shadow(3.dp, RoundedCornerShape(999.dp))
-                                            .clip(RoundedCornerShape(999.dp))
-                                            .clickable {
-                                                openWalletInWithdrawMode = false
-                                                navigateTopLevel(AppRoute.Wallet)
-                                            }
-                                            .testTag("topbar_wallet_chip")
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Filled.AccountBalanceWallet,
-                                                contentDescription = "BCP Wallet",
-                                                tint = MaterialTheme.colorScheme.primary,
-                                                modifier = Modifier.size(15.dp)
-                                            )
-                                            Spacer(Modifier.width(5.dp))
-                                            Text(
-                                                text = "${formatBcp(wallet.totalBalance)} BCP",
-                                                style = MaterialTheme.typography.labelMedium,
-                                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                                fontWeight = FontWeight.Bold
-                                            )
-                                        }
-                                    }
-
-                                    IconButton(
-                                        onClick = { navController.navigate(AppRoute.Notifications) },
-                                        modifier = Modifier.testTag("topbar_notifications_button")
-                                    ) {
-                                        BadgedBox(
-                                            badge = {
-                                                if (unreadCount > 0) {
-                                                    Badge { Text(unreadCount.coerceAtMost(99).toString()) }
+                                        Surface(
+                                            color = MaterialTheme.colorScheme.primaryContainer,
+                                            shape = RoundedCornerShape(999.dp),
+                                            shadowElevation = 3.dp,
+                                            modifier = Modifier
+                                                .border(
+                                                    1.dp,
+                                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.28f),
+                                                    RoundedCornerShape(999.dp)
+                                                )
+                                                .clip(RoundedCornerShape(999.dp))
+                                                .clickable {
+                                                    openWalletInWithdrawMode = false
+                                                    navigateTopLevel(AppRoute.Wallet)
                                                 }
+                                                .testTag("topbar_wallet_chip")
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.AccountBalanceWallet,
+                                                    contentDescription = "BCP Wallet",
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.size(15.dp)
+                                                )
+                                                Spacer(Modifier.width(5.dp))
+                                                Text(
+                                                    text = "${formatBcp(wallet.totalBalance)} BCP",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                    fontWeight = FontWeight.Bold
+                                                )
                                             }
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Filled.Notifications,
-                                                contentDescription = "Notifications"
-                                            )
                                         }
-                                    }
 
-                                    if (isAdmin) {
+                                        Spacer(Modifier.width(4.dp))
+
                                         IconButton(
-                                            onClick = { navController.navigate(AppRoute.Admin) },
-                                            modifier = Modifier.testTag("topbar_admin_button")
+                                            onClick = { navController.navigate(AppRoute.Notifications) },
+                                            modifier = Modifier
+                                                .padding(end = 2.dp)
+                                                .clip(CircleShape)
+                                                .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.78f))
+                                                .border(
+                                                    1.dp,
+                                                    MaterialTheme.colorScheme.outline.copy(alpha = 0.65f),
+                                                    CircleShape
+                                                )
+                                                .size(40.dp)
+                                                .testTag("topbar_notifications_button")
                                         ) {
-                                            Icon(
-                                                imageVector = Icons.Filled.AdminPanelSettings,
-                                                contentDescription = "Admin Panel",
-                                                tint = MaterialTheme.colorScheme.primary
+                                            BadgedBox(
+                                                badge = {
+                                                    if (unreadCount > 0) {
+                                                        Badge { Text(unreadCount.coerceAtMost(99).toString()) }
+                                                    }
+                                                }
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.Notifications,
+                                                    contentDescription = "Notifications",
+                                                    modifier = Modifier.size(20.dp)
+                                                )
+                                            }
+                                        }
+
+                                        if (isAdmin) {
+                                            Spacer(Modifier.width(4.dp))
+                                            IconButton(
+                                                onClick = { navController.navigate(AppRoute.Admin) },
+                                                modifier = Modifier
+                                                    .padding(end = 6.dp)
+                                                    .clip(CircleShape)
+                                                    .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.90f))
+                                                    .border(
+                                                        1.dp,
+                                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
+                                                        CircleShape
+                                                    )
+                                                    .size(40.dp)
+                                                    .testTag("topbar_admin_button")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.AdminPanelSettings,
+                                                    contentDescription = "Admin Panel",
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.size(20.dp)
+                                                )
+                                            }
+                                        }
+                                    },
+                                    colors = TopAppBarDefaults.topAppBarColors(
+                                        containerColor = Color.Transparent,
+                                        scrolledContainerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f)
+                                    )
+                                )
+                                if (appConfig.maintenanceMode && isAdmin) {
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.errorContainer,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(
+                                            text = "MAINTENANCE MODE ACTIVE (Admin Bypass Enabled)",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onErrorContainer,
+                                            textAlign = TextAlign.Center,
+                                            modifier = Modifier.padding(vertical = 4.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    bottomBar = {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            if (showPrimaryChrome && showHomeBanner) {
+                                AdMobBannerBar(
+                                    unitId = adMobManager.resolveBannerUnitId(adMobSettings.bannerUnitId),
+                                    enabled = true,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                                )
+                            }
+                            if (!useRail && showPrimaryChrome) {
+                                val navDockShape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surface,
+                                    shape = navDockShape,
+                                    shadowElevation = 14.dp,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .border(
+                                            width = 1.dp,
+                                            brush = Brush.verticalGradient(
+                                                colors = listOf(
+                                                    if (isDark) Color.White.copy(alpha = 0.22f) else AuthCardBorderLight,
+                                                    Color.Transparent
+                                                )
+                                            ),
+                                            shape = navDockShape
+                                        )
+                                ) {
+                                    NavigationBar(
+                                        containerColor = Color.Transparent,
+                                        tonalElevation = 0.dp
+                                    ) {
+                                        topLevelNavItems.forEach { item ->
+                                            val selected = currentDestination?.hasRoute(item.route::class) == true
+                                            NavigationBarItem(
+                                                selected = selected,
+                                                onClick = { navigateTopLevel(item.route) },
+                                                icon = { Icon(item.icon, contentDescription = item.label) },
+                                                label = {
+                                                    Text(
+                                                        item.label,
+                                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                                    )
+                                                },
+                                                colors = NavigationBarItemDefaults.colors(
+                                                    selectedIconColor = MaterialTheme.colorScheme.primary,
+                                                    selectedTextColor = MaterialTheme.colorScheme.primary,
+                                                    indicatorColor = MaterialTheme.colorScheme.primaryContainer
+                                                ),
+                                                modifier = Modifier.testTag(item.tag)
                                             )
                                         }
                                     }
-                                },
-                                colors = TopAppBarDefaults.topAppBarColors(
-                                    containerColor = MaterialTheme.colorScheme.background
-                                )
-                            )
-                            if (appConfig.maintenanceMode && isAdmin) {
-                                Surface(
-                                    color = MaterialTheme.colorScheme.errorContainer,
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Text(
-                                        text = "MAINTENANCE MODE ACTIVE (Admin Bypass Enabled)",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.onErrorContainer,
-                                        textAlign = TextAlign.Center,
-                                        modifier = Modifier.padding(vertical = 4.dp)
-                                    )
                                 }
                             }
                         }
                     }
-                },
-                bottomBar = {
-                    Column(modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background)) {
-                        if (showPrimaryChrome && showHomeBanner) {
-                            AdMobBannerBar(
-                                unitId = adMobManager.resolveBannerUnitId(adMobSettings.bannerUnitId),
-                                enabled = true,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
-                            )
-                        }
-                        if (!useRail && showPrimaryChrome) {
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.65f))
-                            NavigationBar(
-                                containerColor = MaterialTheme.colorScheme.surface
-                            ) {
-                                topLevelNavItems.forEach { item ->
-                                    val selected = currentDestination?.hasRoute(item.route::class) == true
-                                    NavigationBarItem(
-                                        selected = selected,
-                                        onClick = { navigateTopLevel(item.route) },
-                                        icon = { Icon(item.icon, contentDescription = item.label) },
-                                        label = { Text(item.label, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium) },
-                                        modifier = Modifier.testTag(item.tag)
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            ) { innerPadding ->
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(innerPadding)
-                ) {
+                ) { innerPadding ->
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(innerPadding)
+                    ) {
                     val animDuration = if (motionEnabled) 220 else 0
                     NavHost(
                         navController = navController,
@@ -709,5 +806,6 @@ fun AuthenticatedAppScaffold(
                 }
             }
         }
+    }
     }
 }

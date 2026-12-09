@@ -26,10 +26,7 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.GroupAdd
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shield
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -57,6 +54,8 @@ import com.example.data.model.ReferralSettingsPayload
 import com.example.data.model.UserProfile
 import com.example.ui.components.Arena3dCard
 import com.example.ui.components.Arena3dIconBadge
+import com.example.ui.components.Arena3dSecondaryButton
+import com.example.ui.components.Arena3dTextField
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.StatusPill
@@ -67,6 +66,8 @@ import com.example.ui.theme.EmeraldBright
 import com.example.ui.theme.EmeraldPrimary
 import com.example.ui.theme.EmeraldSkirt
 import com.example.ui.theme.GoldAccent
+import com.example.ui.theme.PressedEmeraldInk
+import com.example.ui.theme.VaultTextLight
 import com.example.ui.theme.WalletNavyStart
 
 @Composable
@@ -135,7 +136,7 @@ fun ReferralScreen(
                         StatusPill(
                             text = if (referralsEnabled && referralSettings.enabled) "PROGRAM ACTIVE" else "PAUSED",
                             containerColor = EmeraldBright.copy(alpha = 0.9f),
-                            contentColor = Color(0xFF022C22)
+                            contentColor = PressedEmeraldInk
                         )
                         StatusPill(
                             text = "${profile?.referralCount ?: myReferrals.size} / ${referralSettings.maxReferralsPerUser} INVITED",
@@ -154,7 +155,7 @@ fun ReferralScreen(
                         Text(
                             text = "You get +${referralSettings.referrerRewardBcp} BCP • Friend gets +${referralSettings.refereeRewardBcp} BCP on signup code claim",
                             style = MaterialTheme.typography.bodyMedium,
-                            color = Color(0xFFE2E8F0)
+                            color = VaultTextLight
                         )
                     }
                 }
@@ -208,21 +209,17 @@ fun ReferralScreen(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    OutlinedButton(
+                    Arena3dSecondaryButton(
+                        text = "Copy Code",
+                        icon = Icons.Filled.ContentCopy,
                         onClick = {
                             clipboard.setText(AnnotatedString(myCode))
                             onShowMessage("Referral code $myCode copied!")
                         },
-                        shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .weight(1f)
-                            .height(50.dp)
                             .testTag("copy_referral_code_button")
-                    ) {
-                        Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Copy Code", fontWeight = FontWeight.SemiBold)
-                    }
+                    )
                     Tactile3dButton(
                         text = "Share Invite",
                         icon = Icons.Filled.Share,
@@ -275,14 +272,11 @@ fun ReferralScreen(
 
                 if (!alreadyReferred) {
                     Spacer(Modifier.height(14.dp))
-                    OutlinedTextField(
+                    Arena3dTextField(
                         value = friendCode,
                         onValueChange = { friendCode = it.uppercase().filter { ch -> ch.isLetterOrDigit() || ch == '-' } },
-                        label = { Text("Enter Referral Code (e.g., A1B2C3D4)") },
-                        singleLine = true,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("referral_code_input")
+                        label = "Enter Referral Code (e.g., A1B2C3D4)",
+                        modifier = Modifier.testTag("referral_code_input")
                     )
                     Spacer(Modifier.height(12.dp))
                     Tactile3dButton(
@@ -305,23 +299,21 @@ fun ReferralScreen(
 
         // Anti-Fraud Disclosure
         item {
-            Surface(
-                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
-                shape = RoundedCornerShape(16.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .border(1.dp, GoldAccent.copy(alpha = 0.3f), RoundedCornerShape(16.dp))
+            Arena3dCard(
+                cornerRadius = 20.dp,
+                elevation = 4.dp,
+                accentColor = GoldAccent,
+                containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.52f),
+                contentPadding = PaddingValues(14.dp)
             ) {
-                Row(
-                    modifier = Modifier.padding(14.dp),
-                    verticalAlignment = Alignment.Top
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Shield,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSecondaryContainer
+                Row(verticalAlignment = Alignment.Top) {
+                    Arena3dIconBadge(
+                        icon = Icons.Filled.Shield,
+                        accent = GoldAccent,
+                        size = 40.dp,
+                        iconSize = 20.dp
                     )
-                    Spacer(Modifier.width(10.dp))
+                    Spacer(Modifier.width(12.dp))
                     Text(
                         text = "Anti-Fraud Guard: Self-referrals, circular swaps, and duplicate claims are automatically blocked by Firebase security rules. Referral bonuses credit In-App Bonus BCP.",
                         style = MaterialTheme.typography.bodyMedium,

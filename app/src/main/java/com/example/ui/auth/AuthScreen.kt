@@ -34,7 +34,6 @@ import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material.icons.filled.VerifiedUser
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -64,11 +63,14 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.ui.components.Arena3dDialog
+import com.example.ui.components.Tactile3dButton
 import com.example.ui.theme.AuthCardBorderLight
 import com.example.ui.theme.AuthCardDividerLight
 import com.example.ui.theme.AuthGoldRich
 import com.example.ui.theme.AuthRoyalBlue
 import com.example.ui.theme.AuthRoyalBlueBright
+import com.example.ui.theme.BrandBlueSkirt
 import com.example.ui.theme.EmeraldPrimary
 import com.example.ui.theme.PlusJakartaSansFontFamily
 
@@ -174,37 +176,42 @@ fun AuthScreen(
     }
 
     legalDialog?.let { doc ->
-        AlertDialog(
+        Arena3dDialog(
+            title = if (doc == LegalDocType.TERMS) {
+                stringResource(R.string.auth_legal_terms)
+            } else {
+                stringResource(R.string.auth_legal_privacy)
+            },
+            subtitle = "BCP Arena Student Rewards Platform",
+            icon = Icons.Filled.VerifiedUser,
+            accentColor = AuthRoyalBlueBright,
             onDismissRequest = { legalDialog = null },
-            title = {
-                Text(
-                    text = if (doc == LegalDocType.TERMS) {
-                        stringResource(R.string.auth_legal_terms)
-                    } else {
-                        stringResource(R.string.auth_legal_privacy)
-                    }
+            confirmContent = {
+                Tactile3dButton(
+                    text = stringResource(R.string.auth_legal_close),
+                    onClick = { legalDialog = null },
+                    containerColor = AuthRoyalBlue,
+                    contentColor = Color.White,
+                    skirtColor = BrandBlueSkirt,
+                    height = 44.dp,
+                    modifier = Modifier.widthIn(min = 120.dp)
                 )
-            },
-            text = {
-                Text(
-                    text = if (doc == LegalDocType.TERMS) {
-                        "• One Google account per student/player; automated farming or multi-account abuse results in suspension.\n\n" +
-                            "• Approved task rewards credit your Withdrawal-Eligible BCP balance. Rewarded Ad BCP & Game Points are strictly non-cashable and for in-app entertainment only.\n\n" +
-                            "• Withdrawals require meeting minimum thresholds and admin verification."
-                    } else {
-                        "• BCP Arena uses Google Sign-In via Android Credential Manager and Firebase Authentication to secure your account.\n\n" +
-                            "• We store your display name, profile photo URL, email, wallet ledger, task submissions, and Ludo match history in Firebase Firestore.\n\n" +
-                            "• Support tickets and withdrawal details are accessible only to you and verified administrators."
-                    },
-                    style = MaterialTheme.typography.bodyMedium
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = { legalDialog = null }) {
-                    Text(stringResource(R.string.auth_legal_close))
-                }
             }
-        )
+        ) {
+            Text(
+                text = if (doc == LegalDocType.TERMS) {
+                    "• One Google account per student/player; automated farming or multi-account abuse results in suspension.\n\n" +
+                        "• Approved task rewards credit your Withdrawal-Eligible BCP balance. Rewarded Ad BCP & Game Points are strictly non-cashable and for in-app entertainment only.\n\n" +
+                        "• Withdrawals require meeting minimum thresholds and admin verification."
+                } else {
+                    "• BCP Arena uses Google Sign-In via Android Credential Manager and Firebase Authentication to secure your account.\n\n" +
+                        "• We store your display name, profile photo URL, email, wallet ledger, task submissions, and Ludo match history in Firebase Firestore.\n\n" +
+                        "• Support tickets and withdrawal details are accessible only to you and verified administrators."
+                },
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
     }
 }
 

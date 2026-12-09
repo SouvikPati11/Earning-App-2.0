@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -21,6 +22,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.CardGiftcard
@@ -29,18 +31,11 @@ import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PrivacyTip
 import androidx.compose.material.icons.filled.SupportAgent
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.FilterChip
+import androidx.compose.material.icons.filled.Vibration
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -50,6 +45,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -62,7 +58,14 @@ import com.example.data.model.RemoveAdsSettingsPayload
 import com.example.data.model.SupportRequest
 import com.example.data.model.UserProfile
 import com.example.ui.components.Arena3dCard
+import com.example.ui.components.Arena3dCompactButton
+import com.example.ui.components.Arena3dDialog
 import com.example.ui.components.Arena3dIconBadge
+import com.example.ui.components.Arena3dPageHeroHeader
+import com.example.ui.components.Arena3dPillTab
+import com.example.ui.components.Arena3dSecondaryButton
+import com.example.ui.components.Arena3dTextField
+import com.example.ui.components.Arena3dToggleRow
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.StatusPill
@@ -70,6 +73,8 @@ import com.example.ui.components.Tactile3dButton
 import com.example.ui.components.formatBcp
 import com.example.ui.components.formatTimestamp
 import com.example.ui.theme.BrandBlueSkirt
+import com.example.ui.theme.CoralDanger
+import com.example.ui.theme.CoralSkirt
 import com.example.ui.theme.EmeraldPrimary
 import com.example.ui.theme.EmeraldSkirt
 import com.example.ui.theme.GoldDeepLight
@@ -175,16 +180,16 @@ fun ProfileScreen(
                     )
 
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        OutlinedTextField(
+                        Arena3dTextField(
                             value = editingName,
                             onValueChange = { editingName = it },
-                            label = { Text("Display Name") },
-                            singleLine = true,
+                            label = "Display Name",
                             modifier = Modifier.weight(1f)
                         )
-                        Button(onClick = { onUpdateName(editingName) }, shape = RoundedCornerShape(14.dp), modifier = Modifier.height(54.dp)) {
-                            Text("Save")
-                        }
+                        Arena3dCompactButton(
+                            text = "Save",
+                            onClick = { onUpdateName(editingName) }
+                        )
                     }
                 }
             }
@@ -299,32 +304,30 @@ fun ProfileScreen(
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("Appearance & Controls", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        ThemePreference.entries.forEach { t ->
-                            FilterChip(
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(ThemePreference.entries) { t ->
+                            Arena3dPillTab(
                                 selected = preferences.themePreference == t,
+                                label = t.name,
                                 onClick = { onSetTheme(t) },
-                                label = { Text(t.name) },
                                 modifier = Modifier.testTag("theme_chip_${t.name.lowercase()}")
                             )
                         }
                     }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("Sound Effects (Ludo & Rewards)")
-                        Switch(checked = preferences.soundEffectsEnabled, onCheckedChange = onSetSoundEffects)
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("Haptic & Dice Vibration")
-                        Switch(checked = preferences.hapticsEnabled, onCheckedChange = onSetHaptics)
-                    }
+                    Arena3dToggleRow(
+                        title = "Sound Effects",
+                        subtitle = "Ludo dice rolls & reward celebration cues",
+                        icon = Icons.AutoMirrored.Filled.VolumeUp,
+                        checked = preferences.soundEffectsEnabled,
+                        onCheckedChange = onSetSoundEffects
+                    )
+                    Arena3dToggleRow(
+                        title = "Haptic & Dice Vibration",
+                        subtitle = "Tactile feedback on dice rolls and claims",
+                        icon = Icons.Filled.Vibration,
+                        checked = preferences.hapticsEnabled,
+                        onCheckedChange = onSetHaptics
+                    )
                 }
             }
         }
@@ -338,80 +341,86 @@ fun ProfileScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("Legal & Transparency", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(
+                        Arena3dSecondaryButton(
+                            text = "Terms of Use",
+                            icon = Icons.Filled.Description,
                             onClick = { legalDoc = ProfileLegalDoc.TERMS },
-                            modifier = Modifier.weight(1f).testTag("profile_terms_button")
-                        ) {
-                            Icon(Icons.Filled.Description, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Terms of Use")
-                        }
-                        OutlinedButton(
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("profile_terms_button")
+                        )
+                        Arena3dSecondaryButton(
+                            text = "Privacy Policy",
+                            icon = Icons.Filled.PrivacyTip,
                             onClick = { legalDoc = ProfileLegalDoc.PRIVACY },
-                            modifier = Modifier.weight(1f).testTag("profile_privacy_button")
-                        ) {
-                            Icon(Icons.Filled.PrivacyTip, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Privacy Policy")
-                        }
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("profile_privacy_button")
+                        )
                     }
                 }
             }
         }
 
         item {
-            OutlinedButton(
+            Arena3dSecondaryButton(
+                text = "Support & Help Center",
+                icon = Icons.Filled.SupportAgent,
                 onClick = onOpenSupport,
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth().height(50.dp).testTag("open_support_button")
-            ) {
-                Icon(Icons.Filled.SupportAgent, contentDescription = null)
-                Spacer(Modifier.width(8.dp))
-                Text("Support & Help Center")
-            }
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("open_support_button")
+            )
         }
 
         item {
-            Button(
+            Tactile3dButton(
+                text = "Sign Out",
+                icon = Icons.AutoMirrored.Filled.Logout,
                 onClick = onSignOut,
-                shape = RoundedCornerShape(14.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.errorContainer,
-                    contentColor = MaterialTheme.colorScheme.onErrorContainer
-                ),
-                modifier = Modifier.fillMaxWidth().height(50.dp).testTag("sign_out_button")
-            ) {
-                Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null)
-                Spacer(Modifier.width(8.dp))
-                Text("Sign Out", fontWeight = FontWeight.Bold)
-            }
+                containerColor = CoralDanger,
+                contentColor = Color.White,
+                skirtColor = CoralSkirt,
+                height = 50.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("sign_out_button")
+            )
         }
     }
 
     legalDoc?.let { doc ->
-        AlertDialog(
+        Arena3dDialog(
+            title = if (doc == ProfileLegalDoc.TERMS) "Terms of Service" else "Privacy Policy",
+            subtitle = "BCP Arena Legal & Transparency",
+            icon = if (doc == ProfileLegalDoc.TERMS) Icons.Filled.Description else Icons.Filled.PrivacyTip,
+            accentColor = MaterialTheme.colorScheme.primary,
             onDismissRequest = { legalDoc = null },
-            title = {
-                Text(if (doc == ProfileLegalDoc.TERMS) "Terms of Service" else "Privacy Policy")
-            },
-            text = {
-                Text(
-                    text = if (doc == ProfileLegalDoc.TERMS) {
-                        "• One verified Google account per student/player; automated farming or multi-account abuse results in suspension.\n\n" +
-                            "• Approved task rewards credit Withdrawal-Eligible BCP. Google AdMob rewarded video points & Ludo Game Points are strictly non-cashable and for in-app entertainment only.\n\n" +
-                            "• Withdrawals require meeting minimum thresholds and admin verification."
-                    } else {
-                        "• BCP Arena authenticates via Google Sign-In and Firebase Authentication.\n\n" +
-                            "• Your profile details, immutable wallet ledger, task submissions, and Ludo match history are stored securely in Firebase Firestore.\n\n" +
-                            "• Private wallet and support records are visible only to you and verified administrators."
-                    },
-                    style = MaterialTheme.typography.bodyMedium
+            confirmContent = {
+                Tactile3dButton(
+                    text = "Close",
+                    onClick = { legalDoc = null },
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    skirtColor = BrandBlueSkirt,
+                    height = 44.dp,
+                    modifier = Modifier.widthIn(min = 120.dp)
                 )
-            },
-            confirmButton = {
-                TextButton(onClick = { legalDoc = null }) { Text("Close") }
             }
-        )
+        ) {
+            Text(
+                text = if (doc == ProfileLegalDoc.TERMS) {
+                    "• One verified Google account per student/player; automated farming or multi-account abuse results in suspension.\n\n" +
+                        "• Approved task rewards credit Withdrawal-Eligible BCP. Google AdMob rewarded video points & Ludo Game Points are strictly non-cashable and for in-app entertainment only.\n\n" +
+                        "• Withdrawals require meeting minimum thresholds and admin verification."
+                } else {
+                    "• BCP Arena authenticates via Google Sign-In and Firebase Authentication.\n\n" +
+                        "• Your profile details, immutable wallet ledger, task submissions, and Ludo match history are stored securely in Firebase Firestore.\n\n" +
+                        "• Private wallet and support records are visible only to you and verified administrators."
+                },
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
     }
 }
 
@@ -445,34 +454,41 @@ fun SupportScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         item {
-            SectionHeader(title = "Support Center", subtitle = "Submit a ticket directly to the Admin team")
+            Arena3dPageHeroHeader(
+                title = "Support & Help Center",
+                subtitle = "Submit a ticket directly to the Admin team",
+                icon = Icons.Filled.SupportAgent,
+                badgeText = "${requests.size} TICKETS"
+            )
         }
 
         item {
             Arena3dCard(
-                cornerRadius = 20.dp,
+                cornerRadius = 22.dp,
                 elevation = 5.dp,
                 contentPadding = PaddingValues(16.dp)
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(listOf("WALLET", "WITHDRAWAL", "TASKS", "LUDO", "ACCOUNT")) { cat ->
-                            FilterChip(selected = category == cat, onClick = { category = cat }, label = { Text(cat) })
+                            Arena3dPillTab(
+                                selected = category == cat,
+                                label = cat,
+                                onClick = { category = cat }
+                            )
                         }
                     }
-                    OutlinedTextField(
+                    Arena3dTextField(
                         value = subject,
                         onValueChange = { subject = it },
-                        label = { Text("Subject") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
+                        label = "Subject"
                     )
-                    OutlinedTextField(
+                    Arena3dTextField(
                         value = message,
                         onValueChange = { message = it },
-                        label = { Text("Describe your issue") },
-                        minLines = 3,
-                        modifier = Modifier.fillMaxWidth()
+                        label = "Describe your issue",
+                        singleLine = false,
+                        minLines = 3
                     )
                     Tactile3dButton(
                         text = "Submit Support Ticket",
