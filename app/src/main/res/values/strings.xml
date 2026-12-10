@@ -4,9 +4,9 @@
     <string name="default_notification_channel_name">BCP Arena Alerts</string>
     <string name="sign_in_with_google">Continue with Google</string>
     <string name="wallet_title">BCP Wallet</string>
-    <string name="admob_compliance_note">Watch Ad rewards grant non-cashable in-app BCP for entertainment &amp; arena play only and cannot be withdrawn or converted.</string>
+    <string name="admob_compliance_note">Watch completed rewarded ads to earn BCP Points in your unified BCP Wallet.</string>
     <string name="student_tagline">Learn, Play &amp; Earn Rewards</string>
-    <string name="game_points_note">Game Points are exclusively for Ludo contests and never convert to withdrawable cash or BCP.</string>
+    <string name="game_points_note">Play Ludo contests using your BCP Wallet balance.</string>
     <string name="auth_brand_bcp">BCP</string>
     <string name="auth_brand_arena">Arena</string>
     <string name="auth_headline_prefix">Learn, Play &amp; </string>

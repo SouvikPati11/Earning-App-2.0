@@ -269,29 +269,33 @@ fun LudoBoardView(
                 .fillMaxWidth()
                 .aspectRatio(1f)
                 .shadow(
-                    elevation = 18.dp,
-                    shape = RoundedCornerShape(26.dp),
-                    ambientColor = LudoBoardTrimGold.copy(alpha = 0.25f),
-                    spotColor = LudoBoardFrameBottom.copy(alpha = 0.55f)
+                    elevation = 20.dp,
+                    shape = RoundedCornerShape(28.dp),
+                    ambientColor = LudoBoardFrameBottom.copy(alpha = 0.45f),
+                    spotColor = LudoBoardFrameBottom.copy(alpha = 0.65f)
                 )
-                .clip(RoundedCornerShape(26.dp))
+                .clip(RoundedCornerShape(28.dp))
                 .background(
                     Brush.verticalGradient(
                         listOf(LudoBoardFrameTop, LudoBoardFrameBottom)
                     )
                 )
                 .border(
-                    width = 2.5.dp,
+                    width = 3.dp,
                     brush = Brush.linearGradient(
                         listOf(
-                            LudoBoardTrimGold.copy(alpha = 0.78f),
-                            LudoBoardTrimGold.copy(alpha = 0.28f),
-                            LudoBoardTrimGold.copy(alpha = 0.65f)
+                            LudoBoardTrimGold.copy(alpha = 0.88f),
+                            LudoBoardTrimGold.copy(alpha = 0.35f),
+                            LudoBoardTrimGold.copy(alpha = 0.78f)
                         )
                     ),
-                    shape = RoundedCornerShape(26.dp)
+                    shape = RoundedCornerShape(28.dp)
                 )
-                .padding(10.dp)
+                .padding(11.dp)
+                .clip(RoundedCornerShape(18.dp))
+                .background(LudoBoardFrameBottom)
+                .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(18.dp))
+                .padding(4.dp)
         ) {
             Canvas(
                 modifier = Modifier
@@ -522,27 +526,30 @@ private fun Dice3DView(
 
     Box(
         modifier = Modifier
-            .size(58.dp)
+            .size(62.dp)
             .scale(bounce)
             .rotate(spin)
-            .shadow(10.dp, RoundedCornerShape(16.dp), ambientColor = LudoBoardTrimGold.copy(alpha = 0.45f))
+            .shadow(12.dp, RoundedCornerShape(16.dp), ambientColor = LudoBoardFrameBottom.copy(alpha = 0.45f))
             .clip(RoundedCornerShape(16.dp))
+            .background(LudoDiceBottom)
+            .padding(bottom = 4.dp)
+            .clip(RoundedCornerShape(14.dp))
             .background(
                 Brush.linearGradient(
-                    listOf(LudoDiceTop, LudoDiceBottom)
+                    listOf(Color.White, LudoDiceTop, LudoDiceBottom.copy(alpha = 0.92f))
                 )
             )
             .border(
-                2.2.dp,
+                2.dp,
                 if (enabled) LudoBoardTrimGold else MaterialTheme.colorScheme.outline,
-                RoundedCornerShape(16.dp)
+                RoundedCornerShape(14.dp)
             )
             .clickable(enabled = enabled, onClick = onClick)
             .testTag("ludo_dice_box"),
         contentAlignment = Alignment.Center
     ) {
         Canvas(modifier = Modifier.fillMaxSize().padding(10.dp)) {
-            val r = size.minDimension * 0.125f
+            val r = size.minDimension * 0.13f
             val l = size.width * 0.2f
             val c = size.width * 0.5f
             val ri = size.width * 0.8f
@@ -561,17 +568,29 @@ private fun Dice3DView(
             }
             pips.forEach { pt ->
                 drawCircle(
-                    color = Color.White.copy(alpha = 0.7f),
+                    color = Color.White.copy(alpha = 0.85f),
                     radius = r,
-                    center = Offset(pt.x + 0.8f, pt.y + 1.2f)
+                    center = Offset(pt.x + 0.8f, pt.y + 1.4f)
                 )
-                drawCircle(color = LudoPipInk, radius = r, center = pt)
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        listOf(LudoPipInk, Color.Black),
+                        center = Offset(pt.x - r * 0.2f, pt.y - r * 0.2f),
+                        radius = r * 1.3f
+                    ),
+                    radius = r,
+                    center = pt
+                )
             }
         }
     }
 }
 
 private fun DrawScope.drawBoardBase(cell: Float) {
+    val neutralTop = Color(0xFFF8FAFC)
+    val neutralBottom = Color(0xFFE2E8F0)
+    val neutralSkirt = Color(0xFF94A3B8)
+
     for (row in 0 until 15) {
         for (col in 0 until 15) {
             val inYard = (row < 6 && col < 6) || (row < 6 && col >= 9) ||
@@ -579,42 +598,101 @@ private fun DrawScope.drawBoardBase(cell: Float) {
             val inCenter = row in 6..8 && col in 6..8
             if (inYard || inCenter) continue
 
-            val tileColor = when {
-                (row == 7 && col in 1..5) || (row == 6 && col == 1) -> LudoRed.copy(alpha = 0.88f)
-                (col == 7 && row in 1..5) || (col == 8 && row == 1) -> LudoGreen.copy(alpha = 0.88f)
-                (row == 7 && col in 9..13) || (row == 8 && col == 13) -> LudoYellow.copy(alpha = 0.88f)
-                (col == 7 && row in 9..13) || (col == 6 && row == 13) -> LudoBlue.copy(alpha = 0.88f)
-                else -> LudoTileDark
+            val seatTileColor: Color? = when {
+                (row == 7 && col in 1..5) || (row == 6 && col == 1) -> LudoRed
+                (col == 7 && row in 1..5) || (col == 8 && row == 1) -> LudoGreen
+                (row == 7 && col in 9..13) || (row == 8 && col == 13) -> LudoYellow
+                (col == 7 && row in 9..13) || (col == 6 && row == 13) -> LudoBlue
+                else -> null
             }
 
-            val topLeft = Offset(col * cell + 1.2f, row * cell + 1.2f)
-            val tileSize = Size(cell - 2.4f, cell - 2.4f)
-            // Subtle 3D underside lip
+            val topLeft = Offset(col * cell + 1.1f, row * cell + 1.1f)
+            val tileSize = Size(cell - 2.2f, cell - 2.2f)
+            val radius = CornerRadius(cell * 0.16f, cell * 0.16f)
+
+            // 3D extruded tile skirt
             drawRoundRect(
-                color = Color.Black.copy(alpha = 0.45f),
-                topLeft = Offset(topLeft.x, topLeft.y + 1.6f),
+                color = seatTileColor?.copy(alpha = 0.55f) ?: neutralSkirt,
+                topLeft = Offset(topLeft.x, topLeft.y + 1.9f),
                 size = tileSize,
-                cornerRadius = CornerRadius(5f, 5f)
+                cornerRadius = radius
             )
             // Sculpted tile top face
             drawRoundRect(
-                brush = Brush.verticalGradient(
-                    listOf(tileColor, tileColor.copy(alpha = 0.82f))
-                ),
+                brush = if (seatTileColor != null) {
+                    Brush.verticalGradient(
+                        listOf(
+                            Color.White.copy(alpha = 0.22f),
+                            seatTileColor
+                        )
+                    )
+                } else {
+                    Brush.verticalGradient(listOf(neutralTop, neutralBottom))
+                },
                 topLeft = topLeft,
                 size = tileSize,
-                cornerRadius = CornerRadius(5f, 5f)
+                cornerRadius = radius
             )
-            // Top-left bevel highlight
+            if (seatTileColor != null) {
+                drawRoundRect(
+                    color = seatTileColor.copy(alpha = 0.94f),
+                    topLeft = topLeft,
+                    size = tileSize,
+                    cornerRadius = radius
+                )
+                drawRoundRect(
+                    brush = Brush.verticalGradient(
+                        listOf(Color.White.copy(alpha = 0.34f), Color.Transparent)
+                    ),
+                    topLeft = topLeft,
+                    size = Size(tileSize.width, tileSize.height * 0.48f),
+                    cornerRadius = radius
+                )
+            }
+            // Crisp specular rim border
             drawRoundRect(
-                color = LudoTileHighlight.copy(alpha = 0.7f),
+                color = if (seatTileColor != null) Color.White.copy(alpha = 0.42f) else Color.White.copy(alpha = 0.85f),
                 topLeft = topLeft,
                 size = tileSize,
-                cornerRadius = CornerRadius(5f, 5f),
+                cornerRadius = radius,
                 style = Stroke(width = 1f)
             )
         }
     }
+
+    // Home-column entry directional arrows on (0,7), (7,0), (14,7), (7,14)
+    drawDirectionArrow(Offset(0.5f * cell, 7.5f * cell), cell * 0.22f, 0f, LudoRed)
+    drawDirectionArrow(Offset(7.5f * cell, 0.5f * cell), cell * 0.22f, 90f, LudoGreen)
+    drawDirectionArrow(Offset(14.5f * cell, 7.5f * cell), cell * 0.22f, 180f, LudoYellow)
+    drawDirectionArrow(Offset(7.5f * cell, 14.5f * cell), cell * 0.22f, 270f, LudoBlue)
+}
+
+private fun DrawScope.drawDirectionArrow(
+    center: Offset,
+    radius: Float,
+    angleDeg: Float,
+    color: Color
+) {
+    val rad = Math.toRadians(angleDeg.toDouble())
+    val tip = Offset(
+        center.x + (radius * cos(rad)).toFloat(),
+        center.y + (radius * sin(rad)).toFloat()
+    )
+    val left = Offset(
+        center.x + (radius * 0.9f * cos(rad + 2.35)).toFloat(),
+        center.y + (radius * 0.9f * sin(rad + 2.35)).toFloat()
+    )
+    val right = Offset(
+        center.x + (radius * 0.9f * cos(rad - 2.35)).toFloat(),
+        center.y + (radius * 0.9f * sin(rad - 2.35)).toFloat()
+    )
+    val path = Path().apply {
+        moveTo(tip.x, tip.y)
+        lineTo(left.x, left.y)
+        lineTo(right.x, right.y)
+        close()
+    }
+    drawPath(path, color = color.copy(alpha = 0.88f))
 }
 
 private fun DrawScope.drawYards(cell: Float) {
@@ -625,47 +703,73 @@ private fun DrawScope.drawYards(cell: Float) {
         Triple(0f, 9f * cell, LudoBlue)
     )
     yards.forEach { (x, y, col) ->
+        val inset = 2.5f
+        val yardSize = 6f * cell - inset * 2f
+        // 3D base skirt shadow
+        drawRoundRect(
+            color = Color.Black.copy(alpha = 0.45f),
+            topLeft = Offset(x + inset, y + inset + 3.5f),
+            size = Size(yardSize, yardSize),
+            cornerRadius = CornerRadius(cell * 0.48f, cell * 0.48f)
+        )
+        // Main 3D sculpted corner block
         drawRoundRect(
             brush = Brush.linearGradient(
-                listOf(col, col.copy(alpha = 0.68f)),
+                listOf(col, col.copy(alpha = 0.78f)),
                 start = Offset(x, y),
                 end = Offset(x + 6f * cell, y + 6f * cell)
             ),
-            topLeft = Offset(x + 2f, y + 2f),
-            size = Size(6f * cell - 4f, 6f * cell - 4f),
-            cornerRadius = CornerRadius(20f, 20f)
+            topLeft = Offset(x + inset, y + inset),
+            size = Size(yardSize, yardSize),
+            cornerRadius = CornerRadius(cell * 0.48f, cell * 0.48f)
         )
         drawRoundRect(
-            color = Color.White.copy(alpha = 0.35f),
-            topLeft = Offset(x + 2f, y + 2f),
-            size = Size(6f * cell - 4f, 6f * cell - 4f),
-            cornerRadius = CornerRadius(20f, 20f),
-            style = Stroke(width = 1.5f)
+            color = Color.White.copy(alpha = 0.42f),
+            topLeft = Offset(x + inset, y + inset),
+            size = Size(yardSize, yardSize),
+            cornerRadius = CornerRadius(cell * 0.48f, cell * 0.48f),
+            style = Stroke(width = 1.6f)
         )
-        // Recessed 3D yard basin
+        // Recessed white inner tray
+        val trayOffset = cell * 0.72f
+        val traySize = cell * 4.56f
         drawRoundRect(
-            color = LudoBoardFrameBottom,
-            topLeft = Offset(x + cell * 0.72f, y + cell * 0.72f),
-            size = Size(cell * 4.56f, cell * 4.56f),
-            cornerRadius = CornerRadius(15f, 15f)
+            color = Color.Black.copy(alpha = 0.25f),
+            topLeft = Offset(x + trayOffset, y + trayOffset + 2f),
+            size = Size(traySize, traySize),
+            cornerRadius = CornerRadius(cell * 0.36f, cell * 0.36f)
         )
+        drawRoundRect(
+            brush = Brush.verticalGradient(
+                listOf(Color.White, Color(0xFFF1F5F9))
+            ),
+            topLeft = Offset(x + trayOffset, y + trayOffset),
+            size = Size(traySize, traySize),
+            cornerRadius = CornerRadius(cell * 0.36f, cell * 0.36f)
+        )
+        // 4 3D sunken circular token pads (aligned at 1.9 / 3.7 matching LudoEngine)
         val spots = listOf(1.9f to 1.9f, 3.7f to 1.9f, 1.9f to 3.7f, 3.7f to 3.7f)
         spots.forEach { (sx, sy) ->
+            val padCenter = Offset(x + sx * cell, y + sy * cell)
             drawCircle(
-                color = Color.Black.copy(alpha = 0.4f),
-                radius = cell * 0.67f,
-                center = Offset(x + sx * cell, y + sy * cell + 2f)
+                color = Color.Black.copy(alpha = 0.14f),
+                radius = cell * 0.68f,
+                center = Offset(padCenter.x, padCenter.y + 1.8f)
             )
             drawCircle(
-                color = col.copy(alpha = 0.30f),
-                radius = cell * 0.65f,
-                center = Offset(x + sx * cell, y + sy * cell)
+                brush = Brush.radialGradient(
+                    listOf(col.copy(alpha = 0.14f), col.copy(alpha = 0.28f)),
+                    center = padCenter,
+                    radius = cell * 0.66f
+                ),
+                radius = cell * 0.66f,
+                center = padCenter
             )
             drawCircle(
                 color = col,
-                radius = cell * 0.65f,
-                center = Offset(x + sx * cell, y + sy * cell),
-                style = Stroke(width = 2.2f)
+                radius = cell * 0.66f,
+                center = padCenter,
+                style = Stroke(width = 2.4f)
             )
         }
     }
@@ -695,27 +799,54 @@ private fun DrawScope.drawHomeTriangles(cell: Float) {
         drawPath(
             p,
             brush = Brush.radialGradient(
-                colors = listOf(col.copy(alpha = 0.96f), col.copy(alpha = 0.72f)),
+                colors = listOf(col.copy(alpha = 0.98f), col.copy(alpha = 0.72f)),
                 center = Offset(cx, cy),
                 radius = cell * 2.2f
             )
         )
-        drawPath(p, color = Color.White.copy(alpha = 0.28f), style = Stroke(width = 1.2f))
+        drawPath(p, color = Color.White.copy(alpha = 0.42f), style = Stroke(width = 1.4f))
     }
-    // 3D Gold Crown Center Medallion
-    drawCircle(color = Color.Black.copy(alpha = 0.45f), radius = cell * 0.46f, center = Offset(cx, cy + 2f))
-    drawCircle(color = LudoBoardTrimGold, radius = cell * 0.45f, center = Offset(cx, cy))
-    drawCircle(color = LudoBoardFrameBottom, radius = cell * 0.27f, center = Offset(cx, cy))
-    drawCircle(color = Color.White.copy(alpha = 0.55f), radius = cell * 0.12f, center = Offset(cx - cell * 0.08f, cy - cell * 0.08f))
+    // 3D Faceted Gold Crown Center Medallion
+    drawCircle(color = Color.Black.copy(alpha = 0.48f), radius = cell * 0.56f, center = Offset(cx, cy + 2.5f))
+    drawCircle(
+        brush = Brush.radialGradient(
+            listOf(Color(0xFFFFFBEB), LudoBoardTrimGold, Color(0xFFB45309)),
+            center = Offset(cx - cell * 0.12f, cy - cell * 0.12f),
+            radius = cell * 0.65f
+        ),
+        radius = cell * 0.54f,
+        center = Offset(cx, cy)
+    )
+    drawCircle(color = LudoBoardFrameBottom, radius = cell * 0.34f, center = Offset(cx, cy))
+    drawCircle(
+        color = LudoBoardTrimGold,
+        radius = cell * 0.34f,
+        center = Offset(cx, cy),
+        style = Stroke(width = 1.4f)
+    )
+    // Inner gold star crest
+    val crownStar = Path()
+    val outerR = cell * 0.21f
+    val innerR = cell * 0.09f
+    for (i in 0 until 8) {
+        val angle = Math.toRadians((i * 45.0) - 90.0)
+        val r = if (i % 2 == 0) outerR else innerR
+        val px = cx + (r * cos(angle)).toFloat()
+        val py = cy + (r * sin(angle)).toFloat()
+        if (i == 0) crownStar.moveTo(px, py) else crownStar.lineTo(px, py)
+    }
+    crownStar.close()
+    drawPath(crownStar, color = LudoBoardTrimGold)
 }
 
 private fun DrawScope.drawSafeStars(cell: Float) {
     LudoEngine.SAFE_GLOBAL_INDICES.forEach { gIdx ->
         val (col, row) = LudoEngine.OUTER_TRACK_COORDS[gIdx]
         val center = Offset((col + 0.5f) * cell, (row + 0.5f) * cell)
+        val isColoredStart = gIdx in setOf(0, 13, 26, 39)
         val starPath = Path()
-        val outerR = cell * 0.30f
-        val innerR = cell * 0.13f
+        val outerR = cell * 0.31f
+        val innerR = cell * 0.135f
         for (i in 0 until 10) {
             val angle = Math.toRadians((i * 36.0) - 90.0)
             val r = if (i % 2 == 0) outerR else innerR
@@ -724,7 +855,15 @@ private fun DrawScope.drawSafeStars(cell: Float) {
             if (i == 0) starPath.moveTo(px, py) else starPath.lineTo(px, py)
         }
         starPath.close()
-        drawPath(starPath, color = Color.White.copy(alpha = 0.72f))
+        drawPath(
+            starPath,
+            color = if (isColoredStart) Color.White.copy(alpha = 0.88f) else LudoTileDark.copy(alpha = 0.32f)
+        )
+        drawPath(
+            starPath,
+            color = if (isColoredStart) Color.White else LudoTileHighlight.copy(alpha = 0.72f),
+            style = Stroke(width = 1f)
+        )
     }
 }
 
@@ -739,43 +878,49 @@ private fun DrawScope.draw3dToken(
 ) {
     if (isLegal) {
         drawCircle(
-            color = LudoBoardTrimGold.copy(alpha = 0.44f),
+            color = LudoBoardTrimGold.copy(alpha = 0.48f),
             radius = radius * 1.48f * pulse,
             center = center
         )
         drawCircle(
-            color = Color.White.copy(alpha = 0.65f),
+            color = Color.White.copy(alpha = 0.82f),
             radius = radius * 1.24f * pulse,
             center = center,
-            style = Stroke(width = 1.6f)
+            style = Stroke(width = 1.8f)
         )
     }
     // Soft tabletop drop shadow
     drawCircle(
-        color = Color.Black.copy(alpha = 0.58f),
-        radius = radius * 1.04f,
-        center = Offset(center.x + 2.5f, center.y + 4.5f)
+        color = Color.Black.copy(alpha = 0.45f),
+        radius = radius * 1.05f,
+        center = Offset(center.x + 2f, center.y + 4.8f)
     )
-    // Extruded porcelain pedestal rim
+    // Lower 3D colored pedestal skirt
+    drawCircle(
+        color = color.copy(alpha = 0.78f),
+        radius = radius,
+        center = Offset(center.x, center.y + radius * 0.18f)
+    )
+    // Crisp porcelain collar rim
     drawCircle(
         color = Color.White,
         radius = radius,
         center = center
     )
-    // Jewel glossy dome
+    // Jewel glossy 3D dome
     drawCircle(
         brush = Brush.radialGradient(
-            colors = listOf(Color.White.copy(alpha = 0.92f), color, color.copy(alpha = 0.72f)),
+            colors = listOf(Color.White.copy(alpha = 0.95f), color, color.copy(alpha = 0.72f)),
             center = Offset(center.x - radius * 0.28f, center.y - radius * 0.28f),
             radius = radius * 1.15f
         ),
-        radius = radius * 0.85f,
+        radius = radius * 0.84f,
         center = center
     )
-    // Inner jewel bevel ring
+    // Specular inner jewel ring
     drawCircle(
-        color = Color.White.copy(alpha = 0.72f),
-        radius = radius * 0.50f,
+        color = Color.White.copy(alpha = 0.75f),
+        radius = radius * 0.52f,
         center = center,
         style = Stroke(width = 1.2f)
     )

@@ -66,7 +66,7 @@ import com.example.ui.theme.EmeraldBright
 import com.example.ui.theme.EmeraldSkirt
 import com.example.ui.theme.GoldAccent
 import com.example.ui.theme.PressedEmeraldInk
-import com.example.ui.theme.SpaceGroteskFontFamily
+import com.example.ui.theme.InterFontFamily
 import com.example.ui.theme.VaultHistoryTint
 import com.example.ui.theme.VaultMintGlow
 import com.example.ui.theme.VaultSubtleBlue
@@ -172,7 +172,7 @@ fun BcpArenaCompactBrandMark(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     text = "BCP",
-                    fontFamily = SpaceGroteskFontFamily,
+                    fontFamily = InterFontFamily,
                     fontWeight = FontWeight.ExtraBold,
                     fontStyle = FontStyle.Italic,
                     fontSize = 18.sp,
@@ -184,7 +184,6 @@ fun BcpArenaCompactBrandMark(
                 Box(
                     modifier = Modifier
                         .rotate(-3f)
-                        .shadow(4.dp, RoundedCornerShape(999.dp), ambientColor = AuthRoyalBlue.copy(alpha = 0.35f))
                         .clip(RoundedCornerShape(999.dp))
                         .background(Brush.horizontalGradient(listOf(AuthRoyalBlueBright, AuthRoyalBlue)))
                         .padding(horizontal = 8.dp, vertical = 2.dp),
@@ -192,7 +191,7 @@ fun BcpArenaCompactBrandMark(
                 ) {
                     Text(
                         text = "Arena",
-                        fontFamily = SpaceGroteskFontFamily,
+                        fontFamily = InterFontFamily,
                         fontWeight = FontWeight.Bold,
                         fontStyle = FontStyle.Italic,
                         fontSize = 11.sp,
@@ -262,21 +261,6 @@ fun BcpWalletHeroCard(
                 shape = shape
             )
     ) {
-        // Subtle 3D vault specular reflection orb in top-right
-        Box(
-            modifier = Modifier
-                .size(160.dp)
-                .align(Alignment.TopEnd)
-                .background(
-                    Brush.radialGradient(
-                        colors = listOf(
-                            Color.White.copy(alpha = 0.14f),
-                            Color.Transparent
-                        )
-                    )
-                )
-        )
-
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -291,16 +275,8 @@ fun BcpWalletHeroCard(
                     Box(
                         modifier = Modifier
                             .size(42.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(
-                                Brush.linearGradient(
-                                    colors = listOf(
-                                        Color.White.copy(alpha = 0.22f),
-                                        Color.White.copy(alpha = 0.08f)
-                                    )
-                                )
-                            )
-                            .border(1.dp, Color.White.copy(alpha = 0.28f), RoundedCornerShape(14.dp)),
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color.White.copy(alpha = 0.14f)),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
@@ -318,7 +294,7 @@ fun BcpWalletHeroCard(
                             color = VaultSubtleBlue
                         )
                         Text(
-                            text = "Unified Student Balance",
+                            text = "Available Balance",
                             style = MaterialTheme.typography.bodyMedium,
                             color = Color.White.copy(alpha = 0.88f)
                         )

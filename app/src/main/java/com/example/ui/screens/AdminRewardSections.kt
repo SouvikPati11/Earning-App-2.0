@@ -26,7 +26,6 @@ import androidx.compose.material.icons.filled.EventAvailable
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.TouchApp
-import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -100,7 +99,6 @@ fun AdminRewardsConfigSection(
         var ciEnabled by remember(checkinCfg) { mutableStateOf(checkinCfg.enabled) }
         var ciDailyCap by remember(checkinCfg) { mutableStateOf(checkinCfg.dailyLimit.toString()) }
         var ciRequireAd by remember(checkinCfg) { mutableStateOf(checkinCfg.requireRewardedAd) }
-        var ciWithdrawable by remember(checkinCfg) { mutableStateOf(checkinCfg.withdrawableEligible) }
         var dayRewards by remember(checkinCfg) { mutableStateOf(initialCheckin.dailyRewards.map { it.toString() }) }
 
         Arena3dCard(accentColor = EmeraldPrimary, contentPadding = PaddingValues(16.dp)) {
@@ -109,7 +107,7 @@ fun AdminRewardsConfigSection(
                 Spacer(Modifier.width(12.dp))
                 SectionHeader(
                     title = "Daily Check-In (7-Day Cycle)",
-                    subtitle = "Configure exact Day 1 through Day 7 BCP Point rewards",
+                    subtitle = "Day 1 to Day 7 BCP rewards (1–1,000 BCP)",
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -157,13 +155,11 @@ fun AdminRewardsConfigSection(
                 )
             }
             Spacer(Modifier.height(8.dp))
-            Arena3dToggleRow("Require Rewarded Ad to Check In", ciRequireAd, { ciRequireAd = it }, icon = Icons.Filled.PlayCircle, accentColor = EmeraldPrimary)
-            Spacer(Modifier.height(8.dp))
-            Arena3dToggleRow("Withdrawable-eligible BCP", ciWithdrawable, { ciWithdrawable = it }, icon = Icons.Filled.VerifiedUser, accentColor = EmeraldPrimary)
+            Arena3dToggleRow("Require Rewarded Ad", ciRequireAd, { ciRequireAd = it }, icon = Icons.Filled.PlayCircle, accentColor = EmeraldPrimary)
             Spacer(Modifier.height(12.dp))
-            val parsedDays = dayRewards.map { (it.toLongOrNull() ?: 0L).coerceAtLeast(1L) }.take(7)
+            val parsedDays = dayRewards.map { (it.toLongOrNull() ?: 0L).coerceIn(1L, 1000L) }.take(7)
             Tactile3dButton(
-                text = "Save 7-Day Check-In",
+                text = "Save Check-In Config",
                 onClick = {
                     val payload = CheckinConfigPayload(dailyRewards = parsedDays)
                     val maxReward = parsedDays.maxOrNull() ?: 50L
@@ -172,11 +168,11 @@ fun AdminRewardsConfigSection(
                             id = "daily_checkin",
                             featureKey = "daily_checkin",
                             enabled = ciEnabled,
-                            dailyLimit = (ciDailyCap.toLongOrNull() ?: 1L).coerceAtLeast(1L),
+                            dailyLimit = (ciDailyCap.toLongOrNull() ?: 1L).coerceIn(1L, 100L),
                             baseRewardBcp = parsedDays.firstOrNull() ?: 10L,
                             dailyBudgetBcp = maxOf(checkinCfg.dailyBudgetBcp, maxReward),
                             requireRewardedAd = ciRequireAd,
-                            withdrawableEligible = ciWithdrawable,
+                            withdrawableEligible = true,
                             optionsJson = json.encodeToString(payload)
                         )
                     )
@@ -200,12 +196,12 @@ fun AdminRewardsConfigSection(
         var scDailyLimit by remember(scratchCfg) { mutableStateOf(scratchCfg.dailyLimit.toString()) }
         var scTotalLimit by remember(scratchCfg) { mutableStateOf(scratchCfg.perUserTotalLimit.toString()) }
         var scRequireAd by remember(scratchCfg) { mutableStateOf(scratchCfg.requireRewardedAd) }
-        var scWithdrawable by remember(scratchCfg) { mutableStateOf(scratchCfg.withdrawableEligible) }
         var scRevealFirst by remember(scratchCfg) { mutableStateOf(parsedScratch.revealBeforeClaim) }
         var scOptions by remember(scratchCfg) { mutableStateOf(initialScratchOptions) }
 
         val scratchProbSum = scOptions.filter { it.enabled }.sumOf { it.probabilityPercent }
-        val scratchValid = scOptions.any { it.enabled && it.rewardBcp > 0L } &&
+        val scratchValid = scOptions.any { it.enabled && it.rewardBcp in 1L..1000L } &&
+            scOptions.all { it.rewardBcp in 0L..1000L } &&
             abs(scratchProbSum - 100.0) <= SpinWheelPolicy.PROBABILITY_TOLERANCE
 
         Arena3dCard(accentColor = GoldAccent, contentPadding = PaddingValues(16.dp)) {
@@ -276,7 +272,7 @@ fun AdminRewardsConfigSection(
                             value = opt.rewardBcp.toString(),
                             onValueChange = { v ->
                                 val mutable = scOptions.toMutableList()
-                                mutable[idx] = opt.copy(rewardBcp = (v.toLongOrNull() ?: 0L).coerceAtLeast(0L))
+                                mutable[idx] = opt.copy(rewardBcp = (v.toLongOrNull() ?: 0L).coerceIn(0L, 1000L))
                                 scOptions = mutable
                             },
                             label = "BCP",
@@ -320,11 +316,9 @@ fun AdminRewardsConfigSection(
                 }
             }
             Spacer(Modifier.height(8.dp))
-            Arena3dToggleRow("Require Foil Scratch Before Claim", scRevealFirst, { scRevealFirst = it }, icon = Icons.Filled.TouchApp, accentColor = GoldAccent)
+            Arena3dToggleRow("Scratch Foil Before Claim", scRevealFirst, { scRevealFirst = it }, icon = Icons.Filled.TouchApp, accentColor = GoldAccent)
             Spacer(Modifier.height(8.dp))
-            Arena3dToggleRow("Require Rewarded Ad Before Unlock", scRequireAd, { scRequireAd = it }, icon = Icons.Filled.PlayCircle, accentColor = GoldAccent)
-            Spacer(Modifier.height(8.dp))
-            Arena3dToggleRow("Withdrawable-eligible BCP", scWithdrawable, { scWithdrawable = it }, icon = Icons.Filled.VerifiedUser, accentColor = EmeraldPrimary)
+            Arena3dToggleRow("Require Rewarded Ad", scRequireAd, { scRequireAd = it }, icon = Icons.Filled.PlayCircle, accentColor = GoldAccent)
             Spacer(Modifier.height(12.dp))
             Tactile3dButton(
                 text = "Save Scratch Card",
@@ -340,10 +334,10 @@ fun AdminRewardsConfigSection(
                             id = "scratch_card",
                             featureKey = "scratch_card",
                             enabled = scEnabled,
-                            dailyLimit = (scDailyLimit.toLongOrNull() ?: 2L).coerceAtLeast(1L),
+                            dailyLimit = (scDailyLimit.toLongOrNull() ?: 2L).coerceIn(1L, 100L),
                             perUserTotalLimit = (scTotalLimit.toLongOrNull() ?: 0L).coerceAtLeast(0L),
                             requireRewardedAd = scRequireAd,
-                            withdrawableEligible = scWithdrawable,
+                            withdrawableEligible = true,
                             optionsJson = json.encodeToString(payload)
                         )
                     )
@@ -373,7 +367,6 @@ fun AdminRewardsConfigSection(
         var spDailyLimit by remember(spinCfg) { mutableStateOf(spinCfg.dailyLimit.toString()) }
         var spTotalLimit by remember(spinCfg) { mutableStateOf(spinCfg.perUserTotalLimit.toString()) }
         var spRequireAd by remember(spinCfg) { mutableStateOf(spinCfg.requireRewardedAd) }
-        var spWithdrawable by remember(spinCfg) { mutableStateOf(spinCfg.withdrawableEligible) }
         var segments by remember(spinCfg) { mutableStateOf(initialSegments) }
 
         val spinValidation = remember(segments) { SpinWheelPolicy.validateSegments(segments) }
@@ -465,7 +458,7 @@ fun AdminRewardsConfigSection(
                             Arena3dTextField(
                                 value = seg.rewardBcp.toString(),
                                 onValueChange = { txt ->
-                                    val v = (txt.toLongOrNull() ?: 0L).coerceAtLeast(0L)
+                                    val v = (txt.toLongOrNull() ?: 0L).coerceIn(0L, 1000L)
                                     val mutable = segments.toMutableList()
                                     mutable[idx] = seg.copy(rewardBcp = v)
                                     segments = mutable
@@ -544,9 +537,7 @@ fun AdminRewardsConfigSection(
             }
 
             Spacer(Modifier.height(8.dp))
-            Arena3dToggleRow("Require Rewarded Ad Before Spin", spRequireAd, { spRequireAd = it }, icon = Icons.Filled.PlayCircle, accentColor = IndigoAccent)
-            Spacer(Modifier.height(8.dp))
-            Arena3dToggleRow("Withdrawable-eligible BCP", spWithdrawable, { spWithdrawable = it }, icon = Icons.Filled.VerifiedUser, accentColor = EmeraldPrimary)
+            Arena3dToggleRow("Require Rewarded Ad", spRequireAd, { spRequireAd = it }, icon = Icons.Filled.PlayCircle, accentColor = IndigoAccent)
             Spacer(Modifier.height(12.dp))
             Tactile3dButton(
                 text = "Save Spin Wheel",
@@ -557,10 +548,10 @@ fun AdminRewardsConfigSection(
                             id = "spin_wheel",
                             featureKey = "spin_wheel",
                             enabled = spEnabled,
-                            dailyLimit = (spDailyLimit.toLongOrNull() ?: 3L).coerceAtLeast(1L),
+                            dailyLimit = (spDailyLimit.toLongOrNull() ?: 3L).coerceIn(1L, 100L),
                             perUserTotalLimit = (spTotalLimit.toLongOrNull() ?: 0L).coerceAtLeast(0L),
                             requireRewardedAd = spRequireAd,
-                            withdrawableEligible = spWithdrawable,
+                            withdrawableEligible = true,
                             optionsJson = json.encodeToString(segments)
                         )
                     )

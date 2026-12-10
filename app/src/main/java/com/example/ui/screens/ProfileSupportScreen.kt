@@ -109,6 +109,15 @@ fun ProfileScreen(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
+        val profileCms = cmsConfig.pages["profile"]
+        if (profileCms != null && (profileCms.heading.isNotBlank() || profileCms.description.isNotBlank())) {
+            item {
+                SectionHeader(
+                    title = profileCms.heading.ifBlank { "Account" },
+                    subtitle = profileCms.description.ifBlank { null }
+                )
+            }
+        }
         // Student Passport Card
         item {
             Arena3dCard(
@@ -125,21 +134,18 @@ fun ProfileScreen(
                                 contentDescription = "Profile photo",
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier
-                                    .size(64.dp)
-                                    .shadow(6.dp, CircleShape)
+                                    .size(62.dp)
                                     .clip(CircleShape)
-                                    .border(2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f), CircleShape)
                             )
                         } else {
                             Box(
                                 modifier = Modifier
-                                    .size(64.dp)
-                                    .shadow(6.dp, CircleShape)
+                                    .size(62.dp)
                                     .clip(CircleShape)
                                     .background(MaterialTheme.colorScheme.primaryContainer),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Icon(Icons.Filled.Person, contentDescription = null, modifier = Modifier.size(32.dp), tint = MaterialTheme.colorScheme.primary)
+                                Icon(Icons.Filled.Person, contentDescription = null, modifier = Modifier.size(30.dp), tint = MaterialTheme.colorScheme.primary)
                             }
                         }
                         Spacer(Modifier.width(14.dp))
@@ -214,8 +220,8 @@ fun ProfileScreen(
                         Arena3dIconBadge(icon = Icons.Filled.CardGiftcard, accent = GoldDeepLight)
                         Spacer(Modifier.width(12.dp))
                         Column {
-                            Text("Referral & Invite Hub", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                            Text("Share code ${profile?.referralCode ?: "--"} or redeem a friend's invite", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("Invite Friends", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            Text("Code: ${profile?.referralCode ?: "--"}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                     StatusPill(
@@ -265,14 +271,14 @@ fun ProfileScreen(
                     }
                     Arena3dToggleRow(
                         title = "Sound Effects",
-                        subtitle = "Dice rolls & reward celebration cues",
+                        subtitle = "Dice & reward audio",
                         icon = Icons.AutoMirrored.Filled.VolumeUp,
                         checked = preferences.soundEffectsEnabled,
                         onCheckedChange = onSetSoundEffects
                     )
                     Arena3dToggleRow(
-                        title = "Haptic & Dice Vibration",
-                        subtitle = "Tactile feedback on dice rolls and claims",
+                        title = "Haptics",
+                        subtitle = "Vibration on rolls and claims",
                         icon = Icons.Filled.Vibration,
                         checked = preferences.hapticsEnabled,
                         onCheckedChange = onSetHaptics
@@ -337,15 +343,17 @@ fun ProfileScreen(
             }
         }
 
-        item {
-            Arena3dSecondaryButton(
-                text = cmsConfig.pages["profile"]?.buttonLabel?.ifBlank { "Support & Help Center" } ?: "Support & Help Center",
-                icon = Icons.Filled.SupportAgent,
-                onClick = onOpenSupport,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("open_support_button")
-            )
+        if (cmsConfig.pages["profile"]?.buttonVisible != false) {
+            item {
+                Arena3dSecondaryButton(
+                    text = cmsConfig.pages["profile"]?.buttonLabel?.ifBlank { "Support & Help" } ?: "Support & Help",
+                    icon = Icons.Filled.SupportAgent,
+                    onClick = onOpenSupport,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("open_support_button")
+                )
+            }
         }
 
         item {
@@ -385,11 +393,11 @@ fun ProfileScreen(
             Text(
                 text = if (doc == ProfileLegalDoc.TERMS) {
                     cmsConfig.termsText.ifBlank {
-                        "One verified Google account per student player. Rewarded video ad points are non-withdrawable in-app BCP Points."
+                        "One Google account per player. All verified rewards and contest wins credit your unified BCP Wallet."
                     }
                 } else {
                     cmsConfig.privacyText.ifBlank {
-                        "BCP Arena stores your Google profile essentials, wallet ledger, task submissions, and match history securely in Firebase Firestore."
+                        "BCP Arena stores your Google profile essentials, BCP Wallet ledger, task submissions, and match history securely in Firebase."
                     }
                 },
                 style = MaterialTheme.typography.bodyMedium,
@@ -431,8 +439,8 @@ fun SupportScreen(
     ) {
         item {
             Arena3dPageHeroHeader(
-                title = "Support & Help Center",
-                subtitle = cmsConfig.supportSubtitle.ifBlank { "Submit a ticket directly to our support team" },
+                title = "Support & Help",
+                subtitle = cmsConfig.supportSubtitle.ifBlank { "Send a ticket to our support team" },
                 icon = Icons.Filled.SupportAgent,
                 badgeText = "${requests.size} TICKETS"
             )

@@ -704,3 +704,56 @@ test("Unity Ad & Winner Ad Bonus non-cashable rules, ad_cooldowns, and single Wi
     })
   );
 });
+
+test("Single-use ad_claims replay protection and ALERT announcement priority", async () => {
+  const alice = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bob = testEnv.authenticatedContext(BOB_UID).firestore();
+  const admin = testEnv.authenticatedContext(ADMIN_UID, {
+    email: ADMIN_EMAIL,
+    email_verified: true,
+  }).firestore();
+  const ts = pastDate(3000);
+
+  // First ad claim creation succeeds
+  await assertSucceeds(
+    alice.collection("users").doc(ALICE_UID).collection("ad_claims").doc("claim_xyz_1").set({
+      userId: ALICE_UID,
+      claimId: "claim_xyz_1",
+      featureKey: "spin_wheel",
+      rewardBcp: 25,
+      createdAt: ts,
+    })
+  );
+
+  // Replay or mutation or cross-user read denied
+  await assertFails(
+    alice.collection("users").doc(ALICE_UID).collection("ad_claims").doc("claim_xyz_1").set({
+      userId: ALICE_UID,
+      claimId: "claim_xyz_1",
+      featureKey: "watch_ad",
+      rewardBcp: 20,
+      createdAt: pastDate(1000),
+    })
+  );
+  await assertFails(
+    alice.collection("users").doc(ALICE_UID).collection("ad_claims").doc("claim_xyz_1").update({
+      rewardBcp: 50,
+    })
+  );
+  await assertFails(
+    bob.collection("users").doc(ALICE_UID).collection("ad_claims").doc("claim_xyz_1").get()
+  );
+
+  // Admin can publish ALERT announcement
+  await assertSucceeds(
+    admin.collection("announcements").doc("ann_alert_1").set({
+      title: "Maintenance Window",
+      body: "Scheduled update tonight.",
+      priority: "ALERT",
+      active: true,
+      createdBy: ADMIN_UID,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+});

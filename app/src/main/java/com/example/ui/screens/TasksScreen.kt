@@ -36,6 +36,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.core.UiState
+import com.example.data.model.CmsPageConfig
 import com.example.data.model.EarningTask
 import com.example.data.model.SubmissionStatus
 import com.example.data.model.TaskLifecycleStatus
@@ -70,6 +71,7 @@ private enum class TaskFilter(val label: String) {
 fun TasksScreen(
     tasksState: UiState<List<EarningTask>>,
     submissions: List<TaskSubmission>,
+    cmsPage: CmsPageConfig = CmsPageConfig(),
     tasksEnabled: Boolean = true,
     inFlightActions: Set<String> = emptySet(),
     onSubmitTask: (EarningTask, String, String, String, () -> Unit) -> Unit
@@ -109,8 +111,8 @@ fun TasksScreen(
     ) {
         item {
             Arena3dPageHeroHeader(
-                title = "Tasks & Missions",
-                subtitle = "Verified missions credit withdrawal-eligible BCP",
+                title = cmsPage.heading.ifBlank { "Tasks" },
+                subtitle = cmsPage.description.ifBlank { "Complete missions to earn BCP Points" },
                 icon = Icons.Filled.Assignment,
                 badgeText = "${availableTasks.size} OPEN",
                 badgeColor = GoldAccent
@@ -220,28 +222,16 @@ fun TasksScreen(
                                 }
                             }
                             Spacer(Modifier.height(12.dp))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = if (task.withdrawableEligible) "Withdrawal Eligible" else "In-App Bonus",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = EmeraldPrimary,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                Tactile3dButton(
-                                    text = if (wasRejected) "Resubmit" else "View & Submit",
-                                    onClick = { activeTask = task },
-                                    enabled = tasksEnabled,
-                                    containerColor = MaterialTheme.colorScheme.primary,
-                                    skirtColor = BrandBlueSkirt,
-                                    height = 42.dp,
-                                    cornerRadius = 12.dp,
-                                    modifier = Modifier.width(156.dp)
-                                )
-                            }
+                            Tactile3dButton(
+                                text = if (wasRejected) "Resubmit" else cmsPage.buttonLabel.ifBlank { "View & Submit" },
+                                onClick = { activeTask = task },
+                                enabled = tasksEnabled,
+                                containerColor = MaterialTheme.colorScheme.primary,
+                                skirtColor = BrandBlueSkirt,
+                                height = 42.dp,
+                                cornerRadius = 12.dp,
+                                modifier = Modifier.fillMaxWidth()
+                            )
                         }
                     }
                 }

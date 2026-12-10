@@ -501,6 +501,7 @@ data class ReferralCodeIndex(
 @Serializable
 data class AdMobSettingsPayload(
     val adsEnabled: Boolean = true,
+    val admobTestMode: Boolean = false,
     val bannerEnabled: Boolean = true,
     val homeBannerEnabled: Boolean = true,
     val earnBannerEnabled: Boolean = true,
@@ -722,10 +723,10 @@ data class CmsConfigPayload(
     val customPages: List<CustomCmsPage> = emptyList(),
     val navOrder: List<String> = listOf("home", "earn", "ludo", "wallet", "profile"),
     val supportEmail: String = "support@bcparena.app",
-    val supportSubtitle: String = "Questions about rewards, contests, or payouts? Send a ticket to our team.",
+    val supportSubtitle: String = "Need help with rewards, matches, or payouts? Send us a message.",
     val faqItems: List<CmsFaqItem> = defaultFaqs(),
-    val termsText: String = "BCP Arena is a student rewards and skill-gaming app. Rewarded video ad points are non-withdrawable in-app BCP Points used for contests and platform activities. Verified tasks and eligible bonuses are subject to review and payout rules.",
-    val privacyText: String = "We store your Google profile essentials, BCP Point ledger, task proofs, and contest history securely in Firebase Firestore to prevent fraud and preserve your rewards."
+    val termsText: String = "BCP Arena is a student rewards and skill-gaming platform. All earned points are tracked in your unified BCP Wallet and subject to fair-play verification.",
+    val privacyText: String = "We store your Google account essentials, BCP Wallet history, task submissions, and match stats securely in Firebase."
 ) {
     companion object {
         fun defaultPages(): Map<String, CmsPageConfig> = linkedMapOf(
@@ -733,72 +734,83 @@ data class CmsConfigPayload(
                 pageKey = "home",
                 title = "Home",
                 heading = "Student Rewards Hub",
-                description = "Complete daily activities, join Ludo contests, and grow your BCP Points.",
-                buttonLabel = "Claim Rewards",
+                description = "Daily activities, Ludo contests, and unified BCP rewards.",
+                buttonLabel = "Earn Now",
                 buttonVisible = true,
-                bannerTitle = "Daily Student Highlights",
-                bannerSubtitle = "Check in daily and climb the Game leaderboard",
+                bannerTitle = "Daily Highlights",
+                bannerSubtitle = "Check in daily and climb the leaderboard",
                 enabled = true
             ),
             "earn" to CmsPageConfig(
                 pageKey = "earn",
                 title = "Earn",
                 heading = "Earn BCP Points",
-                description = "Daily Check-in, Scratch Cards, Spin Wheel, and Sponsored Tasks.",
-                buttonLabel = "Start Earning",
+                description = "Check-in, Scratch, Spin, Watch Ads, and Tasks.",
+                buttonLabel = "Start",
                 buttonVisible = true,
-                bannerTitle = "Daily Reward Boosts",
-                bannerSubtitle = "Watch completed ads or finish tasks to grow your wallet",
+                bannerTitle = "Daily Boosts",
+                bannerSubtitle = "Complete activities to grow your BCP Wallet",
                 enabled = true
             ),
             "ludo" to CmsPageConfig(
                 pageKey = "ludo",
                 title = "Game",
-                heading = "Ludo Game Contests",
-                description = "Pick a contest, challenge classmates or bots, and earn BCP Points.",
-                buttonLabel = "Join Contest",
+                heading = "Ludo Contests",
+                description = "Play contests or practice matches to win BCP Points.",
+                buttonLabel = "Play Now",
                 buttonVisible = true,
-                bannerTitle = "Fair Play Tabletop",
-                bannerSubtitle = "Win contests and unlock an optional Winner Ad Bonus",
+                bannerTitle = "3D Ludo Tabletop",
+                bannerSubtitle = "Win matches and claim bonus rewards",
                 enabled = true
             ),
             "wallet" to CmsPageConfig(
                 pageKey = "wallet",
                 title = "Wallet",
-                heading = "Your BCP Wallet",
-                description = "Track your unified BCP Points balance, history, and payout requests.",
+                heading = "BCP Wallet",
+                description = "One unified balance for all rewards, contests, and withdrawals.",
                 buttonLabel = "Withdraw",
                 buttonVisible = true,
-                bannerTitle = "Transparent Ledger",
-                bannerSubtitle = "Every reward and match entry is recorded automatically",
+                bannerTitle = "Wallet Ledger",
+                bannerSubtitle = "All credits and payouts in one place",
                 enabled = true
             ),
             "referral" to CmsPageConfig(
                 pageKey = "referral",
                 title = "Referral",
-                heading = "Invite Classmates",
-                description = "Share your code to earn multi-level BCP Points when friends join.",
+                heading = "Invite Friends",
+                description = "Share your code and earn multi-level BCP bonuses.",
                 buttonLabel = "Share Code",
                 buttonVisible = true,
-                bannerTitle = "Multi-Level Invites",
-                bannerSubtitle = "Earn Level 1, Level 2, and Level 3 bonuses",
+                bannerTitle = "Referral Rewards",
+                bannerSubtitle = "Earn Level 1, 2, and 3 invite bonuses",
+                enabled = true
+            ),
+            "tasks" to CmsPageConfig(
+                pageKey = "tasks",
+                title = "Tasks",
+                heading = "Tasks & Missions",
+                description = "Complete tasks for verified BCP rewards.",
+                buttonLabel = "Submit Proof",
+                buttonVisible = true,
+                bannerTitle = "Open Tasks",
+                bannerSubtitle = "Finish missions and submit proof for review",
                 enabled = true
             ),
             "profile" to CmsPageConfig(
                 pageKey = "profile",
                 title = "Profile",
-                heading = "Student Account",
-                description = "Manage appearance, alerts, help tickets, and legal policies.",
-                buttonLabel = "Open Support",
+                heading = "Account",
+                description = "Theme, alerts, support, and policies.",
+                buttonLabel = "Support",
                 buttonVisible = true,
                 enabled = true
             )
         )
 
         fun defaultFaqs(): List<CmsFaqItem> = listOf(
-            CmsFaqItem("faq1", "How do BCP Points work?", "All rewards, tasks, referrals, and Ludo contests credit into your unified BCP Points balance."),
-            CmsFaqItem("faq2", "Why are some BCP Points non-withdrawable?", "Rewarded video ad points are in-app points for entertainment and Ludo contests, while verified tasks support eligible redemptions."),
-            CmsFaqItem("faq3", "How does Winner Ad Bonus work?", "After winning a Ludo match, you can optionally watch one rewarded video ad to claim extra BCP Points once per match.")
+            CmsFaqItem("faq1", "How does the BCP Wallet work?", "All rewards, tasks, referrals, and Ludo prizes go straight into your single unified BCP Wallet."),
+            CmsFaqItem("faq2", "How do withdrawals work?", "Once you meet the minimum BCP requirement for an enabled payout method, submit a request from the Wallet tab."),
+            CmsFaqItem("faq3", "How does Winner Ad Bonus work?", "After winning a Ludo match, watch one completed rewarded ad to claim extra BCP once per match.")
         )
     }
 }

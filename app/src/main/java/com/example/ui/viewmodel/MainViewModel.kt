@@ -587,7 +587,8 @@ class MainViewModel(
         try {
             val cfg = adMobSettings.value
             val today = todayKey()
-            val count = adRewards.value.count { it.dateKey == today }
+            val watchAdRecords = adRewards.value.filter { it.featureKey.isBlank() || it.featureKey == "watch_ad" }
+            val count = watchAdRecords.count { it.dateKey == today }
             earningRepo.recordAdMobReward(
                 userId = currentUserId,
                 adUnitId = adUnitId,
@@ -596,7 +597,7 @@ class MainViewModel(
                 dailyLimit = cfg.dailyAdLimit,
                 todayCount = count,
                 perUserTotalLimit = cfg.perUserTotalAdLimit,
-                totalCount = adRewards.value.size,
+                totalCount = watchAdRecords.size,
                 adNetwork = adNetwork,
                 featureKey = "watch_ad",
                 cooldownConfig = adCooldownConfig.value,
@@ -938,18 +939,18 @@ class MainViewModel(
         }
         if (!acquireActionLock("local_winner_bonus_${st.matchSessionId}")) return@launch
         try {
-            walletRepo.atomicCreditBcp(
+            ludoRepo.claimLocalWinnerAdBonus(
                 userId = currentUserId,
-                amount = st.winnerAdBonusBcp,
-                source = TransactionSource.WINNER_AD_BONUS,
-                withdrawableEligible = false,
-                description = "Winner Ad Bonus (${adNetwork.label}) • ${st.contestTitle.ifBlank { "Game Match" }}",
-                idempotencyKey = "winner_local_${st.matchSessionId}_$verifiedAdClaimId".take(90),
-                referenceId = adUnitId
-            ).onSuccess {
+                matchSessionId = st.matchSessionId,
+                contestTitle = st.contestTitle,
+                bonusBcp = st.winnerAdBonusBcp,
+                adNetwork = adNetwork,
+                adUnitId = adUnitId,
+                verifiedAdClaimId = verifiedAdClaimId
+            ).onSuccess { credited ->
                 _localLudo.update { it.copy(winnerAdBonusClaimed = true) }
                 walletRepo.fetchWalletSnapshot(currentUserId)
-                emitMessage("Winner Ad Bonus claimed! +${st.winnerAdBonusBcp} BCP Points")
+                emitMessage("Winner Ad Bonus claimed! +$credited BCP Points")
             }.onFailure {
                 emitMessage(it.localizedMessage ?: "Failed to credit Winner Ad Bonus.")
             }

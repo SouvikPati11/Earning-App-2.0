@@ -32,6 +32,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.data.model.AdminRole
 import com.example.data.model.AdminRoleType
+import com.example.data.model.Announcement
+import com.example.data.model.Campaign
 import com.example.data.model.SupportRequest
 import com.example.data.model.SupportStatus
 import com.example.ui.components.Arena3dCard
@@ -55,8 +57,14 @@ import com.example.ui.theme.IndigoSkirt
 fun AdminOpsSection(
     supportRequests: List<SupportRequest>,
     adminRoles: List<AdminRole>,
+    announcements: List<Announcement>,
+    campaigns: List<Campaign>,
     onPublishAnnouncement: (String, String, String) -> Unit,
+    onToggleAnnouncementActive: (String, Boolean) -> Unit,
+    onDeleteAnnouncement: (String) -> Unit,
     onCreateCampaign: (String, String, String, Long, Long, Boolean) -> Unit,
+    onToggleCampaignActive: (String, Boolean) -> Unit,
+    onDeleteCampaign: (String) -> Unit,
     onReplySupport: (String, SupportStatus, String) -> Unit,
     onGrantAdminRole: (String, String, AdminRoleType) -> Unit,
     onToggleAdminRoleActive: (String, Boolean) -> Unit
@@ -72,7 +80,7 @@ fun AdminOpsSection(
                 Spacer(Modifier.width(12.dp))
                 SectionHeader(
                     title = "Broadcast Announcement",
-                    subtitle = "Push live notice banners across all student home feeds",
+                    subtitle = "Notice banners on the Home feed",
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -118,6 +126,50 @@ fun AdminOpsSection(
                     .fillMaxWidth()
                     .testTag("admin_publish_announcement_button")
             )
+            if (announcements.isNotEmpty()) {
+                Spacer(Modifier.height(12.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    announcements.take(10).forEach { ann ->
+                        Arena3dCard(
+                            accentColor = if (ann.active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+                            elevation = 2.dp,
+                            cornerRadius = 14.dp,
+                            contentPadding = PaddingValues(12.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("${ann.title} (${ann.priority})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                    Text(ann.body, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
+                                }
+                                StatusPill(
+                                    text = if (ann.active) "LIVE" else "PAUSED",
+                                    containerColor = if (ann.active) EmeraldPrimary.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceVariant,
+                                    contentColor = if (ann.active) EmeraldPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Spacer(Modifier.height(8.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Arena3dCompactButton(
+                                    text = if (ann.active) "Pause" else "Activate",
+                                    filled = false,
+                                    containerColor = if (ann.active) GoldAccent else EmeraldPrimary,
+                                    onClick = { onToggleAnnouncementActive(ann.id, !ann.active) }
+                                )
+                                Arena3dCompactButton(
+                                    text = "Delete",
+                                    filled = false,
+                                    containerColor = CoralDanger,
+                                    onClick = { onDeleteAnnouncement(ann.id) }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         var campTitle by remember { mutableStateOf("") }
@@ -129,7 +181,7 @@ fun AdminOpsSection(
                 Spacer(Modifier.width(12.dp))
                 SectionHeader(
                     title = "Sponsored Campaign",
-                    subtitle = "Create featured partner tasks and bonus pools",
+                    subtitle = "Featured partner tasks & bonus pools",
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -150,7 +202,7 @@ fun AdminOpsSection(
             Tactile3dButton(
                 text = "Create Campaign",
                 onClick = {
-                    val reward = campReward.toLongOrNull() ?: 50L
+                    val reward = (campReward.toLongOrNull() ?: 50L).coerceAtLeast(1L)
                     if (campTitle.isNotBlank() && campSponsor.isNotBlank()) {
                         onCreateCampaign(campTitle, campSponsor, "Sponsored partner promotion", reward * 100L, reward, true)
                         campTitle = ""
@@ -164,9 +216,53 @@ fun AdminOpsSection(
                 height = 46.dp,
                 modifier = Modifier.fillMaxWidth()
             )
+            if (campaigns.isNotEmpty()) {
+                Spacer(Modifier.height(12.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    campaigns.take(10).forEach { camp ->
+                        Arena3dCard(
+                            accentColor = if (camp.active) GoldAccent else MaterialTheme.colorScheme.outline,
+                            elevation = 2.dp,
+                            cornerRadius = 14.dp,
+                            contentPadding = PaddingValues(12.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(camp.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                    Text("${camp.sponsorName} • +${camp.rewardPerUserBcp} BCP", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                StatusPill(
+                                    text = if (camp.active) "LIVE" else "PAUSED",
+                                    containerColor = if (camp.active) EmeraldPrimary.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceVariant,
+                                    contentColor = if (camp.active) EmeraldPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Spacer(Modifier.height(8.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Arena3dCompactButton(
+                                    text = if (camp.active) "Pause" else "Activate",
+                                    filled = false,
+                                    containerColor = if (camp.active) GoldAccent else EmeraldPrimary,
+                                    onClick = { onToggleCampaignActive(camp.id, !camp.active) }
+                                )
+                                Arena3dCompactButton(
+                                    text = "Delete",
+                                    filled = false,
+                                    containerColor = CoralDanger,
+                                    onClick = { onDeleteCampaign(camp.id) }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         }
 
-        SectionHeader(title = "Support Tickets (${supportRequests.size})", subtitle = "Respond to student queries and payout inquiries")
+        SectionHeader(title = "Support Tickets (${supportRequests.size})", subtitle = "Student help desk requests")
         if (supportRequests.isEmpty()) {
             EmptyStateCard(
                 title = "No Support Tickets",

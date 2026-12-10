@@ -137,6 +137,18 @@ class AdminRepository(
                 .sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
         }
 
+    fun observeAllAnnouncements(): Flow<List<Announcement>> =
+        db.collection("announcements").snapshots().map { snap ->
+            snap.toObjects(Announcement::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                .sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+        }
+
+    fun observeAllCampaigns(): Flow<List<Campaign>> =
+        db.collection("campaigns").snapshots().map { snap ->
+            snap.toObjects(Campaign::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                .sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+        }
+
     fun observeAdMobSettings(): Flow<AdMobSettingsPayload> =
         db.collection("app_settings").document("admob").snapshots().map { snap ->
             val setting = snap.toObject(AppSetting::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
@@ -276,6 +288,22 @@ class AdminRepository(
         }
     }
 
+    suspend fun updateUserDisplayName(targetUserId: String, displayName: String, reason: String): Result<Unit> {
+        val cleaned = displayName.trim().take(80)
+        if (cleaned.isEmpty()) return Result.failure(IllegalArgumentException("Display name cannot be empty."))
+        return try {
+            requireAdminActor()
+            db.collection("users").document(targetUserId).update(
+                mapOf("displayName" to cleaned, "updatedAt" to FieldValue.serverTimestamp())
+            ).await()
+            writeAuditLog("USER_NAME_UPDATE", "USER", targetUserId, reason.ifBlank { "Updated display name to $cleaned" })
+            Result.success(Unit)
+        } catch (e: CancellationException) { throw e } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, "users/$targetUserId")
+            Result.failure(e)
+        }
+    }
+
     suspend fun adjustUserWallet(
         targetUserId: String,
         amountBcp: Long,
@@ -408,43 +436,47 @@ class AdminRepository(
         externalUrl: String,
         active: Boolean
     ): Result<Unit> {
-        if (title.trim().length < 2) return Result.failure(IllegalArgumentException("Title too short."))
-        if (rewardBcp <= 0L) return Result.failure(IllegalArgumentException("Reward must be > 0 BCP."))
+        if (title.trim().length < 2) return Result.failure(IllegalArgumentException("Task title must be at least 2 characters."))
+        if (description.trim().length < 2) return Result.failure(IllegalArgumentException("Description must be at least 2 characters."))
+        val resolvedInstructions = instructions.trim().ifBlank { description.trim() }
+        if (resolvedInstructions.length < 2) return Result.failure(IllegalArgumentException("Instructions must be at least 2 characters."))
+        if (rewardBcp !in 1L..1_000_000L) return Result.failure(IllegalArgumentException("Reward must be between 1 and 1,000,000 BCP."))
         val taskId = existingId ?: "task_${UUID.randomUUID().toString().replace("-", "").take(12)}"
         val ref = db.collection("tasks").document(taskId)
         return try {
             requireAdminActor()
+            val cleanedUrl = externalUrl.trim().take(500)
             if (existingId == null) {
                 val payload = mapOf(
                     "title" to title.trim().take(120),
                     "description" to description.trim().take(500),
-                    "instructions" to instructions.trim().take(1500),
-                    "category" to category.trim().take(40),
+                    "instructions" to resolvedInstructions.take(1500),
+                    "category" to category.trim().ifBlank { "SPONSORED" }.take(40),
                     "rewardBcp" to rewardBcp,
                     "withdrawableEligible" to withdrawableEligible,
                     "requiresReference" to requiresReference,
                     "requiresUrl" to requiresUrl,
-                    "externalUrl" to externalUrl.trim().takeIf { it.isNotEmpty() }?.take(500),
+                    "externalUrl" to cleanedUrl,
                     "active" to active,
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
-                ).filterValues { it != null } as Map<String, Any>
+                )
                 ref.set(payload).await()
                 writeAuditLog("TASK_CREATE", "TASK", taskId, "Created task ${title.trim()} ($rewardBcp BCP)")
             } else {
-                val payload = mutableMapOf<String, Any>(
+                val payload = mapOf<String, Any>(
                     "title" to title.trim().take(120),
                     "description" to description.trim().take(500),
-                    "instructions" to instructions.trim().take(1500),
-                    "category" to category.trim().take(40),
+                    "instructions" to resolvedInstructions.take(1500),
+                    "category" to category.trim().ifBlank { "SPONSORED" }.take(40),
                     "rewardBcp" to rewardBcp,
                     "withdrawableEligible" to withdrawableEligible,
                     "requiresReference" to requiresReference,
                     "requiresUrl" to requiresUrl,
+                    "externalUrl" to cleanedUrl,
                     "active" to active,
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
-                if (externalUrl.trim().isNotEmpty()) payload["externalUrl"] = externalUrl.trim().take(500)
                 ref.update(payload).await()
                 writeAuditLog("TASK_UPDATE", "TASK", taskId, "Updated task ${title.trim()}")
             }
@@ -850,11 +882,23 @@ class AdminRepository(
 
     suspend fun saveRewardConfig(config: RewardConfig): Result<Unit> {
         val docId = config.featureKey.ifBlank { return Result.failure(IllegalArgumentException("Feature key required.")) }
+        if (config.dailyLimit !in 0L..100L) {
+            return Result.failure(IllegalArgumentException("Daily cap must be between 0 and 100."))
+        }
+        if (config.dailyBudgetBcp !in 0L..1_000_000L) {
+            return Result.failure(IllegalArgumentException("Daily budget must be between 0 and 1,000,000 BCP."))
+        }
+        if (config.baseRewardBcp !in 0L..10_000L) {
+            return Result.failure(IllegalArgumentException("Base reward must be between 0 and 10,000 BCP."))
+        }
         if (docId == "spin_wheel" && config.optionsJson.isNotBlank()) {
             val segments = try {
                 json.decodeFromString<List<SpinSegment>>(config.optionsJson)
             } catch (_: Exception) {
                 return Result.failure(IllegalArgumentException("Invalid Spin Wheel segments JSON."))
+            }
+            if (segments.any { it.rewardBcp !in 0L..1000L }) {
+                return Result.failure(IllegalArgumentException("Spin Wheel rewards must be between 0 and 1,000 BCP."))
             }
             SpinWheelPolicy.validateSegments(segments).onFailure { return Result.failure(it) }
         }
@@ -864,8 +908,8 @@ class AdminRepository(
             } catch (_: Exception) {
                 return Result.failure(IllegalArgumentException("Invalid 7-day check-in configuration."))
             }
-            if (parsed.dailyRewards.size != 7 || parsed.dailyRewards.any { it <= 0L }) {
-                return Result.failure(IllegalArgumentException("Daily check-in must define 7 positive rewards (Day 1 to Day 7)."))
+            if (parsed.dailyRewards.size != 7 || parsed.dailyRewards.any { it !in 1L..1000L }) {
+                return Result.failure(IllegalArgumentException("Daily check-in must define 7 rewards between 1 and 1,000 BCP."))
             }
         }
         if (docId == "scratch_card" && config.optionsJson.isNotBlank()) {
@@ -873,6 +917,9 @@ class AdminRepository(
                 json.decodeFromString<ScratchConfigPayload>(config.optionsJson)
             } catch (_: Exception) {
                 return Result.failure(IllegalArgumentException("Invalid Scratch Card configuration."))
+            }
+            if (parsed.weightedPrizes.any { it.rewardBcp !in 0L..1000L } || parsed.prizes.any { it !in 0L..1000L }) {
+                return Result.failure(IllegalArgumentException("Scratch Card rewards must be between 0 and 1,000 BCP."))
             }
             val enabledWeighted = parsed.weightedPrizes.filter { it.enabled }
             if (parsed.weightedPrizes.isNotEmpty()) {
@@ -895,14 +942,14 @@ class AdminRepository(
             val payload = mapOf(
                 "featureKey" to docId,
                 "enabled" to config.enabled,
-                "dailyLimit" to config.dailyLimit,
-                "dailyBudgetBcp" to config.dailyBudgetBcp,
+                "dailyLimit" to config.dailyLimit.coerceIn(0L, 100L),
+                "dailyBudgetBcp" to config.dailyBudgetBcp.coerceIn(0L, 1_000_000L),
                 "withdrawableEligible" to config.withdrawableEligible,
-                "baseRewardBcp" to config.baseRewardBcp,
-                "streakBonusBcp" to config.streakBonusBcp,
+                "baseRewardBcp" to config.baseRewardBcp.coerceIn(0L, 10_000L),
+                "streakBonusBcp" to config.streakBonusBcp.coerceAtLeast(0L),
                 "requireRewardedAd" to config.requireRewardedAd,
-                "cooldownMinutes" to config.cooldownMinutes,
-                "perUserTotalLimit" to config.perUserTotalLimit,
+                "cooldownMinutes" to config.cooldownMinutes.coerceIn(0L, 10080L),
+                "perUserTotalLimit" to config.perUserTotalLimit.coerceIn(0L, 100000L),
                 "optionsJson" to config.optionsJson.takeIf { it.isNotBlank() }?.take(4000),
                 "updatedAt" to FieldValue.serverTimestamp()
             ).filterValues { it != null } as Map<String, Any>
@@ -920,11 +967,30 @@ class AdminRepository(
         }
     }
 
-    suspend fun saveWithdrawalSettings(settings: WithdrawalSettingsPayload): Result<Unit> =
-        saveSetting("withdrawal", json.encodeToString(settings), "Updated withdrawal rails and exchange rates")
+    suspend fun saveWithdrawalSettings(settings: WithdrawalSettingsPayload): Result<Unit> {
+        settings.methods.forEach { rule ->
+            if (rule.exchangeRatePerBcp <= 0.0) {
+                return Result.failure(IllegalArgumentException("${rule.method}: exchange rate must be greater than 0."))
+            }
+            if (rule.feePercent < 0.0 || rule.feePercent > 50.0) {
+                return Result.failure(IllegalArgumentException("${rule.method}: fee % must be between 0 and 50."))
+            }
+            if (rule.minBcp < 10L || rule.maxBcp < rule.minBcp) {
+                return Result.failure(IllegalArgumentException("${rule.method}: min BCP must be >= 10 and <= max BCP."))
+            }
+        }
+        return saveSetting("withdrawal", json.encodeToString(settings), "Updated withdrawal rails and exchange rates")
+    }
 
-    suspend fun saveAdMobSettings(settings: AdMobSettingsPayload): Result<Unit> =
-        saveSetting("admob", json.encodeToString(settings), "Updated AdMob & Unity Ads mediation & limits (non-cashable locked)")
+    suspend fun saveAdMobSettings(settings: AdMobSettingsPayload): Result<Unit> {
+        if (settings.rewardBcpPerAd !in 1L..500L) {
+            return Result.failure(IllegalArgumentException("BCP per Ad must be between 1 and 500."))
+        }
+        if (settings.dailyAdLimit < 1L) {
+            return Result.failure(IllegalArgumentException("Daily ad limit must be at least 1."))
+        }
+        return saveSetting("admob", json.encodeToString(settings), "Updated AdMob & Unity Ads mediation & limits")
+    }
 
     suspend fun saveAdCooldownConfig(config: AdCooldownConfigPayload): Result<Unit> {
         AdCooldownPolicy.validateTiers(config.spinTiers).onFailure { return Result.failure(it) }
@@ -969,12 +1035,15 @@ class AdminRepository(
 
     private suspend fun saveSetting(key: String, payloadJson: String, auditReason: String): Result<Unit> {
         val (adminUid, _) = try { requireAdminActor() } catch (e: Exception) { return Result.failure(e) }
+        if (payloadJson.length > 16000) {
+            return Result.failure(IllegalArgumentException("Configuration exceeds 16KB Firestore limit."))
+        }
         val ref = db.collection("app_settings").document(key)
         return try {
             ref.set(
                 mapOf(
                     "settingKey" to key,
-                    "payloadJson" to payloadJson.take(16000),
+                    "payloadJson" to payloadJson,
                     "updatedBy" to adminUid,
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
@@ -1073,7 +1142,41 @@ class AdminRepository(
         }
     }
 
+    suspend fun toggleAnnouncementActive(announcementId: String, active: Boolean): Result<Unit> {
+        val ref = db.collection("announcements").document(announcementId)
+        return try {
+            requireAdminActor()
+            ref.update(
+                mapOf(
+                    "active" to active,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            writeAuditLog("ANNOUNCEMENT_${if (active) "ACTIVATE" else "PAUSE"}", "ANNOUNCEMENT", announcementId, "Set active=$active")
+            Result.success(Unit)
+        } catch (e: CancellationException) { throw e } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, ref.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteAnnouncement(announcementId: String): Result<Unit> {
+        val ref = db.collection("announcements").document(announcementId)
+        return try {
+            requireAdminActor()
+            ref.delete().await()
+            writeAuditLog("ANNOUNCEMENT_DELETE", "ANNOUNCEMENT", announcementId, "Deleted announcement")
+            Result.success(Unit)
+        } catch (e: CancellationException) { throw e } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, ref.path)
+            Result.failure(e)
+        }
+    }
+
     suspend fun createCampaign(campaign: Campaign): Result<Unit> {
+        if (campaign.title.trim().length < 2) return Result.failure(IllegalArgumentException("Campaign title too short."))
+        if (campaign.sponsorName.trim().length < 2) return Result.failure(IllegalArgumentException("Sponsor name too short."))
+        if (campaign.rewardPerUserBcp < 1L) return Result.failure(IllegalArgumentException("Reward per user must be >= 1 BCP."))
         val id = "cmp_${UUID.randomUUID().toString().replace("-", "").take(12)}"
         val ref = db.collection("campaigns").document(id)
         return try {
@@ -1081,9 +1184,9 @@ class AdminRepository(
             ref.set(
                 mapOf(
                     "title" to campaign.title.trim().take(120),
-                    "description" to campaign.description.trim().take(500),
+                    "description" to campaign.description.trim().ifBlank { "Partner promotion" }.take(500),
                     "sponsorName" to campaign.sponsorName.trim().take(80),
-                    "budgetBcp" to campaign.budgetBcp,
+                    "budgetBcp" to campaign.budgetBcp.coerceAtLeast(0L),
                     "rewardPerUserBcp" to campaign.rewardPerUserBcp,
                     "withdrawableEligible" to campaign.withdrawableEligible,
                     "active" to campaign.active,
@@ -1095,6 +1198,37 @@ class AdminRepository(
             Result.success(Unit)
         } catch (e: CancellationException) { throw e } catch (e: Exception) {
             handleFirestoreError(e, OperationType.CREATE, ref.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun toggleCampaignActive(campaignId: String, active: Boolean): Result<Unit> {
+        val ref = db.collection("campaigns").document(campaignId)
+        return try {
+            requireAdminActor()
+            ref.update(
+                mapOf(
+                    "active" to active,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            writeAuditLog("CAMPAIGN_${if (active) "ACTIVATE" else "PAUSE"}", "CAMPAIGN", campaignId, "Set active=$active")
+            Result.success(Unit)
+        } catch (e: CancellationException) { throw e } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, ref.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteCampaign(campaignId: String): Result<Unit> {
+        val ref = db.collection("campaigns").document(campaignId)
+        return try {
+            requireAdminActor()
+            ref.delete().await()
+            writeAuditLog("CAMPAIGN_DELETE", "CAMPAIGN", campaignId, "Deleted campaign")
+            Result.success(Unit)
+        } catch (e: CancellationException) { throw e } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, ref.path)
             Result.failure(e)
         }
     }

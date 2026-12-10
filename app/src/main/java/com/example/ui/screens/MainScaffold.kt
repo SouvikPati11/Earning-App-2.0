@@ -684,6 +684,7 @@ fun AuthenticatedAppScaffold(
                                 TasksScreen(
                                     tasksState = activeTasksState,
                                     submissions = mySubmissions,
+                                    cmsPage = cmsConfig.pages["tasks"] ?: CmsPageConfig(),
                                     tasksEnabled = appConfig.tasksEnabled,
                                     inFlightActions = inFlightActions,
                                     onSubmitTask = { task, ans, ref, url, onDone ->
@@ -751,9 +752,6 @@ fun AuthenticatedAppScaffold(
                                     onToggleSound = { mainViewModel.setSoundEffectsEnabled(it) },
                                     onToggleHaptics = { mainViewModel.setHapticsEnabled(it) },
                                     onStartContestMatch = { contest -> mainViewModel.startLocalContestMatch(contest) },
-                                    onCreateRoom = { mode, vis, freePlay, fee, contest, onCreated ->
-                                        mainViewModel.createLudoRoom(mode, vis, freePlay, fee, contest, onCreated)
-                                    },
                                     onJoinByCode = { code, onJoined ->
                                         mainViewModel.joinRoomByCode(code, onJoined)
                                     },

@@ -252,7 +252,7 @@ fun ReferralScreen(
                     Column(modifier = Modifier.weight(1f)) {
                         Text("Your Invite Code", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                         Text(
-                            text = "Share with classmates to grow your BCP Points",
+                            text = "Share with friends to earn BCP Points",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -298,25 +298,27 @@ fun ReferralScreen(
                             .weight(1f)
                             .testTag("copy_referral_code_button")
                     )
-                    Tactile3dButton(
-                        text = cmsPage.buttonLabel.ifBlank { "Share Invite" },
-                        icon = Icons.Filled.Share,
-                        onClick = {
-                            val shareText = "Join me on BCP Arena! Enter my invite code $myCode after Google Sign-In to claim +${referralSettings.refereeRewardBcp} bonus BCP."
-                            val intent = Intent(Intent.ACTION_SEND).apply {
-                                type = "text/plain"
-                                putExtra(Intent.EXTRA_TEXT, shareText)
-                            }
-                            context.startActivity(Intent.createChooser(intent, "Share BCP Arena Invite"))
-                        },
-                        containerColor = MaterialTheme.colorScheme.primary,
-                        skirtColor = BrandBlueSkirt,
-                        height = 46.dp,
-                        cornerRadius = 14.dp,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("share_referral_button")
-                    )
+                    if (cmsPage.buttonVisible) {
+                        Tactile3dButton(
+                            text = cmsPage.buttonLabel.ifBlank { "Share Invite" },
+                            icon = Icons.Filled.Share,
+                            onClick = {
+                                val shareText = "Join me on BCP Arena! Enter my invite code $myCode after Google Sign-In to claim +${referralSettings.refereeRewardBcp} bonus BCP."
+                                val intent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_TEXT, shareText)
+                                }
+                                context.startActivity(Intent.createChooser(intent, "Share BCP Arena Invite"))
+                            },
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            skirtColor = BrandBlueSkirt,
+                            height = 46.dp,
+                            cornerRadius = 14.dp,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("share_referral_button")
+                        )
+                    }
                 }
             }
         }
@@ -404,16 +406,16 @@ fun ReferralScreen(
         // Referral Ledger
         item {
             SectionHeader(
-                title = "Your Referral Ledger",
-                subtitle = "Direct & multi-level payouts credited to your BCP balance"
+                title = "Referral History",
+                subtitle = "Bonuses credited to your BCP Wallet"
             )
         }
 
         if (combinedLedger.isEmpty()) {
             item {
                 EmptyStateCard(
-                    title = "No Invited Friends Yet",
-                    message = "Share your code $myCode with campus friends. As soon as they apply it, your bonus is credited automatically!"
+                    title = "No Referrals Yet",
+                    message = "Share code $myCode with friends to earn bonuses."
                 )
             }
         } else {

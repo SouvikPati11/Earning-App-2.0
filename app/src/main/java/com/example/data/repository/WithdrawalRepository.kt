@@ -93,15 +93,19 @@ class WithdrawalRepository(
                 val eligible = walletSnap.getLong("eligibleBalance") ?: 0L
                 val nonCashable = walletSnap.getLong("nonCashableBalance") ?: 0L
                 val pending = walletSnap.getLong("pendingReserved") ?: 0L
+                val totalAvailable = eligible + nonCashable
 
-                if (eligible < amountBcp) {
+                if (totalAvailable < amountBcp) {
                     throw IllegalStateException(
-                        "Insufficient withdrawal-eligible BCP. Eligible: $eligible BCP (Note: AdMob & non-cashable rewards cannot be withdrawn)."
+                        "Insufficient BCP balance. Available: $totalAvailable BCP."
                     )
                 }
 
-                val newEligible = eligible - amountBcp
-                val newTotal = newEligible + nonCashable
+                val fromEligible = minOf(eligible, amountBcp)
+                val fromNonCashable = amountBcp - fromEligible
+                val newEligible = eligible - fromEligible
+                val newNonCashable = nonCashable - fromNonCashable
+                val newTotal = newEligible + newNonCashable
                 val newPending = pending + amountBcp
 
                 tx.update(
@@ -109,6 +113,7 @@ class WithdrawalRepository(
                     mapOf(
                         "totalBalance" to newTotal,
                         "eligibleBalance" to newEligible,
+                        "nonCashableBalance" to newNonCashable,
                         "pendingReserved" to newPending,
                         "updatedAt" to FieldValue.serverTimestamp()
                     )

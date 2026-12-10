@@ -118,21 +118,6 @@ fun Arena3dAtmosphericBackground(
             .fillMaxSize()
             .background(Brush.verticalGradient(colors = skyColors))
     ) {
-        // Soft ambient top-right glow orb for depth
-        Box(
-            modifier = Modifier
-                .size(260.dp)
-                .align(Alignment.TopEnd)
-                .offset(x = 64.dp, y = (-40).dp)
-                .background(
-                    Brush.radialGradient(
-                        colors = listOf(
-                            if (isDark) AuthRoyalBlueBright.copy(alpha = 0.14f) else AuthHeroGlowTint.copy(alpha = 0.45f),
-                            Color.Transparent
-                        )
-                    )
-                )
-        )
         content()
     }
 }
@@ -180,19 +165,6 @@ fun Arena3dPageHeroHeader(
                 shape = shape
             )
     ) {
-        Box(
-            modifier = Modifier
-                .size(140.dp)
-                .align(Alignment.TopEnd)
-                .background(
-                    Brush.radialGradient(
-                        colors = listOf(
-                            accentGlow.copy(alpha = 0.22f),
-                            Color.Transparent
-                        )
-                    )
-                )
-        )
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -209,25 +181,16 @@ fun Arena3dPageHeroHeader(
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(46.dp)
-                            .shadow(6.dp, RoundedCornerShape(15.dp), ambientColor = badgeColor.copy(alpha = 0.35f))
-                            .clip(RoundedCornerShape(15.dp))
-                            .background(
-                                Brush.linearGradient(
-                                    colors = listOf(
-                                        Color.White.copy(alpha = 0.24f),
-                                        Color.White.copy(alpha = 0.08f)
-                                    )
-                                )
-                            )
-                            .border(1.dp, Color.White.copy(alpha = 0.35f), RoundedCornerShape(15.dp)),
+                            .size(44.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color.White.copy(alpha = 0.14f)),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = icon,
                             contentDescription = null,
                             tint = badgeColor,
-                            modifier = Modifier.size(24.dp)
+                            modifier = Modifier.size(22.dp)
                         )
                     }
                     Spacer(Modifier.width(12.dp))
@@ -1055,15 +1018,15 @@ fun Arena3dDialog(
 }
 
 /**
- * Glossy 3D icon pedestal with soft inner specular highlight and shadow.
+ * Clean icon container with soft tint and crisp icon rendering (no shadows, glow, or gradient marks).
  */
 @Composable
 fun Arena3dIconBadge(
     icon: ImageVector,
     accent: Color,
     contentDescription: String? = null,
-    size: Dp = 44.dp,
-    iconSize: Dp = 22.dp,
+    size: Dp = 42.dp,
+    iconSize: Dp = 20.dp,
     modifier: Modifier = Modifier
 ) {
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.3f
@@ -1075,26 +1038,8 @@ fun Arena3dIconBadge(
     Box(
         modifier = modifier
             .size(size)
-            .shadow(4.dp, RoundedCornerShape(14.dp), ambientColor = resolvedAccent.copy(alpha = 0.25f))
-            .clip(RoundedCornerShape(14.dp))
-            .background(
-                Brush.linearGradient(
-                    colors = listOf(
-                        resolvedAccent.copy(alpha = if (isDark) 0.28f else 0.20f),
-                        resolvedAccent.copy(alpha = if (isDark) 0.14f else 0.08f)
-                    )
-                )
-            )
-            .border(
-                1.dp,
-                Brush.linearGradient(
-                    colors = listOf(
-                        Color.White.copy(alpha = if (isDark) 0.25f else 0.65f),
-                        resolvedAccent.copy(alpha = 0.36f)
-                    )
-                ),
-                RoundedCornerShape(14.dp)
-            ),
+            .clip(RoundedCornerShape(12.dp))
+            .background(resolvedAccent.copy(alpha = if (isDark) 0.18f else 0.11f)),
         contentAlignment = Alignment.Center
     ) {
         Icon(
@@ -1162,48 +1107,6 @@ fun ArenaRadialRingCanvas(
                     text = centerSubLabel,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        }
-    }
-}
-
-/**
- * Custom Canvas split bar for Withdrawable vs Non-Cashable BCP ratio.
- */
-@Composable
-fun WalletSplitGaugeBar(
-    eligibleBalance: Long,
-    nonCashableBalance: Long,
-    modifier: Modifier = Modifier
-) {
-    val total = (eligibleBalance + nonCashableBalance).coerceAtLeast(1L)
-    val eligibleRatio = (eligibleBalance.toFloat() / total.toFloat()).coerceIn(0f, 1f)
-    val primary = EmeraldBright
-    val secondary = GoldAccent
-    val track = MaterialTheme.colorScheme.surfaceVariant
-
-    Column(modifier = modifier.fillMaxWidth()) {
-        Canvas(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(12.dp)
-                .clip(RoundedCornerShape(999.dp))
-        ) {
-            drawRect(color = track, size = this.size)
-            val eligibleWidth = this.size.width * eligibleRatio
-            if (eligibleWidth > 0f) {
-                drawRect(
-                    color = primary,
-                    topLeft = Offset.Zero,
-                    size = Size(eligibleWidth, this.size.height)
-                )
-            }
-            if (nonCashableBalance > 0L) {
-                drawRect(
-                    color = secondary,
-                    topLeft = Offset(eligibleWidth, 0f),
-                    size = Size(this.size.width - eligibleWidth, this.size.height)
                 )
             }
         }

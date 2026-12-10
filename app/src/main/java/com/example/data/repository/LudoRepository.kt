@@ -468,13 +468,18 @@ class LudoRepository(
         ).onFailure { return Result.failure(it) }
 
         val safeKey = WalletLedgerPolicy.sanitizeKey("winner_ad_${room.id}_$uid")
+        val safeClaimId = WalletLedgerPolicy.sanitizeKey(verifiedAdClaimId)
         val backendApi = BackendClientProvider.createOrNull(auth)
         if (backendApi != null) {
             return try {
                 val resp = backendApi.claimWinnerAdBonus(
                     IdempotentActionRequest(
                         idempotencyKey = safeKey,
-                        payload = mapOf("roomId" to room.id, "adNetwork" to adNetwork.name)
+                        payload = mapOf(
+                            "roomId" to room.id,
+                            "adNetwork" to adNetwork.name,
+                            "adClaimId" to verifiedAdClaimId
+                        )
                     )
                 )
                 val body = resp.body()
@@ -500,6 +505,7 @@ class LudoRepository(
         val roomRef = db.collection("ludo_rooms").document(room.id)
         val matchRef = db.collection("ludo_matches").document("match_${room.id}")
         val claimRef = db.collection("users").document(uid).collection("winner_ad_claims").document(room.id)
+        val adClaimRef = db.collection("users").document(uid).collection("ad_claims").document(safeClaimId)
         val txRef = db.collection("transactions").document(WalletLedgerPolicy.txDocId(safeKey))
         val walletRef = db.collection("wallets").document(uid)
         val userRef = db.collection("users").document(uid)
@@ -510,12 +516,16 @@ class LudoRepository(
                 val roomSnap = tx.get(roomRef)
                 val matchSnap = tx.get(matchRef)
                 val claimSnap = tx.get(claimRef)
+                val adClaimSnap = tx.get(adClaimRef)
                 val txSnap = tx.get(txRef)
                 val walletSnap = tx.get(walletRef)
                 val userSnap = tx.get(userRef)
 
                 if (claimSnap.exists() || txSnap.exists() || (roomSnap.getBoolean("winnerAdBonusClaimed") == true)) {
                     throw IllegalStateException("Winner Ad Bonus for this match has already been claimed.")
+                }
+                if (adClaimSnap.exists()) {
+                    throw IllegalStateException("Rewarded ad claim was already redeemed.")
                 }
                 if (roomSnap.getString("status") != LudoRoomStatus.FINISHED.name || roomSnap.getString("winnerUserId") != uid) {
                     throw IllegalStateException("Only the verified match winner can claim Winner Ad Bonus.")
@@ -527,6 +537,16 @@ class LudoRepository(
                 val newNonCashable = nonCashable + bonusBcp
                 val newTotal = eligible + newNonCashable
 
+                tx.set(
+                    adClaimRef,
+                    mapOf(
+                        "userId" to uid,
+                        "claimId" to safeClaimId,
+                        "featureKey" to "winner_ad_bonus",
+                        "rewardBcp" to bonusBcp,
+                        "createdAt" to FieldValue.serverTimestamp()
+                    )
+                )
                 tx.set(
                     claimRef,
                     mapOf(
@@ -616,6 +636,133 @@ class LudoRepository(
             idempotencyKey = idem,
             referenceId = contestId.ifBlank { null }
         )
+    }
+
+    suspend fun claimLocalWinnerAdBonus(
+        userId: String,
+        matchSessionId: String,
+        contestTitle: String,
+        bonusBcp: Long,
+        adNetwork: AdNetworkType,
+        adUnitId: String,
+        verifiedAdClaimId: String
+    ): Result<Long> {
+        val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
+        if (uid != userId) return Result.failure(IllegalStateException("User mismatch"))
+        if (verifiedAdClaimId.isBlank()) {
+            return Result.failure(IllegalStateException("Complete the rewarded ad before claiming bonus."))
+        }
+        val safeBonus = bonusBcp.coerceIn(1L, 500L)
+        val safeMatchId = WalletLedgerPolicy.sanitizeKey("local_$matchSessionId")
+        val safeClaimId = WalletLedgerPolicy.sanitizeKey(verifiedAdClaimId)
+        val safeKey = WalletLedgerPolicy.sanitizeKey("winner_local_${matchSessionId}_$uid")
+
+        val claimRef = db.collection("users").document(uid).collection("winner_ad_claims").document(safeMatchId)
+        val adClaimRef = db.collection("users").document(uid).collection("ad_claims").document(safeClaimId)
+        val txRef = db.collection("transactions").document(WalletLedgerPolicy.txDocId(safeKey))
+        val walletRef = db.collection("wallets").document(uid)
+        val userRef = db.collection("users").document(uid)
+
+        return try {
+            db.runTransaction { tx ->
+                val claimSnap = tx.get(claimRef)
+                val adClaimSnap = tx.get(adClaimRef)
+                val txSnap = tx.get(txRef)
+                val walletSnap = tx.get(walletRef)
+                val userSnap = tx.get(userRef)
+
+                if (claimSnap.exists() || txSnap.exists()) {
+                    throw IllegalStateException("Winner Ad Bonus for this match has already been claimed.")
+                }
+                if (adClaimSnap.exists()) {
+                    throw IllegalStateException("Rewarded ad claim was already redeemed.")
+                }
+
+                val eligible = walletSnap.getLong("eligibleBalance") ?: 0L
+                val nonCashable = walletSnap.getLong("nonCashableBalance") ?: 0L
+                val lifetimeEarned = walletSnap.getLong("lifetimeEarned") ?: 0L
+                val newNonCashable = nonCashable + safeBonus
+                val newTotal = eligible + newNonCashable
+
+                tx.set(
+                    adClaimRef,
+                    mapOf(
+                        "userId" to uid,
+                        "claimId" to safeClaimId,
+                        "featureKey" to "winner_ad_bonus",
+                        "rewardBcp" to safeBonus,
+                        "createdAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                tx.set(
+                    claimRef,
+                    mapOf(
+                        "userId" to uid,
+                        "roomId" to safeMatchId,
+                        "rewardBcp" to safeBonus,
+                        "adNetwork" to adNetwork.name,
+                        "idempotencyKey" to safeKey,
+                        "createdAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                if (!walletSnap.exists()) {
+                    tx.set(
+                        walletRef,
+                        mapOf(
+                            "userId" to uid,
+                            "totalBalance" to newTotal,
+                            "eligibleBalance" to eligible,
+                            "nonCashableBalance" to newNonCashable,
+                            "pendingReserved" to 0L,
+                            "lifetimeEarned" to lifetimeEarned + safeBonus,
+                            "lifetimeWithdrawn" to 0L,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                } else {
+                    tx.update(
+                        walletRef,
+                        mapOf(
+                            "totalBalance" to newTotal,
+                            "nonCashableBalance" to newNonCashable,
+                            "lifetimeEarned" to lifetimeEarned + safeBonus,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+                if (userSnap.exists()) {
+                    val prevEarned = userSnap.getLong("totalBcpEarned") ?: 0L
+                    tx.update(
+                        userRef,
+                        mapOf("totalBcpEarned" to prevEarned + safeBonus, "updatedAt" to FieldValue.serverTimestamp())
+                    )
+                }
+                tx.set(
+                    txRef,
+                    mapOf(
+                        "userId" to uid,
+                        "type" to TransactionType.CREDIT.name,
+                        "source" to TransactionSource.WINNER_AD_BONUS.name,
+                        "amount" to safeBonus,
+                        "withdrawableEligible" to false,
+                        "currencyBucket" to "BCP",
+                        "status" to TransactionStatus.COMPLETED.name,
+                        "description" to "Winner Ad Bonus (${adNetwork.label}) • ${contestTitle.ifBlank { "Game Match" }}",
+                        "referenceId" to adUnitId.take(128),
+                        "idempotencyKey" to safeKey,
+                        "balanceAfter" to newTotal,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                safeBonus
+            }.await().let { Result.success(it) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, claimRef.path)
+            Result.failure(e)
+        }
     }
 
     suspend fun settleContestEntryFee(

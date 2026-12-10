@@ -183,16 +183,13 @@ fun HomeScreen(
                             contentDescription = "Profile Avatar",
                             contentScale = ContentScale.Crop,
                             modifier = Modifier
-                                .size(50.dp)
-                                .shadow(6.dp, CircleShape)
+                                .size(48.dp)
                                 .clip(CircleShape)
-                                .border(2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f), CircleShape)
                         )
                     } else {
                         Box(
                             modifier = Modifier
-                                .size(50.dp)
-                                .shadow(6.dp, CircleShape)
+                                .size(48.dp)
                                 .clip(CircleShape)
                                 .background(MaterialTheme.colorScheme.primaryContainer),
                             contentAlignment = Alignment.Center
@@ -307,7 +304,7 @@ fun HomeScreen(
                                 maxLines = 1
                             )
                             Text(
-                                text = if (dailyActivitiesCompleted == 4) "All completed!" else "Check-in, scratch, spin & ad",
+                                text = if (dailyActivitiesCompleted == 4) "Completed!" else "Check-in, scratch, spin & ad",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 2,
@@ -406,8 +403,12 @@ fun HomeScreen(
             val scratchLimit = rewardConfigs["scratch_card"]?.dailyLimit ?: 3L
             val spinLimit = rewardConfigs["spin_wheel"]?.dailyLimit ?: 3L
             SectionHeader(
-                title = cmsPage.heading.ifBlank { "Daily Earning Hub" },
-                subtitle = cmsPage.description.ifBlank { "Complete daily activities and play contests to earn BCP Points" }
+                title = cmsPage.heading.ifBlank { "Daily Rewards" },
+                subtitle = cmsPage.description.ifBlank { "Earn BCP Points daily" },
+                actionText = if (cmsPage.buttonVisible && cmsPage.buttonLabel.isNotBlank()) cmsPage.buttonLabel else null,
+                onActionClick = if (cmsPage.buttonVisible && cmsPage.buttonLabel.isNotBlank()) {
+                    { onNavigateEarnTab(EarnTab.CHECKIN) }
+                } else null
             )
             Spacer(Modifier.height(10.dp))
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -694,8 +695,8 @@ fun HomeScreen(
         // Open Missions
         item {
             SectionHeader(
-                title = "Open Missions",
-                subtitle = "Verified tasks reward withdrawal-eligible BCP",
+                title = "Tasks",
+                subtitle = "Complete verified missions for BCP Points",
                 actionText = "All Tasks",
                 onActionClick = onNavigateTasks
             )
@@ -706,8 +707,8 @@ fun HomeScreen(
         } else if (featuredTasks.isEmpty()) {
             item {
                 EmptyStateCard(
-                    title = "You're All Caught Up on Tasks",
-                    message = "All current missions are completed or under review. Check back soon or earn daily via Check-in, Scratch & Spin."
+                    title = "No Open Tasks",
+                    message = "Check back soon or earn daily via Check-in, Scratch & Spin."
                 )
             }
         } else {
@@ -752,7 +753,7 @@ fun HomeScreen(
         item {
             SectionHeader(
                 title = "Recent Activity",
-                subtitle = "Latest audited BCP Points entries",
+                subtitle = "Latest BCP Wallet transactions",
                 actionText = "View All",
                 onActionClick = onNavigateWallet
             )
@@ -761,8 +762,8 @@ fun HomeScreen(
         if (recentTx.isEmpty()) {
             item {
                 EmptyStateCard(
-                    title = "Your Ledger Is Fresh",
-                    message = "Claim your Daily Check-in or play a Scratch Card to create your first ledger entry.",
+                    title = "No Activity Yet",
+                    message = "Claim a Daily Check-in or play Scratch Card to get started.",
                     showArtwork = true
                 )
             }
@@ -805,13 +806,13 @@ fun HomeScreen(
 
         item {
             StudentTipBanner(
-                title = "Student Tip",
-                tip = "Completed tasks, daily rewards, and Ludo contest wins all grow your unified BCP Points balance."
+                title = "Tip",
+                tip = "All rewards, tasks, referrals, and Ludo wins credit your unified BCP Wallet."
             )
         }
 
         if (unifiedAdsManager != null && appConfig.adsEnabled && adMobSettings.adsEnabled && adMobSettings.bannerEnabled && adMobSettings.homeBannerEnabled) {
-            item {
+            item(key = "home_banner_ad") {
                 ArenaBannerAdSlot(
                     settings = adMobSettings,
                     unifiedAdsManager = unifiedAdsManager,

@@ -22,7 +22,6 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Insights
 import androidx.compose.material.icons.filled.PowerSettingsNew
-import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -70,9 +69,9 @@ fun AdminEconomyOverviewCanvasCard(
     totalReferrals: Int,
     activeContestsCount: Int
 ) {
-    val poolSum = (totalEligibleBcp + totalNonCashableBcp + totalPendingReservedBcp).coerceAtLeast(1L)
-    val eligibleFrac = totalEligibleBcp.toFloat() / poolSum.toFloat()
-    val nonCashFrac = totalNonCashableBcp.toFloat() / poolSum.toFloat()
+    val availableBcp = totalEligibleBcp + totalNonCashableBcp
+    val poolSum = (availableBcp + totalPendingReservedBcp).coerceAtLeast(1L)
+    val availableFrac = availableBcp.toFloat() / poolSum.toFloat()
     val trackColor = MaterialTheme.colorScheme.surfaceVariant
 
     Arena3dCard(
@@ -88,12 +87,12 @@ fun AdminEconomyOverviewCanvasCard(
             Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Unified BCP Wallet & Pool Isolation",
+                    text = "Unified BCP Wallet Overview",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = "$totalReferrals verified invites • $activeContestsCount live Game contests",
+                    text = "$totalReferrals invites • $activeContestsCount active contests",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -108,18 +107,14 @@ fun AdminEconomyOverviewCanvasCard(
                 .clip(RoundedCornerShape(999.dp))
         ) {
             drawRect(color = trackColor, size = size)
-            val eligibleW = size.width * eligibleFrac
-            val nonCashW = size.width * nonCashFrac
-            val pendingW = (size.width - eligibleW - nonCashW).coerceAtLeast(0f)
+            val availableW = size.width * availableFrac
+            val pendingW = (size.width - availableW).coerceAtLeast(0f)
 
-            if (eligibleW > 0f) {
-                drawRect(color = EmeraldBright, topLeft = Offset.Zero, size = Size(eligibleW, size.height))
-            }
-            if (nonCashW > 0f) {
-                drawRect(color = GoldAccent, topLeft = Offset(eligibleW, 0f), size = Size(nonCashW, size.height))
+            if (availableW > 0f) {
+                drawRect(color = EmeraldBright, topLeft = Offset.Zero, size = Size(availableW, size.height))
             }
             if (pendingW > 0f && totalPendingReservedBcp > 0L) {
-                drawRect(color = GamePointsTeal, topLeft = Offset(eligibleW + nonCashW, 0f), size = Size(pendingW, size.height))
+                drawRect(color = GamePointsTeal, topLeft = Offset(availableW, 0f), size = Size(pendingW, size.height))
             }
         }
 
@@ -128,8 +123,7 @@ fun AdminEconomyOverviewCanvasCard(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            EconomyLegendDot("Withdrawable", "${formatBcp(totalEligibleBcp)} BCP", EmeraldBright)
-            EconomyLegendDot("Ad & Bonus", "${formatBcp(totalNonCashableBcp)} BCP", GoldAccent)
+            EconomyLegendDot("Circulating BCP", "${formatBcp(availableBcp)} BCP", EmeraldBright)
             EconomyLegendDot("Pending Hold", "${formatBcp(totalPendingReservedBcp)} BCP", GamePointsTeal)
         }
     }
@@ -165,7 +159,6 @@ fun AdminReferralMultiLevelSection(
         var referrerBonusText by remember(referralSettings) { mutableStateOf(referralSettings.referrerRewardBcp.toString()) }
         var refereeBonusText by remember(referralSettings) { mutableStateOf(referralSettings.refereeRewardBcp.toString()) }
         var maxRefText by remember(referralSettings) { mutableStateOf(referralSettings.maxReferralsPerUser.toString()) }
-        var refWithdrawable by remember(referralSettings) { mutableStateOf(referralSettings.rewardWithdrawableEligible) }
         var ruleNote by remember(referralSettings) { mutableStateOf(referralSettings.eligibilityRuleNote) }
         var levelRules by remember(referralSettings) {
             mutableStateOf(
@@ -180,7 +173,7 @@ fun AdminReferralMultiLevelSection(
                 Spacer(Modifier.width(12.dp))
                 SectionHeader(
                     title = "Multi-Level Referral Settings",
-                    subtitle = "Configure Level 1, 2, 3+ rewards, referee bonus, and anti-fraud caps",
+                    subtitle = "Level rewards, friend bonus, and caps",
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -302,14 +295,6 @@ fun AdminReferralMultiLevelSection(
             }
 
             Spacer(Modifier.height(8.dp))
-            Arena3dToggleRow(
-                title = "Withdrawable-eligible Referral Bonus",
-                icon = Icons.Filled.VerifiedUser,
-                accentColor = GamePointsTeal,
-                checked = refWithdrawable,
-                onCheckedChange = { refWithdrawable = it }
-            )
-            Spacer(Modifier.height(8.dp))
             Arena3dTextField(
                 value = ruleNote,
                 onValueChange = { ruleNote = it },
@@ -328,7 +313,7 @@ fun AdminReferralMultiLevelSection(
                             enabled = refEnabled,
                             referrerRewardBcp = (referrerBonusText.toLongOrNull() ?: l1Reward).coerceAtLeast(0L),
                             refereeRewardBcp = (refereeBonusText.toLongOrNull() ?: referralSettings.refereeRewardBcp).coerceAtLeast(0L),
-                            rewardWithdrawableEligible = refWithdrawable,
+                            rewardWithdrawableEligible = true,
                             maxReferralsPerUser = (maxRefText.toLongOrNull() ?: referralSettings.maxReferralsPerUser).coerceAtLeast(0L),
                             multiLevelEnabled = multiLevelEnabled,
                             levels = levelRules.mapIndexed { idx, r -> r.copy(level = idx + 1) },

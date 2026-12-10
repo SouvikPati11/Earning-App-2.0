@@ -38,7 +38,6 @@ import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material.icons.filled.Tag
 import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.filled.Web
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -129,9 +128,12 @@ fun AdminPanelScreen(
     val referralSettings by adminViewModel.referralSettings.collectAsState()
     val allReferrals by adminViewModel.allReferrals.collectAsState()
     val allReferralPayouts by adminViewModel.allReferralPayouts.collectAsState()
+    val announcements by adminViewModel.announcements.collectAsState()
+    val campaigns by adminViewModel.campaigns.collectAsState()
 
     var adjustTargetUser by remember { mutableStateOf<UserProfile?>(null) }
     var inspectTargetUser by remember { mutableStateOf<UserProfile?>(null) }
+    var editNameTargetUser by remember { mutableStateOf<UserProfile?>(null) }
     var editingTask by remember { mutableStateOf<EarningTask?>(null) }
     var deleteTaskConfirm by remember { mutableStateOf<EarningTask?>(null) }
     var showGlobalLedger by remember { mutableStateOf(false) }
@@ -171,7 +173,7 @@ fun AdminPanelScreen(
             Spacer(Modifier.height(10.dp))
             Arena3dPageHeroHeader(
                 title = "Admin Control Center",
-                subtitle = "Zero-Trust Operations, Mediation, Contests & CMS",
+                subtitle = "Operations, Rewards, Ads & CMS",
                 icon = Icons.Filled.Shield,
                 badgeText = "${users.size} Users",
                 badgeColor = AuthGoldBright
@@ -390,12 +392,12 @@ fun AdminPanelScreen(
                                         }
                                         Spacer(Modifier.height(6.dp))
                                         Text(
-                                            text = "BCP Points: ${formatBcp(w.totalBalance)} (Eligible: ${formatBcp(w.eligibleBalance)} • Non-Withdrawable: ${formatBcp(w.nonCashableBalance)})",
+                                            text = "Wallet Balance: ${formatBcp(w.totalBalance)} BCP",
                                             style = MaterialTheme.typography.bodyMedium,
                                             color = MaterialTheme.colorScheme.primary
                                         )
                                         Text(
-                                            text = "Ludo Wins: ${user.ludoWins} • Invites: ${user.referralCount}",
+                                            text = "Game Wins: ${user.ludoWins} • Invites: ${user.referralCount}",
                                             style = MaterialTheme.typography.labelLarge,
                                             color = GamePointsTeal
                                         )
@@ -407,6 +409,14 @@ fun AdminPanelScreen(
                                                     icon = Icons.Filled.History,
                                                     filled = false,
                                                     onClick = { inspectTargetUser = user }
+                                                )
+                                            }
+                                            item {
+                                                Arena3dCompactButton(
+                                                    text = "Edit Name",
+                                                    icon = Icons.Filled.Edit,
+                                                    filled = false,
+                                                    onClick = { editNameTargetUser = user }
                                                 )
                                             }
                                             item {
@@ -452,7 +462,7 @@ fun AdminPanelScreen(
                                     )
                                 }
                                 Text(
-                                    text = "User: ${tx.userId.take(12)} • Source: ${tx.source} • ${if (tx.withdrawableEligible) "Eligible" else "Non-Withdrawable"} • ${formatTimestamp(tx.createdAt)}",
+                                    text = "User: ${tx.userId.take(12)} • Source: ${tx.source} • ${formatTimestamp(tx.createdAt)}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -468,9 +478,13 @@ fun AdminPanelScreen(
                     var desc by remember(editingTask?.id) { mutableStateOf(editingTask?.description ?: "") }
                     var reward by remember(editingTask?.id) { mutableStateOf((editingTask?.rewardBcp ?: 100L).toString()) }
                     var url by remember(editingTask?.id) { mutableStateOf(editingTask?.externalUrl ?: "") }
-                    var withdrawable by remember(editingTask?.id) { mutableStateOf(editingTask?.withdrawableEligible ?: true) }
                     var requiresRef by remember(editingTask?.id) { mutableStateOf(editingTask?.requiresReference ?: true) }
                     var requiresUrl by remember(editingTask?.id) { mutableStateOf(editingTask?.requiresUrl ?: false) }
+
+                    val parsedReward = reward.toLongOrNull() ?: 0L
+                    val taskFormValid = title.trim().length >= 2 &&
+                        desc.trim().length >= 2 &&
+                        parsedReward in 1L..1_000_000L
 
                     Arena3dCard(accentColor = MaterialTheme.colorScheme.primary, contentPadding = PaddingValues(16.dp)) {
                         SectionHeader(
@@ -479,7 +493,7 @@ fun AdminPanelScreen(
                             onActionClick = if (editingTask != null) { { editingTask = null } } else null
                         )
                         Spacer(Modifier.height(8.dp))
-                        Arena3dTextField(value = title, onValueChange = { title = it }, label = "Task Title")
+                        Arena3dTextField(value = title, onValueChange = { title = it }, label = "Task Title (min 2 chars)")
                         Spacer(Modifier.height(8.dp))
                         Arena3dTextField(value = desc, onValueChange = { desc = it }, label = "Instructions & Description", singleLine = false, minLines = 2)
                         Spacer(Modifier.height(8.dp))
@@ -500,23 +514,26 @@ fun AdminPanelScreen(
                         }
                         Spacer(Modifier.height(10.dp))
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Arena3dToggleRow("Withdrawable Eligible", withdrawable, { withdrawable = it }, icon = Icons.Filled.VerifiedUser)
                             Arena3dToggleRow("Require Reference ID", requiresRef, { requiresRef = it }, icon = Icons.Filled.Tag)
                             Arena3dToggleRow("Require Proof URL", requiresUrl, { requiresUrl = it }, icon = Icons.Filled.Link)
                         }
                         Spacer(Modifier.height(12.dp))
                         Tactile3dButton(
                             text = if (editingTask == null) "Publish Task" else "Update Task",
+                            enabled = taskFormValid,
                             onClick = {
-                                val r = reward.toLongOrNull() ?: 50L
-                                if (title.isNotBlank() && desc.isNotBlank()) {
+                                if (taskFormValid) {
                                     adminViewModel.saveTask(
                                         editingTask?.id, title, desc, desc, editingTask?.category ?: "SPONSORED",
-                                        r, withdrawable, requiresRef, requiresUrl, url, editingTask?.active ?: true
+                                        parsedReward, true, requiresRef, requiresUrl, url, editingTask?.active ?: true
                                     )
                                     editingTask = null
                                     title = ""
                                     desc = ""
+                                    reward = "100"
+                                    url = ""
+                                    requiresRef = true
+                                    requiresUrl = false
                                 }
                             },
                             containerColor = MaterialTheme.colorScheme.primary,
@@ -737,8 +754,14 @@ fun AdminPanelScreen(
                     AdminOpsSection(
                         supportRequests = supportRequests,
                         adminRoles = adminRoles,
+                        announcements = announcements,
+                        campaigns = campaigns,
                         onPublishAnnouncement = { t, b, p -> adminViewModel.publishAnnouncement(t, b, p) },
+                        onToggleAnnouncementActive = { id, active -> adminViewModel.toggleAnnouncementActive(id, active) },
+                        onDeleteAnnouncement = { id -> adminViewModel.deleteAnnouncement(id) },
                         onCreateCampaign = { t, s, d, b, r, e -> adminViewModel.createCampaign(t, s, d, b, r, e) },
+                        onToggleCampaignActive = { id, active -> adminViewModel.toggleCampaignActive(id, active) },
+                        onDeleteCampaign = { id -> adminViewModel.deleteCampaign(id) },
                         onReplySupport = { id, st, reply -> adminViewModel.replySupport(id, st, reply) },
                         onGrantAdminRole = { uid, email, role -> adminViewModel.grantAdminRole(uid, email, role) },
                         onToggleAdminRoleActive = { uid, active -> adminViewModel.toggleAdminRoleActive(uid, active) }
@@ -772,6 +795,17 @@ fun AdminPanelScreen(
             onConfirm = { amt, isCredit, withdrawable, reason ->
                 adminViewModel.adjustWallet(target.userId, amt, isCredit, withdrawable, reason)
                 adjustTargetUser = null
+            }
+        )
+    }
+
+    editNameTargetUser?.let { target ->
+        AdminEditUserNameDialog(
+            target = target,
+            onDismiss = { editNameTargetUser = null },
+            onConfirm = { newName, reason ->
+                adminViewModel.updateUserDisplayName(target.userId, newName, reason)
+                editNameTargetUser = null
             }
         )
     }

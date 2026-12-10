@@ -148,8 +148,8 @@ fun WalletWithdrawScreen(
             if (filteredTx.isEmpty()) {
                 item {
                     EmptyStateCard(
-                        title = "No Ledger Entries",
-                        message = "Every check-in, scratch, spin, task reward, video ad bonus, Ludo contest, and withdrawal creates an audit record here.",
+                        title = "No Transactions Yet",
+                        message = "All check-in, scratch, spin, task, ad, Ludo, and withdrawal activity appears here.",
                         showArtwork = true
                     )
                 }
@@ -203,23 +203,15 @@ fun WalletWithdrawScreen(
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            StatusPill(
-                                text = if (tx.withdrawableEligible) "WITHDRAWABLE" else "IN-APP BCP",
-                                containerColor = if (tx.withdrawableEligible) {
-                                    MaterialTheme.colorScheme.primaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.surfaceVariant
-                                },
-                                contentColor = if (tx.withdrawableEligible) {
-                                    MaterialTheme.colorScheme.onPrimaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                }
+                            Text(
+                                text = "Bal: ${formatBcp(tx.balanceAfter)} BCP",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                        Spacer(Modifier.height(4.dp))
+                        Spacer(Modifier.height(2.dp))
                         Text(
-                            text = "ID: ${tx.idempotencyKey} • Bal: ${formatBcp(tx.balanceAfter)} BCP • ${formatTimestamp(tx.createdAt)}",
+                            text = formatTimestamp(tx.createdAt),
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -230,7 +222,6 @@ fun WalletWithdrawScreen(
             item {
                 WithdrawalRequestForm(
                     totalBalance = wallet.totalBalance,
-                    eligibleBalance = wallet.eligibleBalance,
                     methods = withdrawalSettings.methods,
                     withdrawalsEnabled = withdrawalsEnabled,
                     isSubmitting = isSubmittingWithdrawal,
@@ -241,15 +232,15 @@ fun WalletWithdrawScreen(
             item {
                 SectionHeader(
                     title = "Withdrawal History",
-                    subtitle = "Track review status and payout references"
+                    subtitle = "Track payout status"
                 )
             }
 
             if (withdrawals.isEmpty()) {
                 item {
                     EmptyStateCard(
-                        title = "No Withdrawals Requested",
-                        message = "Complete verified tasks to build withdrawal-eligible BCP and submit a payout request."
+                        title = "No Withdrawals Yet",
+                        message = "Submit a withdrawal once you reach the minimum BCP amount."
                     )
                 }
             } else {
@@ -264,7 +255,6 @@ fun WalletWithdrawScreen(
 @Composable
 private fun WithdrawalRequestForm(
     totalBalance: Long,
-    eligibleBalance: Long,
     methods: List<PaymentMethodRule>,
     withdrawalsEnabled: Boolean,
     isSubmitting: Boolean,
@@ -288,7 +278,7 @@ private fun WithdrawalRequestForm(
         contentPadding = PaddingValues(16.dp)
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("Request Payout", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            Text("Request Withdrawal", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
             Surface(
                 color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
                 shape = RoundedCornerShape(14.dp),
@@ -306,8 +296,9 @@ private fun WithdrawalRequestForm(
                     )
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        text = "Redeemable now: ${formatBcp(eligibleBalance)} of ${formatBcp(totalBalance)} BCP Points (video ad rewards are strictly in-app).",
-                        style = MaterialTheme.typography.bodySmall,
+                        text = "Available Balance: ${formatBcp(totalBalance)} BCP Points",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onPrimaryContainer
                     )
                 }

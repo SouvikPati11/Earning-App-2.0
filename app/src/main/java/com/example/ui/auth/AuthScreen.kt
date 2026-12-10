@@ -72,7 +72,7 @@ import com.example.ui.theme.AuthRoyalBlue
 import com.example.ui.theme.AuthRoyalBlueBright
 import com.example.ui.theme.BrandBlueSkirt
 import com.example.ui.theme.EmeraldPrimary
-import com.example.ui.theme.PlusJakartaSansFontFamily
+import com.example.ui.theme.InterFontFamily
 
 private enum class LegalDocType { TERMS, PRIVACY }
 
@@ -200,13 +200,13 @@ fun AuthScreen(
         ) {
             Text(
                 text = if (doc == LegalDocType.TERMS) {
-                    "• One Google account per student/player; automated farming or multi-account abuse results in suspension.\n\n" +
-                        "• Approved task rewards credit your Withdrawal-Eligible BCP balance. Rewarded Ad BCP & Game Points are strictly non-cashable and for in-app entertainment only.\n\n" +
-                        "• Withdrawals require meeting minimum thresholds and admin verification."
+                    "• One Google account per student player; multi-account farming is prohibited.\n\n" +
+                        "• Approved tasks, daily rewards, and contest wins credit your unified BCP Wallet.\n\n" +
+                        "• Withdrawals require meeting minimum thresholds and admin review."
                 } else {
-                    "• BCP Arena uses Google Sign-In via Android Credential Manager and Firebase Authentication to secure your account.\n\n" +
-                        "• We store your display name, profile photo URL, email, wallet ledger, task submissions, and Ludo match history in Firebase Firestore.\n\n" +
-                        "• Support tickets and withdrawal details are accessible only to you and verified administrators."
+                    "• BCP Arena uses Google Sign-In and Firebase Authentication to secure your account.\n\n" +
+                        "• We store your display name, profile photo URL, email, wallet ledger, tasks, and Ludo history in Firebase Firestore.\n\n" +
+                        "• Support tickets and payout details are accessible only to you and verified admins."
                 },
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -337,7 +337,7 @@ private fun AuthMainLoginCard(
                 Spacer(Modifier.width(7.dp))
                 Text(
                     text = stringResource(R.string.auth_security_note),
-                    fontFamily = PlusJakartaSansFontFamily,
+                    fontFamily = InterFontFamily,
                     fontWeight = FontWeight.Medium,
                     fontSize = 12.sp,
                     lineHeight = 16.sp,
@@ -370,7 +370,7 @@ private fun AuthFeatureHighlightItem(
         Spacer(Modifier.height(6.dp))
         Text(
             text = label,
-            fontFamily = PlusJakartaSansFontFamily,
+            fontFamily = InterFontFamily,
             fontWeight = FontWeight.SemiBold,
             fontSize = 11.sp,
             lineHeight = 14.sp,
@@ -405,7 +405,7 @@ private fun AuthLegalFooterLinks(
             )
             Text(
                 text = stringResource(R.string.auth_legal_prefix),
-                fontFamily = PlusJakartaSansFontFamily,
+                fontFamily = InterFontFamily,
                 fontWeight = FontWeight.Normal,
                 fontSize = 12.sp,
                 lineHeight = 16.sp,
@@ -433,7 +433,7 @@ private fun AuthLegalFooterLinks(
             ) {
                 Text(
                     text = stringResource(R.string.auth_legal_terms),
-                    fontFamily = PlusJakartaSansFontFamily,
+                    fontFamily = InterFontFamily,
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 12.sp,
                     lineHeight = 16.sp,
@@ -443,7 +443,7 @@ private fun AuthLegalFooterLinks(
             }
             Text(
                 text = stringResource(R.string.auth_legal_and),
-                fontFamily = PlusJakartaSansFontFamily,
+                fontFamily = InterFontFamily,
                 fontWeight = FontWeight.Normal,
                 fontSize = 12.sp,
                 lineHeight = 16.sp,
@@ -459,7 +459,7 @@ private fun AuthLegalFooterLinks(
             ) {
                 Text(
                     text = stringResource(R.string.auth_legal_privacy),
-                    fontFamily = PlusJakartaSansFontFamily,
+                    fontFamily = InterFontFamily,
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 12.sp,
                     lineHeight = 16.sp,

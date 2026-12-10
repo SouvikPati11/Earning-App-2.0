@@ -94,6 +94,7 @@ fun AdminAdsMediationSection(
         var rewardedUnit by remember(adMobSettings) { mutableStateOf(adMobSettings.rewardedUnitId) }
         var bannerUnit by remember(adMobSettings) { mutableStateOf(adMobSettings.bannerUnitId) }
         var interstitialUnit by remember(adMobSettings) { mutableStateOf(adMobSettings.interstitialUnitId) }
+        var admobTestMode by remember(adMobSettings) { mutableStateOf(adMobSettings.admobTestMode) }
 
         var adRewardBcp by remember(adMobSettings) { mutableStateOf(adMobSettings.rewardBcpPerAd.toString()) }
         var adLimit by remember(adMobSettings) { mutableStateOf(adMobSettings.dailyAdLimit.toString()) }
@@ -107,7 +108,7 @@ fun AdminAdsMediationSection(
                 Spacer(Modifier.width(12.dp))
                 SectionHeader(
                     title = "AdMob & Unity Ads Mediation",
-                    subtitle = "Independent format switching • Video ad BCP stays non-withdrawable",
+                    subtitle = "Choose AdMob or Unity Ads per format",
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -162,8 +163,10 @@ fun AdminAdsMediationSection(
             Arena3dToggleRow("Unity Test Mode", unityTestMode, { unityTestMode = it }, accentColor = IndigoAccent)
 
             Spacer(Modifier.height(12.dp))
-            Text("Google AdMob Unit IDs (blank = Google Test IDs)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+            Text("Google AdMob Unit IDs", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(6.dp))
+            Arena3dToggleRow("AdMob Test Mode (Google Test IDs)", admobTestMode, { admobTestMode = it }, accentColor = IndigoAccent)
+            Spacer(Modifier.height(8.dp))
             Arena3dTextField(value = rewardedUnit, onValueChange = { rewardedUnit = it }, label = "AdMob Rewarded Unit ID")
             Spacer(Modifier.height(8.dp))
             Arena3dTextField(value = bannerUnit, onValueChange = { bannerUnit = it }, label = "AdMob Banner Unit ID")
@@ -215,6 +218,7 @@ fun AdminAdsMediationSection(
                     onSaveAdMob(
                         adMobSettings.copy(
                             adsEnabled = adsEnabled,
+                            admobTestMode = admobTestMode,
                             bannerEnabled = homeBannerEnabled || earnBannerEnabled,
                             homeBannerEnabled = homeBannerEnabled,
                             earnBannerEnabled = earnBannerEnabled,
@@ -231,7 +235,7 @@ fun AdminAdsMediationSection(
                             rewardedUnitId = rewardedUnit.trim(),
                             bannerUnitId = bannerUnit.trim(),
                             interstitialUnitId = interstitialUnit.trim(),
-                            rewardBcpPerAd = (adRewardBcp.toLongOrNull() ?: adMobSettings.rewardBcpPerAd).coerceAtLeast(1L),
+                            rewardBcpPerAd = (adRewardBcp.toLongOrNull() ?: adMobSettings.rewardBcpPerAd).coerceIn(1L, 500L),
                             dailyAdLimit = (adLimit.toLongOrNull() ?: adMobSettings.dailyAdLimit).coerceAtLeast(1L),
                             perUserTotalAdLimit = (adTotalLimit.toLongOrNull() ?: adMobSettings.perUserTotalAdLimit).coerceAtLeast(0L),
                             ssvEnabled = ssvEnabled,
@@ -463,30 +467,31 @@ fun AdminGameContestsSection(
             mutableStateOf(gameContests.contests.ifEmpty { GameContestsPayload.defaultContests() })
         }
         var editingId by remember { mutableStateOf<String?>(null) }
-        var cTitle by remember(editingId) {
-            mutableStateOf(contestsList.firstOrNull { it.id == editingId }?.title ?: "")
+        val editingItem = remember(editingId, contestsList) { contestsList.firstOrNull { it.id == editingId } }
+        var cTitle by remember(editingId, editingItem) {
+            mutableStateOf(editingItem?.title ?: "")
         }
-        var cMode by remember(editingId) {
+        var cMode by remember(editingId, editingItem) {
             mutableStateOf(
-                contestsList.firstOrNull { it.id == editingId }?.let { raw ->
+                editingItem?.let { raw ->
                     LudoMode.entries.firstOrNull { it.name == raw.mode } ?: LudoMode.TWO_PLAYER
                 } ?: LudoMode.TWO_PLAYER
             )
         }
-        var cEntry by remember(editingId) {
-            mutableStateOf((contestsList.firstOrNull { it.id == editingId }?.entryFeeBcp ?: 10L).toString())
+        var cEntry by remember(editingId, editingItem) {
+            mutableStateOf((editingItem?.entryFeeBcp ?: 10L).toString())
         }
-        var cPrize by remember(editingId) {
-            mutableStateOf((contestsList.firstOrNull { it.id == editingId }?.winningPrizeBcp ?: 20L).toString())
+        var cPrize by remember(editingId, editingItem) {
+            mutableStateOf((editingItem?.winningPrizeBcp ?: 20L).toString())
         }
-        var cBonus by remember(editingId) {
-            mutableStateOf((contestsList.firstOrNull { it.id == editingId }?.winnerAdBonusBcp ?: 10L).toString())
+        var cBonus by remember(editingId, editingItem) {
+            mutableStateOf((editingItem?.winnerAdBonusBcp ?: 10L).toString())
         }
-        var cChance by remember(editingId) {
-            mutableStateOf(contestsList.firstOrNull { it.id == editingId }?.winningChanceLabel ?: "50% • Balanced")
+        var cChance by remember(editingId, editingItem) {
+            mutableStateOf(editingItem?.winningChanceLabel ?: "50% • Balanced")
         }
-        var cRules by remember(editingId) {
-            mutableStateOf(contestsList.firstOrNull { it.id == editingId }?.rules ?: "Standard Ludo rules. Capture opponents on non-safe squares.")
+        var cRules by remember(editingId, editingItem) {
+            mutableStateOf(editingItem?.rules ?: "Standard Ludo rules. Capture opponents on non-safe squares.")
         }
 
         Arena3dCard(accentColor = GamePointsTeal, contentPadding = PaddingValues(16.dp)) {
@@ -495,7 +500,7 @@ fun AdminGameContestsSection(
                 Spacer(Modifier.width(12.dp))
                 SectionHeader(
                     title = if (editingId == null) "Create Game Contest" else "Edit Contest",
-                    subtitle = "Settled directly in unified BCP Points + optional Winner Ad Bonus",
+                    subtitle = "BCP entry fees, prizes & optional Winner Ad bonus",
                     actionText = if (editingId != null) "Cancel" else null,
                     onActionClick = if (editingId != null) { { editingId = null } } else null,
                     modifier = Modifier.weight(1f)
@@ -571,6 +576,11 @@ fun AdminGameContestsSection(
                     contestsList = updated
                     editingId = null
                     cTitle = ""
+                    cEntry = "10"
+                    cPrize = "20"
+                    cBonus = "10"
+                    cChance = "50% • Balanced"
+                    cRules = "Standard Ludo rules. Capture opponents on non-safe squares."
                     onSaveContests(GameContestsPayload(contests = updated))
                 },
                 containerColor = GamePointsTeal,

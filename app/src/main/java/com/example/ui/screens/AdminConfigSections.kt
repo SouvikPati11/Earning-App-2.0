@@ -12,6 +12,8 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.AccountBalance
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
@@ -91,7 +93,7 @@ fun AdminPaymentRailsEditor(
             Spacer(Modifier.width(12.dp))
             SectionHeader(
                 title = "Payment Methods, Rates & Fees",
-                subtitle = "IMPS/Crypto rails default off until regional compliance checks pass",
+                subtitle = "Configure payout methods, rates, fees, and limits",
                 modifier = Modifier.weight(1f)
             )
         }
@@ -108,15 +110,28 @@ fun AdminPaymentRailsEditor(
         }
         if (current != null) {
             var enabled by remember(selectedIdx, current) { mutableStateOf(current.enabled) }
+            var displayNameText by remember(selectedIdx, current) { mutableStateOf(current.displayName) }
+            var noteText by remember(selectedIdx, current) { mutableStateOf(current.complianceNote) }
+            var hintText by remember(selectedIdx, current) { mutableStateOf(current.hint) }
             var rateText by remember(selectedIdx, current) { mutableStateOf(current.exchangeRatePerBcp.toString()) }
             var feeText by remember(selectedIdx, current) { mutableStateOf(current.feePercent.toString()) }
             var minText by remember(selectedIdx, current) { mutableStateOf(current.minBcp.toString()) }
             var maxText by remember(selectedIdx, current) { mutableStateOf(current.maxBcp.toString()) }
 
+            val parsedRate = rateText.toDoubleOrNull() ?: 0.0
+            val parsedFee = feeText.toDoubleOrNull() ?: -1.0
+            val parsedMin = minText.toLongOrNull() ?: 0L
+            val parsedMax = maxText.toLongOrNull() ?: 0L
+            val validRail = displayNameText.trim().length >= 2 &&
+                parsedRate > 0.0 &&
+                parsedFee in 0.0..50.0 &&
+                parsedMin >= 10L &&
+                parsedMax >= parsedMin
+
             Spacer(Modifier.height(10.dp))
             Arena3dToggleRow(
-                title = current.displayName,
-                subtitle = current.complianceNote,
+                title = displayNameText.ifBlank { current.displayName },
+                subtitle = noteText.ifBlank { current.complianceNote },
                 icon = Icons.Filled.Payments,
                 accentColor = if (enabled) EmeraldPrimary else MaterialTheme.colorScheme.primary,
                 checked = enabled,
@@ -124,6 +139,24 @@ fun AdminPaymentRailsEditor(
             )
 
             Spacer(Modifier.height(10.dp))
+            Arena3dTextField(
+                value = displayNameText,
+                onValueChange = { displayNameText = it },
+                label = "Display Name"
+            )
+            Spacer(Modifier.height(8.dp))
+            Arena3dTextField(
+                value = noteText,
+                onValueChange = { noteText = it },
+                label = "Payout Note"
+            )
+            Spacer(Modifier.height(8.dp))
+            Arena3dTextField(
+                value = hintText,
+                onValueChange = { hintText = it },
+                label = "Destination Input Hint"
+            )
+            Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Arena3dTextField(
                     value = rateText,
@@ -135,7 +168,7 @@ fun AdminPaymentRailsEditor(
                 Arena3dTextField(
                     value = feeText,
                     onValueChange = { feeText = it },
-                    label = "Fee %",
+                    label = "Fee % (0-50)",
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     modifier = Modifier.weight(1f)
                 )
@@ -145,7 +178,7 @@ fun AdminPaymentRailsEditor(
                 Arena3dTextField(
                     value = minText,
                     onValueChange = { minText = it },
-                    label = "Min BCP",
+                    label = "Min BCP (>=10)",
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     modifier = Modifier.weight(1f)
                 )
@@ -160,14 +193,18 @@ fun AdminPaymentRailsEditor(
             Spacer(Modifier.height(12.dp))
             Tactile3dButton(
                 text = "Save ${current.method} Rail",
+                enabled = validRail,
                 onClick = {
                     val updated = rules.toMutableList()
                     updated[selectedIdx] = current.copy(
+                        displayName = displayNameText.trim().ifBlank { current.displayName },
                         enabled = enabled,
-                        exchangeRatePerBcp = rateText.toDoubleOrNull() ?: current.exchangeRatePerBcp,
-                        feePercent = feeText.toDoubleOrNull() ?: current.feePercent,
-                        minBcp = minText.toLongOrNull() ?: current.minBcp,
-                        maxBcp = maxText.toLongOrNull() ?: current.maxBcp
+                        complianceNote = noteText.trim(),
+                        hint = hintText.trim().ifBlank { current.hint },
+                        exchangeRatePerBcp = parsedRate,
+                        feePercent = parsedFee,
+                        minBcp = parsedMin,
+                        maxBcp = parsedMax
                     )
                     rules = updated
                     onSave(WithdrawalSettingsPayload(methods = updated))
@@ -211,14 +248,14 @@ fun AdminAppAndCmsSection(
                 Spacer(Modifier.width(12.dp))
                 SectionHeader(
                     title = "App Config & Maintenance",
-                    subtitle = "Global feature gates, maintenance mode & brand accent preset",
+                    subtitle = "Feature toggles, maintenance mode & theme",
                     modifier = Modifier.weight(1f)
                 )
             }
             Spacer(Modifier.height(10.dp))
             Arena3dToggleRow(
                 title = "Maintenance Mode",
-                subtitle = "Blocks student users cleanly; Admins retain full access",
+                subtitle = "Blocks users; Admins retain full access",
                 icon = Icons.Filled.Build,
                 accentColor = CoralDanger,
                 checked = maintenanceMode,
@@ -297,7 +334,38 @@ fun AdminAppAndCmsSection(
                 }.toMap()
             )
         }
-        val pageKeys = remember { listOf("home", "earn", "ludo", "wallet", "referral", "profile") }
+        var navOrderState by remember(cmsConfig) {
+            mutableStateOf(
+                cmsConfig.navOrder.ifEmpty { listOf("home", "earn", "ludo", "wallet", "profile") }
+            )
+        }
+        var customPages by remember(cmsConfig) { mutableStateOf(cmsConfig.customPages) }
+        var supportEmail by remember(cmsConfig) { mutableStateOf(cmsConfig.supportEmail) }
+        var supportSubtitle by remember(cmsConfig) { mutableStateOf(cmsConfig.supportSubtitle) }
+        var termsText by remember(cmsConfig) { mutableStateOf(cmsConfig.termsText) }
+        var privacyText by remember(cmsConfig) { mutableStateOf(cmsConfig.privacyText) }
+        var faqItems by remember(cmsConfig) { mutableStateOf(cmsConfig.faqItems) }
+
+        fun saveAllCms(
+            pages: Map<String, CmsPageConfig> = pagesState,
+            custom: List<CustomCmsPage> = customPages,
+            navOrder: List<String> = navOrderState
+        ) {
+            onSaveCmsConfig(
+                cmsConfig.copy(
+                    pages = pages,
+                    customPages = custom,
+                    navOrder = navOrder,
+                    supportEmail = supportEmail.trim(),
+                    supportSubtitle = supportSubtitle.trim(),
+                    termsText = termsText.trim(),
+                    privacyText = privacyText.trim(),
+                    faqItems = faqItems
+                )
+            )
+        }
+
+        val pageKeys = remember { listOf("home", "earn", "tasks", "ludo", "wallet", "referral", "profile") }
         var selectedPageKey by remember { mutableStateOf("home") }
         val activePage = pagesState[selectedPageKey] ?: CmsPageConfig(pageKey = selectedPageKey, title = selectedPageKey)
 
@@ -310,21 +378,57 @@ fun AdminAppAndCmsSection(
         var pBannerSub by remember(selectedPageKey, activePage) { mutableStateOf(activePage.bannerSubtitle) }
         var pEnabled by remember(selectedPageKey, activePage) { mutableStateOf(activePage.enabled) }
 
-        var supportEmail by remember(cmsConfig) { mutableStateOf(cmsConfig.supportEmail) }
-        var supportSubtitle by remember(cmsConfig) { mutableStateOf(cmsConfig.supportSubtitle) }
-        var termsText by remember(cmsConfig) { mutableStateOf(cmsConfig.termsText) }
-        var privacyText by remember(cmsConfig) { mutableStateOf(cmsConfig.privacyText) }
-        var faqItems by remember(cmsConfig) { mutableStateOf(cmsConfig.faqItems) }
-
         Arena3dCard(accentColor = IndigoAccent, contentPadding = PaddingValues(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Arena3dIconBadge(icon = Icons.Filled.Web, accent = IndigoAccent, contentDescription = null)
                 Spacer(Modifier.width(12.dp))
                 SectionHeader(
                     title = "User Panel Page CMS",
-                    subtitle = "Edit live headings, banners, button labels & visibility per screen",
+                    subtitle = "Edit titles, headings, buttons & tab order",
                     modifier = Modifier.weight(1f)
                 )
+            }
+            Spacer(Modifier.height(10.dp))
+            Text("Bottom Navigation Order", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(6.dp))
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(navOrderState.size) { index ->
+                    val navKey = navOrderState[index]
+                    Arena3dCard(
+                        accentColor = IndigoAccent,
+                        elevation = 2.dp,
+                        cornerRadius = 12.dp,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (index > 0) {
+                                IconButton(onClick = {
+                                    val mutable = navOrderState.toMutableList()
+                                    val moved = mutable.removeAt(index)
+                                    mutable.add(index - 1, moved)
+                                    navOrderState = mutable
+                                }) {
+                                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "Move $navKey left")
+                                }
+                            }
+                            Text(
+                                text = (pagesState[navKey]?.title ?: navKey).ifBlank { navKey },
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            if (index < navOrderState.lastIndex) {
+                                IconButton(onClick = {
+                                    val mutable = navOrderState.toMutableList()
+                                    val moved = mutable.removeAt(index)
+                                    mutable.add(index + 1, moved)
+                                    navOrderState = mutable
+                                }) {
+                                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "Move $navKey right")
+                                }
+                            }
+                        }
+                    }
+                }
             }
             Spacer(Modifier.height(10.dp))
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -373,16 +477,7 @@ fun AdminAppAndCmsSection(
                         enabled = pEnabled
                     )
                     pagesState = updatedMap
-                    onSaveCmsConfig(
-                        cmsConfig.copy(
-                            pages = updatedMap,
-                            supportEmail = supportEmail.trim(),
-                            supportSubtitle = supportSubtitle.trim(),
-                            termsText = termsText.trim(),
-                            privacyText = privacyText.trim(),
-                            faqItems = faqItems
-                        )
-                    )
+                    saveAllCms(pages = updatedMap)
                 },
                 containerColor = IndigoAccent,
                 contentColor = Color.White,
@@ -395,14 +490,14 @@ fun AdminAppAndCmsSection(
         }
 
         // 3. Custom Pages CRUD
-        var customPages by remember(cmsConfig) { mutableStateOf(cmsConfig.customPages) }
         var editCustomId by remember { mutableStateOf<String?>(null) }
-        var cpTitle by remember(editCustomId) { mutableStateOf(customPages.firstOrNull { it.id == editCustomId }?.title ?: "") }
-        var cpHeading by remember(editCustomId) { mutableStateOf(customPages.firstOrNull { it.id == editCustomId }?.heading ?: "") }
-        var cpBody by remember(editCustomId) { mutableStateOf(customPages.firstOrNull { it.id == editCustomId }?.body ?: "") }
-        var cpBtn by remember(editCustomId) { mutableStateOf(customPages.firstOrNull { it.id == editCustomId }?.buttonLabel ?: "Explore") }
-        var cpRoute by remember(editCustomId) { mutableStateOf(customPages.firstOrNull { it.id == editCustomId }?.targetRoute ?: "earn") }
-        var cpShowInNav by remember(editCustomId) { mutableStateOf(customPages.firstOrNull { it.id == editCustomId }?.showInNav ?: true) }
+        val editCustomItem = remember(editCustomId, customPages) { customPages.firstOrNull { it.id == editCustomId } }
+        var cpTitle by remember(editCustomId, editCustomItem) { mutableStateOf(editCustomItem?.title ?: "") }
+        var cpHeading by remember(editCustomId, editCustomItem) { mutableStateOf(editCustomItem?.heading ?: "") }
+        var cpBody by remember(editCustomId, editCustomItem) { mutableStateOf(editCustomItem?.body ?: "") }
+        var cpBtn by remember(editCustomId, editCustomItem) { mutableStateOf(editCustomItem?.buttonLabel ?: "Explore") }
+        var cpRoute by remember(editCustomId, editCustomItem) { mutableStateOf(editCustomItem?.targetRoute ?: "earn") }
+        var cpShowInNav by remember(editCustomId, editCustomItem) { mutableStateOf(editCustomItem?.showInNav ?: true) }
 
         Arena3dCard(accentColor = GoldAccent, contentPadding = PaddingValues(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -410,7 +505,7 @@ fun AdminAppAndCmsSection(
                 Spacer(Modifier.width(12.dp))
                 SectionHeader(
                     title = if (editCustomId == null) "Custom User Panel Pages (${customPages.size})" else "Edit Custom Page",
-                    subtitle = "Create dynamic promo, campus info, or announcement pages",
+                    subtitle = "Create info, promo, or guide pages",
                     actionText = if (editCustomId != null) "Cancel" else null,
                     onActionClick = if (editCustomId != null) { { editCustomId = null } } else null,
                     modifier = Modifier.weight(1f)
@@ -427,7 +522,7 @@ fun AdminAppAndCmsSection(
             Arena3dTextField(value = cpBody, onValueChange = { cpBody = it }, label = "Page Content Body", singleLine = false, minLines = 3)
             Spacer(Modifier.height(8.dp))
             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                items(listOf("home", "earn", "ludo", "wallet", "referral", "support")) { route ->
+                items(listOf("home", "earn", "tasks", "ludo", "wallet", "referral", "support")) { route ->
                     Arena3dPillTab(
                         selected = cpRoute == route,
                         label = "Route: $route",
@@ -453,7 +548,7 @@ fun AdminAppAndCmsSection(
                         targetRoute = cpRoute,
                         showInNav = cpShowInNav,
                         enabled = true,
-                        displayOrder = customPages.size
+                        displayOrder = editCustomItem?.displayOrder ?: customPages.size
                     )
                     val updated = if (editCustomId == null) customPages + draft else customPages.map { if (it.id == editCustomId) draft else it }
                     customPages = updated
@@ -461,7 +556,8 @@ fun AdminAppAndCmsSection(
                     cpTitle = ""
                     cpHeading = ""
                     cpBody = ""
-                    onSaveCmsConfig(cmsConfig.copy(pages = pagesState, customPages = updated))
+                    cpBtn = "Explore"
+                    saveAllCms(custom = updated)
                 },
                 containerColor = GoldAccent,
                 contentColor = Color.White,
@@ -490,9 +586,10 @@ fun AdminAppAndCmsSection(
                                     filled = false,
                                     containerColor = CoralDanger,
                                     onClick = {
+                                        if (editCustomId == cp.id) editCustomId = null
                                         val updated = customPages.filterNot { it.id == cp.id }
                                         customPages = updated
-                                        onSaveCmsConfig(cmsConfig.copy(pages = pagesState, customPages = updated))
+                                        saveAllCms(custom = updated)
                                     }
                                 )
                             }
@@ -511,8 +608,8 @@ fun AdminAppAndCmsSection(
                 Arena3dIconBadge(icon = Icons.Filled.HelpOutline, accent = EmeraldPrimary, contentDescription = null)
                 Spacer(Modifier.width(12.dp))
                 SectionHeader(
-                    title = "Support, FAQs & Legal Copy",
-                    subtitle = "Live-synced to Profile Legal dialogs & Support screen",
+                    title = "Support, FAQs & Legal",
+                    subtitle = "Synced to Profile & Support screens",
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -564,19 +661,7 @@ fun AdminAppAndCmsSection(
             Spacer(Modifier.height(12.dp))
             Tactile3dButton(
                 text = "Save Support, FAQ & Legal",
-                onClick = {
-                    onSaveCmsConfig(
-                        cmsConfig.copy(
-                            pages = pagesState,
-                            customPages = customPages,
-                            supportEmail = supportEmail.trim(),
-                            supportSubtitle = supportSubtitle.trim(),
-                            termsText = termsText.trim(),
-                            privacyText = privacyText.trim(),
-                            faqItems = faqItems
-                        )
-                    )
-                },
+                onClick = { saveAllCms() },
                 containerColor = EmeraldPrimary,
                 contentColor = Color.White,
                 skirtColor = com.example.ui.theme.EmeraldSkirt,

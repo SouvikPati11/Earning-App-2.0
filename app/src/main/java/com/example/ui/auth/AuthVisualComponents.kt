@@ -87,8 +87,7 @@ import com.example.ui.theme.GoogleLogoBlue
 import com.example.ui.theme.GoogleLogoGreen
 import com.example.ui.theme.GoogleLogoRed
 import com.example.ui.theme.GoogleLogoYellow
-import com.example.ui.theme.PlusJakartaSansFontFamily
-import com.example.ui.theme.SpaceGroteskFontFamily
+import com.example.ui.theme.InterFontFamily
 
 @Composable
 internal fun AuthBrandHeader(
@@ -206,7 +205,7 @@ internal fun AuthBrandHeader(
         Column(horizontalAlignment = Alignment.Start) {
             Text(
                 text = stringResource(R.string.auth_brand_bcp),
-                fontFamily = SpaceGroteskFontFamily,
+                fontFamily = InterFontFamily,
                 fontWeight = FontWeight.ExtraBold,
                 fontStyle = FontStyle.Italic,
                 fontSize = 36.sp,
@@ -230,7 +229,7 @@ internal fun AuthBrandHeader(
             ) {
                 Text(
                     text = stringResource(R.string.auth_brand_arena),
-                    fontFamily = SpaceGroteskFontFamily,
+                    fontFamily = InterFontFamily,
                     fontWeight = FontWeight.Bold,
                     fontStyle = FontStyle.Italic,
                     fontSize = 20.sp,
@@ -260,7 +259,7 @@ internal fun AuthHeadlineBlock(
         ) {
             Text(
                 text = stringResource(R.string.auth_headline_prefix),
-                fontFamily = SpaceGroteskFontFamily,
+                fontFamily = InterFontFamily,
                 fontWeight = FontWeight.Bold,
                 fontSize = 24.sp,
                 lineHeight = 30.sp,
@@ -270,7 +269,7 @@ internal fun AuthHeadlineBlock(
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(
                     text = stringResource(R.string.auth_headline_highlight),
-                    fontFamily = SpaceGroteskFontFamily,
+                    fontFamily = InterFontFamily,
                     fontWeight = FontWeight.Bold,
                     fontSize = 24.sp,
                     lineHeight = 30.sp,
@@ -306,7 +305,7 @@ internal fun AuthHeadlineBlock(
 
         Text(
             text = stringResource(R.string.auth_subheadline),
-            fontFamily = PlusJakartaSansFontFamily,
+            fontFamily = InterFontFamily,
             fontWeight = FontWeight.Medium,
             fontSize = 13.sp,
             lineHeight = 18.sp,
@@ -429,7 +428,7 @@ internal fun AuthHeroStage(
                 ) {
                     Text(
                         text = stringResource(R.string.auth_badge_earn_more),
-                        fontFamily = SpaceGroteskFontFamily,
+                        fontFamily = InterFontFamily,
                         fontWeight = FontWeight.Bold,
                         fontSize = 13.sp,
                         lineHeight = 15.sp,
@@ -476,7 +475,7 @@ internal fun AuthHeroStage(
                 )
                 Text(
                     text = stringResource(R.string.auth_badge_play_win),
-                    fontFamily = SpaceGroteskFontFamily,
+                    fontFamily = InterFontFamily,
                     fontWeight = FontWeight.Bold,
                     fontSize = 13.sp,
                     lineHeight = 15.sp,
@@ -636,7 +635,7 @@ internal fun GoogleContinuePillButton(
 
                 Text(
                     text = text,
-                    fontFamily = PlusJakartaSansFontFamily,
+                    fontFamily = InterFontFamily,
                     fontWeight = FontWeight.Bold,
                     fontSize = 16.sp,
                     lineHeight = 20.sp,
@@ -825,7 +824,7 @@ internal fun AuthFooterBanner(modifier: Modifier = Modifier) {
             Spacer(Modifier.height(4.dp))
             Text(
                 text = stringResource(R.string.app_name),
-                fontFamily = SpaceGroteskFontFamily,
+                fontFamily = InterFontFamily,
                 fontWeight = FontWeight.Bold,
                 fontStyle = FontStyle.Italic,
                 fontSize = 16.sp,
@@ -845,7 +844,7 @@ internal fun AuthFooterBanner(modifier: Modifier = Modifier) {
                 )
                 Text(
                     text = stringResource(R.string.auth_footer_tagline),
-                    fontFamily = PlusJakartaSansFontFamily,
+                    fontFamily = InterFontFamily,
                     fontWeight = FontWeight.Medium,
                     fontSize = 11.sp,
                     lineHeight = 14.sp,

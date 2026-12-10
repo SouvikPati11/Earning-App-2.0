@@ -3,7 +3,6 @@ package com.example.core
 import android.app.Activity
 import android.content.Context
 import android.util.Log
-import com.example.BuildConfig
 import com.google.android.gms.ads.AdError
 import com.google.android.gms.ads.AdRequest
 import com.google.android.gms.ads.FullScreenContentCallback
@@ -31,31 +30,48 @@ sealed interface AdLoadState {
 
 /**
  * Policy-compliant Google AdMob Rewarded & Interstitial Ad Manager.
- * Uses Google's official sample Ad Unit IDs in debug builds and admin-configured
- * production IDs in release builds. Rewarded Ads only grant non-cashable in-app BCP
- * and attach Server-Side Verification (SSV) custom claim metadata.
+ * Uses Admin-configured unit IDs whenever provided and test mode is off;
+ * falls back to Google's official sample test IDs when test mode is enabled or IDs are blank.
  */
 class AdMobManager(private val context: Context) {
 
     private var rewardedAd: RewardedAd? = null
+    private var loadedRewardedUnitId: String = ""
     private var interstitialAd: InterstitialAd? = null
+    private var loadedInterstitialUnitId: String = ""
 
     private val _rewardedState = MutableStateFlow<AdLoadState>(AdLoadState.Idle)
     val rewardedState: StateFlow<AdLoadState> = _rewardedState.asStateFlow()
 
-    fun resolveBannerUnitId(configuredId: String): String =
-        if (BuildConfig.DEBUG || configuredId.isBlank()) TEST_BANNER_ID else configuredId
+    fun resolveBannerUnitId(configuredId: String, useTestIds: Boolean = false): String {
+        val trimmed = configuredId.trim()
+        return if (useTestIds || trimmed.isBlank()) TEST_BANNER_ID else trimmed
+    }
 
-    fun resolveRewardedUnitId(configuredId: String): String =
-        if (BuildConfig.DEBUG || configuredId.isBlank()) TEST_REWARDED_ID else configuredId
+    fun resolveRewardedUnitId(configuredId: String, useTestIds: Boolean = false): String {
+        val trimmed = configuredId.trim()
+        return if (useTestIds || trimmed.isBlank()) TEST_REWARDED_ID else trimmed
+    }
 
-    fun resolveInterstitialUnitId(configuredId: String): String =
-        if (BuildConfig.DEBUG || configuredId.isBlank()) TEST_INTERSTITIAL_ID else configuredId
+    fun resolveInterstitialUnitId(configuredId: String, useTestIds: Boolean = false): String {
+        val trimmed = configuredId.trim()
+        return if (useTestIds || trimmed.isBlank()) TEST_INTERSTITIAL_ID else trimmed
+    }
 
-    fun loadRewardedAd(configuredUnitId: String, forceReload: Boolean = false) {
-        if (!forceReload && (_rewardedState.value is AdLoadState.Loading || rewardedAd != null)) return
-        if (forceReload) rewardedAd = null
-        val unitId = resolveRewardedUnitId(configuredUnitId)
+    fun loadRewardedAd(
+        configuredUnitId: String,
+        forceReload: Boolean = false,
+        useTestIds: Boolean = false
+    ) {
+        val unitId = resolveRewardedUnitId(configuredUnitId, useTestIds)
+        val unitChanged = loadedRewardedUnitId.isNotBlank() && loadedRewardedUnitId != unitId
+        if (!forceReload && !unitChanged && (_rewardedState.value is AdLoadState.Loading || rewardedAd != null)) {
+            return
+        }
+        if (forceReload || unitChanged) {
+            rewardedAd = null
+        }
+        loadedRewardedUnitId = unitId
         _rewardedState.value = AdLoadState.Loading
 
         RewardedAd.load(
@@ -70,7 +86,7 @@ class AdMobManager(private val context: Context) {
 
                 override fun onAdFailedToLoad(error: LoadAdError) {
                     rewardedAd = null
-                    Log.w(TAG, "Rewarded ad failed to load: ${error.message}")
+                    Log.w(TAG, "Rewarded ad failed to load ($unitId): ${error.message}")
                     _rewardedState.value = AdLoadState.Failed(error.message)
                 }
             }
@@ -81,22 +97,22 @@ class AdMobManager(private val context: Context) {
         activity: Activity,
         userId: String,
         configuredUnitId: String,
+        useTestIds: Boolean = false,
         onEarnedReward: (resolvedUnitId: String, claimId: String) -> Unit,
         onDismissedWithoutReward: () -> Unit,
         onFailedToShow: (String) -> Unit
     ) {
         val ad = rewardedAd
         if (ad == null) {
-            onFailedToShow("Rewarded ad is still loading or unavailable. Please tap Reload Ad.")
-            loadRewardedAd(configuredUnitId)
+            onFailedToShow("Rewarded ad is loading or unavailable. Please tap Retry.")
+            loadRewardedAd(configuredUnitId, forceReload = true, useTestIds = useTestIds)
             return
         }
 
-        val resolvedUnitId = resolveRewardedUnitId(configuredUnitId)
+        val resolvedUnitId = resolveRewardedUnitId(configuredUnitId, useTestIds)
         val dateKey = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
         val claimId = "ad_${userId}_${dateKey}_${UUID.randomUUID().toString().replace("-", "").take(12)}"
 
-        // Attach AdMob Server-Side Verification metadata for tamper-resistant verification
         val ssvOptions = ServerSideVerificationOptions.Builder()
             .setUserId(userId)
             .setCustomData(claimId)
@@ -108,7 +124,7 @@ class AdMobManager(private val context: Context) {
             override fun onAdDismissedFullScreenContent() {
                 rewardedAd = null
                 _rewardedState.value = AdLoadState.Idle
-                loadRewardedAd(configuredUnitId)
+                loadRewardedAd(configuredUnitId, forceReload = true, useTestIds = useTestIds)
                 if (!earnedGuard.get()) {
                     onDismissedWithoutReward()
                 }
@@ -117,7 +133,7 @@ class AdMobManager(private val context: Context) {
             override fun onAdFailedToShowFullScreenContent(error: AdError) {
                 rewardedAd = null
                 _rewardedState.value = AdLoadState.Failed(error.message)
-                loadRewardedAd(configuredUnitId)
+                loadRewardedAd(configuredUnitId, forceReload = true, useTestIds = useTestIds)
                 onFailedToShow(error.message)
             }
         }
@@ -129,9 +145,10 @@ class AdMobManager(private val context: Context) {
         }
     }
 
-    fun loadInterstitialAd(configuredUnitId: String) {
-        if (interstitialAd != null) return
-        val unitId = resolveInterstitialUnitId(configuredUnitId)
+    fun loadInterstitialAd(configuredUnitId: String, useTestIds: Boolean = false) {
+        val unitId = resolveInterstitialUnitId(configuredUnitId, useTestIds)
+        if (interstitialAd != null && loadedInterstitialUnitId == unitId) return
+        loadedInterstitialUnitId = unitId
         InterstitialAd.load(
             context,
             unitId,
@@ -149,15 +166,19 @@ class AdMobManager(private val context: Context) {
         )
     }
 
-    fun showInterstitialIfReady(activity: Activity, configuredUnitId: String) {
+    fun showInterstitialIfReady(
+        activity: Activity,
+        configuredUnitId: String,
+        useTestIds: Boolean = false
+    ) {
         val ad = interstitialAd ?: run {
-            loadInterstitialAd(configuredUnitId)
+            loadInterstitialAd(configuredUnitId, useTestIds)
             return
         }
         ad.fullScreenContentCallback = object : FullScreenContentCallback() {
             override fun onAdDismissedFullScreenContent() {
                 interstitialAd = null
-                loadInterstitialAd(configuredUnitId)
+                loadInterstitialAd(configuredUnitId, useTestIds)
             }
 
             override fun onAdFailedToShowFullScreenContent(error: AdError) {
@@ -169,7 +190,6 @@ class AdMobManager(private val context: Context) {
 
     companion object {
         private const val TAG = "AdMobManager"
-        // Google official sample AdMob test Ad Unit IDs (used only in debug / unconfigured mode)
         const val TEST_BANNER_ID = "ca-app-pub-3940256099942544/6300978111"
         const val TEST_REWARDED_ID = "ca-app-pub-3940256099942544/5224354917"
         const val TEST_INTERSTITIAL_ID = "ca-app-pub-3940256099942544/1033173712"

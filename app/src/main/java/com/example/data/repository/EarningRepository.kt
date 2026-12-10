@@ -294,8 +294,9 @@ class EarningRepository(
         val backendApi = BackendClientProvider.createOrNull(auth)
         if (backendApi != null) {
             return try {
+                val payload = if (!verifiedAdClaimId.isNullOrBlank()) mapOf("adClaimId" to verifiedAdClaimId) else emptyMap()
                 val resp = backendApi.claimDailyCheckin(
-                    IdempotentActionRequest(idempotencyKey = safeKey)
+                    IdempotentActionRequest(idempotencyKey = safeKey, payload = payload)
                 )
                 val body = resp.body()
                 if (resp.isSuccessful && body?.success == true) {
@@ -337,8 +338,10 @@ class EarningRepository(
             dailyBudgetBcp = config?.dailyBudgetBcp ?: 1000L
         )
         val eligible = config?.withdrawableEligible ?: false
+        val safeClaimId = verifiedAdClaimId?.takeIf { it.isNotBlank() }?.let { WalletLedgerPolicy.sanitizeKey(it) }
 
         val checkinRef = db.collection("users").document(uid).collection("checkins").document(dateKey)
+        val adClaimRef = safeClaimId?.let { db.collection("users").document(uid).collection("ad_claims").document(it) }
         val txRef = db.collection("transactions").document(WalletLedgerPolicy.txDocId(safeKey))
         val walletRef = db.collection("wallets").document(uid)
         val userRef = db.collection("users").document(uid)
@@ -346,12 +349,29 @@ class EarningRepository(
         return try {
             db.runTransaction { tx ->
                 val checkinSnap = tx.get(checkinRef)
+                val adClaimSnap = adClaimRef?.let { tx.get(it) }
                 val txSnap = tx.get(txRef)
                 val walletSnap = tx.get(walletRef)
                 val userSnap = tx.get(userRef)
 
                 if (checkinSnap.exists() || txSnap.exists()) {
                     throw IllegalStateException("Today's check-in has already been claimed.")
+                }
+                if (adClaimSnap != null && adClaimSnap.exists()) {
+                    throw IllegalStateException("Rewarded ad claim was already redeemed.")
+                }
+
+                if (adClaimRef != null && safeClaimId != null) {
+                    tx.set(
+                        adClaimRef,
+                        mapOf(
+                            "userId" to uid,
+                            "claimId" to safeClaimId,
+                            "featureKey" to "daily_checkin",
+                            "rewardBcp" to reward,
+                            "createdAt" to FieldValue.serverTimestamp()
+                        )
+                    )
                 }
 
                 tx.set(
@@ -427,7 +447,8 @@ class EarningRepository(
         val backendApi = BackendClientProvider.createOrNull(auth)
         if (backendApi != null) {
             return try {
-                val resp = backendApi.playScratchCard(IdempotentActionRequest(idempotencyKey = idempotencyKey))
+                val payload = if (!verifiedAdClaimId.isNullOrBlank()) mapOf("adClaimId" to verifiedAdClaimId) else emptyMap()
+                val resp = backendApi.playScratchCard(IdempotentActionRequest(idempotencyKey = idempotencyKey, payload = payload))
                 val body = resp.body()
                 if (resp.isSuccessful && body?.success == true) {
                     Result.success(
@@ -454,8 +475,10 @@ class EarningRepository(
         val scratchCfg = RewardEngineLogic.parseScratchConfig(config?.optionsJson, json)
         val picked = RewardEngineLogic.selectScratchPrize(scratchCfg, secureRandom.nextDouble()).coerceIn(0L, 1000L)
         val eligible = config?.withdrawableEligible ?: false
+        val safeClaimId = verifiedAdClaimId?.takeIf { it.isNotBlank() }?.let { WalletLedgerPolicy.sanitizeKey(it) }
 
         val sessionRef = db.collection("users").document(uid).collection("scratch_sessions").document(idempotencyKey)
+        val adClaimRef = safeClaimId?.let { db.collection("users").document(uid).collection("ad_claims").document(it) }
         val txRef = db.collection("transactions").document(WalletLedgerPolicy.txDocId(idempotencyKey))
         val walletRef = db.collection("wallets").document(uid)
         val userRef = db.collection("users").document(uid)
@@ -463,12 +486,29 @@ class EarningRepository(
         return try {
             db.runTransaction { tx ->
                 val sessionSnap = tx.get(sessionRef)
+                val adClaimSnap = adClaimRef?.let { tx.get(it) }
                 val txSnap = tx.get(txRef)
                 val walletSnap = tx.get(walletRef)
                 val userSnap = tx.get(userRef)
 
                 if (sessionSnap.exists() || txSnap.exists()) {
                     throw IllegalStateException("Duplicate scratch session blocked.")
+                }
+                if (adClaimSnap != null && adClaimSnap.exists()) {
+                    throw IllegalStateException("Rewarded ad claim was already redeemed.")
+                }
+
+                if (adClaimRef != null && safeClaimId != null) {
+                    tx.set(
+                        adClaimRef,
+                        mapOf(
+                            "userId" to uid,
+                            "claimId" to safeClaimId,
+                            "featureKey" to "scratch_card",
+                            "rewardBcp" to picked,
+                            "createdAt" to FieldValue.serverTimestamp()
+                        )
+                    )
                 }
 
                 tx.set(
@@ -604,7 +644,9 @@ class EarningRepository(
         val chosen = outcome.segment
         val chosenIdx = outcome.enabledIndex.toLong()
         val eligible = config?.withdrawableEligible ?: false
+        val safeClaimId = verifiedAdClaimId?.takeIf { it.isNotBlank() }?.let { WalletLedgerPolicy.sanitizeKey(it) }
         val sessionRef = db.collection("users").document(uid).collection("spin_sessions").document(idempotencyKey)
+        val adClaimRef = safeClaimId?.let { db.collection("users").document(uid).collection("ad_claims").document(it) }
         val txRef = db.collection("transactions").document(WalletLedgerPolicy.txDocId(idempotencyKey))
         val walletRef = db.collection("wallets").document(uid)
         val userRef = db.collection("users").document(uid)
@@ -613,6 +655,7 @@ class EarningRepository(
         return try {
             db.runTransaction { tx ->
                 val sessionSnap = tx.get(sessionRef)
+                val adClaimSnap = adClaimRef?.let { tx.get(it) }
                 val txSnap = tx.get(txRef)
                 val walletSnap = tx.get(walletRef)
                 val userSnap = tx.get(userRef)
@@ -621,6 +664,9 @@ class EarningRepository(
                 if (sessionSnap.exists() || txSnap.exists()) {
                     throw IllegalStateException("Duplicate spin session blocked.")
                 }
+                if (adClaimSnap != null && adClaimSnap.exists()) {
+                    throw IllegalStateException("Rewarded ad claim was already redeemed.")
+                }
 
                 if (spinCooldownSnap != null && spinCooldownSnap.exists() && cooldownConfig.spinCooldownEnabled) {
                     val existingUntil = spinCooldownSnap.getLong("cooldownUntilMillis") ?: 0L
@@ -628,6 +674,19 @@ class EarningRepository(
                         val remSec = ((existingUntil - nowServerMillis) + 999L) / 1000L
                         throw IllegalStateException("Spin Ad cooldown active. Wait ${AdCooldownPolicy.formatCooldownSeconds(remSec)}.")
                     }
+                }
+
+                if (adClaimRef != null && safeClaimId != null) {
+                    tx.set(
+                        adClaimRef,
+                        mapOf(
+                            "userId" to uid,
+                            "claimId" to safeClaimId,
+                            "featureKey" to "spin_wheel",
+                            "rewardBcp" to chosen.rewardBcp,
+                            "createdAt" to FieldValue.serverTimestamp()
+                        )
+                    )
                 }
 
                 tx.set(
@@ -799,6 +858,7 @@ class EarningRepository(
 
         val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
         val adRef = db.collection("users").document(uid).collection("ad_rewards").document(safeKey)
+        val adClaimRef = db.collection("users").document(uid).collection("ad_claims").document(safeKey)
         val cooldownRef = db.collection("users").document(uid).collection("ad_cooldowns").document("watch_ad")
         val txRef = db.collection("transactions").document(WalletLedgerPolicy.txDocId(safeKey))
         val walletRef = db.collection("wallets").document(uid)
@@ -808,6 +868,7 @@ class EarningRepository(
         return try {
             db.runTransaction { tx ->
                 val adSnap = tx.get(adRef)
+                val adClaimSnap = tx.get(adClaimRef)
                 val txSnap = tx.get(txRef)
                 val cooldownSnap = tx.get(cooldownRef)
                 val walletSnap = tx.get(walletRef)
@@ -815,6 +876,9 @@ class EarningRepository(
 
                 if (adSnap.exists() && txSnap.exists()) {
                     return@runTransaction adSnap.getLong("rewardBcp") ?: safeReward
+                }
+                if (adClaimSnap.exists() && !adSnap.exists()) {
+                    throw IllegalStateException("Rewarded ad claim was already redeemed.")
                 }
 
                 if (cooldownSnap.exists() && cooldownConfig.watchAdCooldownEnabled) {
@@ -835,6 +899,19 @@ class EarningRepository(
                     tiers = cooldownConfig.watchAdTiers
                 )
                 val cooldownUntil = if (cooldownSec > 0L) nowServerMillis + cooldownSec * 1000L else 0L
+
+                if (!adClaimSnap.exists()) {
+                    tx.set(
+                        adClaimRef,
+                        mapOf(
+                            "userId" to uid,
+                            "claimId" to safeKey,
+                            "featureKey" to "watch_ad",
+                            "rewardBcp" to safeReward,
+                            "createdAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
 
                 if (!adSnap.exists()) {
                     tx.set(

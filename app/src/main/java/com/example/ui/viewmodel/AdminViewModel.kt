@@ -8,6 +8,7 @@ import com.example.data.model.AdCooldownConfigPayload
 import com.example.data.model.AdMobSettingsPayload
 import com.example.data.model.AdminRole
 import com.example.data.model.AdminRoleType
+import com.example.data.model.Announcement
 import com.example.data.model.AppConfigPayload
 import com.example.data.model.AuditLog
 import com.example.data.model.BcpWallet
@@ -95,6 +96,14 @@ class AdminViewModel(
         .catch { unwrapFirestoreError(it); emit(emptyList()) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
+    val announcements: StateFlow<List<Announcement>> = repo.observeAllAnnouncements()
+        .catch { unwrapFirestoreError(it); emit(emptyList()) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val campaigns: StateFlow<List<Campaign>> = repo.observeAllCampaigns()
+        .catch { unwrapFirestoreError(it); emit(emptyList()) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
     val adMobSettings: StateFlow<AdMobSettingsPayload> = repo.observeAdMobSettings()
         .catch { unwrapFirestoreError(it); emit(AdMobSettingsPayload()) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), AdMobSettingsPayload())
@@ -143,6 +152,12 @@ class AdminViewModel(
         repo.updateUserStatus(userId, status, reason)
             .onSuccess { _adminEvents.tryEmit("User status updated to ${status.name}") }
             .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Failed to update user") }
+    }
+
+    fun updateUserDisplayName(userId: String, displayName: String, reason: String) = viewModelScope.launch {
+        repo.updateUserDisplayName(userId, displayName, reason)
+            .onSuccess { _adminEvents.tryEmit("User display name updated.") }
+            .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Failed to update name") }
     }
 
     fun adjustWallet(userId: String, amount: Long, isCredit: Boolean, withdrawable: Boolean, reason: String) =
@@ -205,7 +220,7 @@ class AdminViewModel(
 
     fun saveAdMobSettings(settings: AdMobSettingsPayload) = viewModelScope.launch {
         repo.saveAdMobSettings(settings)
-            .onSuccess { _adminEvents.tryEmit("Ad mediation settings saved (non-cashable locked).") }
+            .onSuccess { _adminEvents.tryEmit("Ad mediation settings saved.") }
             .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Save failed.") }
     }
 
@@ -271,6 +286,18 @@ class AdminViewModel(
             .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Publish failed.") }
     }
 
+    fun toggleAnnouncementActive(announcementId: String, active: Boolean) = viewModelScope.launch {
+        repo.toggleAnnouncementActive(announcementId, active)
+            .onSuccess { _adminEvents.tryEmit(if (active) "Announcement activated." else "Announcement paused.") }
+            .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Update failed.") }
+    }
+
+    fun deleteAnnouncement(announcementId: String) = viewModelScope.launch {
+        repo.deleteAnnouncement(announcementId)
+            .onSuccess { _adminEvents.tryEmit("Announcement deleted.") }
+            .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Delete failed.") }
+    }
+
     fun replySupport(requestId: String, status: SupportStatus, reply: String) = viewModelScope.launch {
         repo.replySupportRequest(requestId, status, reply)
             .onSuccess { _adminEvents.tryEmit("Support ticket updated.") }
@@ -304,4 +331,16 @@ class AdminViewModel(
             ).onSuccess { _adminEvents.tryEmit("Campaign created.") }
                 .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Campaign error.") }
         }
+
+    fun toggleCampaignActive(campaignId: String, active: Boolean) = viewModelScope.launch {
+        repo.toggleCampaignActive(campaignId, active)
+            .onSuccess { _adminEvents.tryEmit(if (active) "Campaign activated." else "Campaign paused.") }
+            .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Update failed.") }
+    }
+
+    fun deleteCampaign(campaignId: String) = viewModelScope.launch {
+        repo.deleteCampaign(campaignId)
+            .onSuccess { _adminEvents.tryEmit("Campaign deleted.") }
+            .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Delete failed.") }
+    }
 }
