@@ -54,7 +54,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
 import com.example.R
 import com.example.data.model.BcpWallet
 import com.example.ui.theme.AuthGoldBright
@@ -65,22 +64,15 @@ import com.example.ui.theme.AuthRoyalBlueBright
 import com.example.ui.theme.AuthRoyalBlueDeep
 import com.example.ui.theme.EmeraldBright
 import com.example.ui.theme.EmeraldSkirt
-import com.example.ui.theme.GamePointsTeal
-import com.example.ui.theme.GamePointsTealBright
 import com.example.ui.theme.GoldAccent
-import com.example.ui.theme.IndigoAccentDark
 import com.example.ui.theme.PressedEmeraldInk
 import com.example.ui.theme.SpaceGroteskFontFamily
 import com.example.ui.theme.VaultHistoryTint
 import com.example.ui.theme.VaultMintGlow
 import com.example.ui.theme.VaultSubtleBlue
-import com.example.ui.theme.VaultTextLight
 import com.example.ui.theme.WalletNavyEnd
 import com.example.ui.theme.WalletNavyMid
 import com.example.ui.theme.WalletNavyStart
-import com.google.android.gms.ads.AdRequest
-import com.google.android.gms.ads.AdSize
-import com.google.android.gms.ads.AdView
 import com.google.firebase.Timestamp
 import java.text.NumberFormat
 import java.text.SimpleDateFormat
@@ -321,14 +313,14 @@ fun BcpWalletHeroCard(
                     Spacer(Modifier.width(12.dp))
                     Column {
                         Text(
-                            text = "BCP 3D VAULT",
+                            text = "BCP WALLET",
                             style = MaterialTheme.typography.labelMedium,
                             color = VaultSubtleBlue
                         )
                         Text(
-                            text = "Auditable Student Ledger",
+                            text = "Unified Student Balance",
                             style = MaterialTheme.typography.bodyMedium,
-                            color = Color.White.copy(alpha = 0.85f)
+                            color = Color.White.copy(alpha = 0.88f)
                         )
                     }
                 }
@@ -347,7 +339,7 @@ fun BcpWalletHeroCard(
                         }
                     }
                     StatusPill(
-                        text = "VERIFIED",
+                        text = "BCP POINTS",
                         containerColor = EmeraldBright.copy(alpha = 0.22f),
                         contentColor = VaultMintGlow
                     )
@@ -358,79 +350,21 @@ fun BcpWalletHeroCard(
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.Bottom
             ) {
-                Row(verticalAlignment = Alignment.Bottom) {
-                    Text(
-                        text = displayTotal,
-                        style = MaterialTheme.typography.displayLarge,
-                        color = Color.White,
-                        modifier = Modifier.testTag("wallet_total_balance")
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = "BCP",
-                        style = MaterialTheme.typography.titleLarge,
-                        color = GoldAccent,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(bottom = 6.dp)
-                    )
-                }
-
-                // Clearly separated Ludo Contest Game Points badge
-                Surface(
-                    color = GamePointsTeal.copy(alpha = 0.28f),
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.border(
-                        1.dp,
-                        GamePointsTealBright.copy(alpha = 0.48f),
-                        RoundedCornerShape(14.dp)
-                    )
-                ) {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                        horizontalAlignment = Alignment.End
-                    ) {
-                        Text(
-                            text = "CONTEST POINTS",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = GamePointsTealBright
-                        )
-                        Text(
-                            text = "${formatBcp(wallet.gamePointsBalance)} GP",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = Color.White,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.testTag("wallet_game_points_balance")
-                        )
-                    }
-                }
-            }
-
-            Spacer(Modifier.height(14.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                WalletMetricChip(
-                    label = "Withdrawable",
-                    value = "${formatBcp(wallet.eligibleBalance)} BCP",
-                    accent = EmeraldBright,
-                    modifier = Modifier.weight(1f)
+                Text(
+                    text = displayTotal,
+                    style = MaterialTheme.typography.displayLarge,
+                    color = Color.White,
+                    modifier = Modifier.testTag("wallet_total_balance")
                 )
-                WalletMetricChip(
-                    label = "In-App Bonus",
-                    value = "${formatBcp(wallet.nonCashableBalance)} BCP",
-                    accent = GoldAccent,
-                    modifier = Modifier.weight(1f)
-                )
-                WalletMetricChip(
-                    label = "Reserved",
-                    value = "${formatBcp(wallet.pendingReserved)} BCP",
-                    accent = IndigoAccentDark,
-                    modifier = Modifier.weight(1f)
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "BCP Points",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = GoldAccent,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(bottom = 7.dp)
                 )
             }
 
@@ -458,7 +392,7 @@ fun BcpWalletHeroCard(
                     icon = Icons.Filled.ArrowOutward,
                     onClick = onWithdrawClick,
                     accentColor = Color.White,
-                    containerColor = Color.White.copy(alpha = 0.14f),
+                    containerColor = WalletNavyMid,
                     contentColor = Color.White,
                     cornerRadius = 14.dp,
                     height = 46.dp,
@@ -467,39 +401,6 @@ fun BcpWalletHeroCard(
                         .testTag("hero_withdraw_button")
                 )
             }
-        }
-    }
-}
-
-@Composable
-private fun WalletMetricChip(
-    label: String,
-    value: String,
-    accent: Color,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        color = Color.White.copy(alpha = 0.10f),
-        shape = RoundedCornerShape(14.dp),
-        modifier = modifier.border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(14.dp))
-    ) {
-        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall,
-                color = VaultTextLight,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Spacer(Modifier.height(2.dp))
-            Text(
-                text = value,
-                style = MaterialTheme.typography.labelLarge,
-                color = accent,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
         }
     }
 }
@@ -677,37 +578,6 @@ fun EmptyStateCard(
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center
-            )
-        }
-    }
-}
-
-@Composable
-fun AdMobBannerBar(
-    unitId: String,
-    enabled: Boolean,
-    modifier: Modifier = Modifier
-) {
-    if (!enabled) return
-    Arena3dCard(
-        modifier = modifier,
-        cornerRadius = 16.dp,
-        elevation = 3.dp,
-        accentColor = MaterialTheme.colorScheme.primary,
-        contentPadding = PaddingValues(vertical = 4.dp, horizontal = 6.dp)
-    ) {
-        Box(
-            modifier = Modifier.fillMaxWidth(),
-            contentAlignment = Alignment.Center
-        ) {
-            AndroidView(
-                factory = { ctx ->
-                    AdView(ctx).apply {
-                        setAdSize(AdSize.BANNER)
-                        adUnitId = unitId
-                        loadAd(AdRequest.Builder().build())
-                    }
-                }
             )
         }
     }

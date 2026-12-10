@@ -170,10 +170,10 @@ object LudoEngine {
     fun gridCoordinate(seatIndex: Int, step: Int, tokenIdx: Int): Pair<Float, Float> {
         if (step == YARD) {
             val baseOrigins = listOf(
-                Pair(1.6f, 1.6f),  // Seat 0: Red (top-left)
-                Pair(10.6f, 1.6f), // Seat 1: Green (top-right)
-                Pair(10.6f, 10.6f),// Seat 2: Yellow (bottom-right)
-                Pair(1.6f, 10.6f)  // Seat 3: Blue (bottom-left)
+                Pair(1.4f, 1.4f),  // Seat 0: Red (top-left, centers at 1.9 / 3.7)
+                Pair(10.4f, 1.4f), // Seat 1: Green (top-right, centers at 10.9 / 12.7)
+                Pair(10.4f, 10.4f),// Seat 2: Yellow (bottom-right)
+                Pair(1.4f, 10.4f)  // Seat 3: Blue (bottom-left)
             )
             val (bx, by) = baseOrigins[seatIndex % 4]
             val dx = (tokenIdx % 2) * 1.8f
@@ -181,11 +181,12 @@ object LudoEngine {
             return Pair(bx + dx, by + dy)
         }
         if (step >= HOME_GOAL) {
+            val fan = (tokenIdx - 1.5f) * 0.24f
             return when (seatIndex % 4) {
-                0 -> Pair(6.5f, 7.0f)
-                1 -> Pair(7.0f, 6.5f)
-                2 -> Pair(7.5f, 7.0f)
-                else -> Pair(7.0f, 7.5f)
+                0 -> Pair(6.05f, 7.0f + fan)
+                1 -> Pair(7.0f + fan, 6.05f)
+                2 -> Pair(7.95f, 7.0f + fan)
+                else -> Pair(7.0f + fan, 7.95f)
             }
         }
         if (step > OUTER_LAST_STEP) {

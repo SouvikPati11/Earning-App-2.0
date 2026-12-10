@@ -98,7 +98,7 @@ private fun buildDarkScheme(preset: AccentThemePreset): ColorScheme = darkColorS
     tertiary = IndigoAccentDark,
     onTertiary = Color(0xFF0F172A),
     tertiaryContainer = IndigoContainerDark,
-    onTertiaryContainer = Color(0xFFC7D2FE),
+    onTertiaryContainer = Color(0xFFE0E7FF),
     error = CoralBright,
     onError = Color(0xFF2B030E),
     errorContainer = CoralContainerDark,
@@ -109,8 +109,13 @@ private fun buildDarkScheme(preset: AccentThemePreset): ColorScheme = darkColorS
     onSurface = DarkOnBackground,
     surfaceVariant = DarkSurfaceVariant,
     onSurfaceVariant = DarkOnSurfaceVariant,
+    surfaceContainerLowest = DarkBackground,
+    surfaceContainerLow = DarkSurface,
+    surfaceContainer = DarkSurfaceVariant,
     surfaceContainerHigh = DarkSurfaceElevated,
-    outline = DarkOutline
+    surfaceContainerHighest = Color(0xFF324261),
+    outline = DarkOutline,
+    outlineVariant = Color(0xFF334155)
 )
 
 private fun buildLightScheme(preset: AccentThemePreset): ColorScheme = lightColorScheme(
@@ -136,8 +141,13 @@ private fun buildLightScheme(preset: AccentThemePreset): ColorScheme = lightColo
     onSurface = LightOnBackground,
     surfaceVariant = LightSurfaceVariant,
     onSurfaceVariant = LightOnSurfaceVariant,
+    surfaceContainerLowest = LightSurface,
+    surfaceContainerLow = LightSurface,
+    surfaceContainer = LightSurfaceVariant,
     surfaceContainerHigh = LightSurfaceElevated,
-    outline = LightOutline
+    surfaceContainerHighest = Color(0xFFE2E8F0),
+    outline = LightOutline,
+    outlineVariant = LightOutlineStrong
 )
 
 val BcpShapes = Shapes(

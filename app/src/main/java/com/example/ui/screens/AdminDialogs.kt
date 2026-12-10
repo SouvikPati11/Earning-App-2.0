@@ -4,7 +4,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.KeyboardOptions
@@ -14,7 +13,6 @@ import androidx.compose.material.icons.filled.AddCircle
 import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.RemoveCircle
-import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -24,7 +22,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -45,9 +43,6 @@ import com.example.ui.theme.BrandBlueSkirt
 import com.example.ui.theme.CoralDanger
 import com.example.ui.theme.CoralSkirt
 import com.example.ui.theme.EmeraldPrimary
-import com.example.ui.theme.GamePointsSkirt
-import com.example.ui.theme.GamePointsTeal
-import com.example.ui.theme.GamePointsTealBright
 
 @Composable
 fun AdminInspectUserDialog(
@@ -68,22 +63,23 @@ fun AdminInspectUserDialog(
             Arena3dSecondaryButton(
                 text = "Close",
                 onClick = onDismiss,
-                modifier = Modifier.width(120.dp)
+                modifier = Modifier
+                    .width(120.dp)
+                    .testTag("admin_inspect_close_button")
             )
         }
     ) {
         if (userTransactions.isEmpty()) {
             EmptyStateCard(
                 title = "No Transactions Yet",
-                message = "User ledger entries will appear here once they earn or spend points."
+                message = "User ledger entries will appear here once they earn or spend BCP Points."
             )
         } else {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 userTransactions.take(25).forEach { tx ->
-                    val unit = if (tx.currencyBucket == "GAME_POINTS") "GP" else "BCP"
-                    val isDebit = tx.type.contains("DEBIT") || tx.type.contains("RESERVE")
+                    val isDebit = tx.type.contains("DEBIT") || tx.type.contains("RESERVE") || tx.type.contains("REVERSAL")
                     Arena3dCard(
-                        accentColor = if (unit == "GP") GamePointsTeal else MaterialTheme.colorScheme.primary,
+                        accentColor = if (isDebit) CoralDanger else MaterialTheme.colorScheme.primary,
                         elevation = 3.dp,
                         cornerRadius = 16.dp,
                         contentPadding = PaddingValues(12.dp)
@@ -93,10 +89,10 @@ fun AdminInspectUserDialog(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text(
-                                text = "${tx.type} ${tx.amount} $unit",
+                                text = "${tx.type} ${tx.amount} BCP",
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold,
-                                color = if (isDebit) CoralDanger else if (unit == "GP") GamePointsTeal else EmeraldPrimary,
+                                color = if (isDebit) CoralDanger else EmeraldPrimary,
                                 modifier = Modifier.weight(1f)
                             )
                             StatusPill(
@@ -106,7 +102,7 @@ fun AdminInspectUserDialog(
                             )
                         }
                         Text(
-                            text = "${tx.description} • ${if (tx.withdrawableEligible) "Eligible" else "Non-Cashable"} • ${formatTimestamp(tx.createdAt)}",
+                            text = "${tx.description} • ${if (tx.withdrawableEligible) "Eligible" else "Non-Withdrawable"} • ${formatTimestamp(tx.createdAt)}",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -130,7 +126,7 @@ fun AdminAdjustBcpDialog(
     val valid = (amountText.toLongOrNull() ?: 0L) > 0L && reason.trim().length >= 3
 
     Arena3dDialog(
-        title = "Adjust BCP Wallet",
+        title = "Adjust BCP Points",
         subtitle = target.displayName.ifBlank { target.email },
         icon = Icons.Filled.AccountBalanceWallet,
         accentColor = MaterialTheme.colorScheme.primary,
@@ -156,7 +152,9 @@ fun AdminAdjustBcpDialog(
                 contentColor = MaterialTheme.colorScheme.onPrimary,
                 skirtColor = BrandBlueSkirt,
                 height = 46.dp,
-                modifier = Modifier.width(146.dp)
+                modifier = Modifier
+                    .width(146.dp)
+                    .testTag("admin_adjust_bcp_confirm")
             )
         }
     ) {
@@ -168,7 +166,7 @@ fun AdminAdjustBcpDialog(
             contentPadding = PaddingValues(12.dp)
         ) {
             Text(
-                text = "Policy Guard: AdMob, Game Points, and non-cashable rewards can never be converted or credited as withdrawable balance.",
+                text = "Policy Guard: AdMob, Unity Ads, Winner Ad Bonus, and Ludo rewards can never be credited or converted as withdrawable balance.",
                 style = MaterialTheme.typography.labelSmall,
                 color = CoralDanger,
                 fontWeight = FontWeight.Medium
@@ -197,7 +195,7 @@ fun AdminAdjustBcpDialog(
         Arena3dTextField(
             value = amountText,
             onValueChange = { amountText = it },
-            label = "Amount (BCP)",
+            label = "Amount (BCP Points)",
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
         )
         Arena3dToggleRow(
@@ -206,100 +204,6 @@ fun AdminAdjustBcpDialog(
             icon = Icons.Filled.VerifiedUser,
             checked = withdrawable,
             onCheckedChange = { withdrawable = it }
-        )
-        Arena3dTextField(
-            value = reason,
-            onValueChange = { reason = it },
-            label = "Mandatory Audit Reason *",
-            placeholder = "Minimum 3 characters",
-            singleLine = false,
-            minLines = 2
-        )
-    }
-}
-
-@Composable
-fun AdminAdjustGpDialog(
-    target: UserProfile,
-    onDismiss: () -> Unit,
-    onConfirm: (amount: Long, isCredit: Boolean, reason: String) -> Unit
-) {
-    var amountGpText by remember(target.userId) { mutableStateOf("25") }
-    var isCredit by remember(target.userId) { mutableStateOf(true) }
-    var reason by remember(target.userId) { mutableStateOf("") }
-    val valid = (amountGpText.toLongOrNull() ?: 0L) > 0L && reason.trim().length >= 3
-
-    Arena3dDialog(
-        title = "Adjust Contest GP",
-        subtitle = target.displayName.ifBlank { target.email },
-        icon = Icons.Filled.SportsEsports,
-        accentColor = GamePointsTeal,
-        onDismissRequest = onDismiss,
-        dismissContent = {
-            Arena3dSecondaryButton(
-                text = "Cancel",
-                onClick = onDismiss,
-                accentColor = GamePointsTeal,
-                modifier = Modifier.width(110.dp)
-            )
-        },
-        confirmContent = {
-            Tactile3dButton(
-                text = "Update GP",
-                onClick = {
-                    val amt = amountGpText.toLongOrNull() ?: 0L
-                    if (amt > 0 && reason.trim().length >= 3) {
-                        onConfirm(amt, isCredit, reason.trim())
-                    }
-                },
-                enabled = valid,
-                containerColor = GamePointsTeal,
-                contentColor = Color.White,
-                skirtColor = GamePointsSkirt,
-                height = 46.dp,
-                modifier = Modifier.width(146.dp)
-            )
-        }
-    ) {
-        Arena3dCard(
-            accentColor = GamePointsTeal,
-            containerColor = GamePointsTeal.copy(alpha = 0.08f),
-            elevation = 2.dp,
-            cornerRadius = 14.dp,
-            contentPadding = PaddingValues(12.dp)
-        ) {
-            Text(
-                text = "Isolated Contest Pool: Game Points are strictly non-cashable and can never convert into withdrawable BCP.",
-                style = MaterialTheme.typography.labelSmall,
-                color = GamePointsTeal,
-                fontWeight = FontWeight.Medium
-            )
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Arena3dPillTab(
-                selected = isCredit,
-                label = "Grant (+GP)",
-                icon = Icons.Filled.AddCircle,
-                selectedColor = GamePointsTeal,
-                selectedSecondaryColor = GamePointsTealBright,
-                onClick = { isCredit = true },
-                modifier = Modifier.weight(1f)
-            )
-            Arena3dPillTab(
-                selected = !isCredit,
-                label = "Deduct (-GP)",
-                icon = Icons.Filled.RemoveCircle,
-                selectedColor = CoralDanger,
-                selectedSecondaryColor = CoralDanger,
-                onClick = { isCredit = false },
-                modifier = Modifier.weight(1f)
-            )
-        }
-        Arena3dTextField(
-            value = amountGpText,
-            onValueChange = { amountGpText = it },
-            label = "Amount (GP)",
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
         )
         Arena3dTextField(
             value = reason,
@@ -336,10 +240,12 @@ fun AdminDeleteTaskDialog(
                 text = "Delete",
                 onClick = onConfirmDelete,
                 containerColor = CoralDanger,
-                contentColor = Color.White,
+                contentColor = androidx.compose.ui.graphics.Color.White,
                 skirtColor = CoralSkirt,
                 height = 46.dp,
-                modifier = Modifier.width(140.dp)
+                modifier = Modifier
+                    .width(140.dp)
+                    .testTag("admin_delete_task_confirm")
             )
         }
     ) {

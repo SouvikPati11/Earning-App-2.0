@@ -24,10 +24,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.AdminPanelSettings
-import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.filled.Article
 import androidx.compose.material.icons.filled.CardGiftcard
-import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.HelpOutline
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PrivacyTip
 import androidx.compose.material.icons.filled.SupportAgent
@@ -54,7 +54,7 @@ import coil.compose.AsyncImage
 import com.example.core.ThemePreference
 import com.example.core.UiState
 import com.example.core.UserPreferences
-import com.example.data.model.RemoveAdsSettingsPayload
+import com.example.data.model.CmsConfigPayload
 import com.example.data.model.SupportRequest
 import com.example.data.model.UserProfile
 import com.example.ui.components.Arena3dCard
@@ -78,7 +78,6 @@ import com.example.ui.theme.CoralSkirt
 import com.example.ui.theme.EmeraldPrimary
 import com.example.ui.theme.EmeraldSkirt
 import com.example.ui.theme.GoldDeepLight
-import com.example.ui.theme.GoldSkirt
 
 private enum class ProfileLegalDoc { TERMS, PRIVACY }
 
@@ -87,29 +86,30 @@ fun ProfileScreen(
     profileState: UiState<UserProfile?>,
     isAdmin: Boolean,
     preferences: UserPreferences,
-    removeAdsSettings: RemoveAdsSettingsPayload = RemoveAdsSettingsPayload(),
-    inFlightActions: Set<String> = emptySet(),
+    cmsConfig: CmsConfigPayload = CmsConfigPayload(),
     onUpdateName: (String) -> Unit,
     onSetTheme: (ThemePreference) -> Unit,
     onSetHaptics: (Boolean) -> Unit,
     onSetSoundEffects: (Boolean) -> Unit,
-    onUnlockRemoveAds: () -> Unit = {},
     onOpenReferral: () -> Unit = {},
     onOpenSupport: () -> Unit,
+    onOpenCustomPage: (String) -> Unit = {},
     onOpenAdminPanel: () -> Unit,
     onSignOut: () -> Unit
 ) {
     val profile = (profileState as? UiState.Success)?.data
     var editingName by remember(profile?.displayName) { mutableStateOf(profile?.displayName ?: "") }
     var legalDoc by remember { mutableStateOf<ProfileLegalDoc?>(null) }
-    val isUnlockingAds = "unlock_remove_ads" in inFlightActions
+    val enabledCustomPages = remember(cmsConfig.customPages) {
+        cmsConfig.customPages.filter { it.enabled }.sortedBy { it.displayOrder }
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // 3D Student Passport Card
+        // Student Passport Card
         item {
             Arena3dCard(
                 cornerRadius = 24.dp,
@@ -169,7 +169,7 @@ fun ProfileScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         ProfileStatBadge("Total Earned", "${formatBcp(profile?.totalBcpEarned ?: 0L)} BCP", Modifier.weight(1f))
-                        ProfileStatBadge("Ludo Wins", "${profile?.ludoWins ?: 0L}", Modifier.weight(1f))
+                        ProfileStatBadge("Game Wins", "${profile?.ludoWins ?: 0L}", Modifier.weight(1f))
                         ProfileStatBadge("Invites", "${profile?.referralCount ?: 0L}", Modifier.weight(1f))
                     }
 
@@ -195,7 +195,7 @@ fun ProfileScreen(
             }
         }
 
-        // Referral Hub 3D Card
+        // Referral Hub Card
         item {
             Arena3dCard(
                 cornerRadius = 20.dp,
@@ -227,59 +227,7 @@ fun ProfileScreen(
             }
         }
 
-        // Remove Ads / Ad-Free Experience Card
-        if (removeAdsSettings.enabled || profile?.removeAdsUnlocked == true) {
-            item {
-                val unlocked = profile?.removeAdsUnlocked == true
-                Arena3dCard(
-                    cornerRadius = 20.dp,
-                    elevation = 5.dp,
-                    accentColor = if (unlocked) EmeraldPrimary else GoldDeepLight,
-                    contentPadding = PaddingValues(16.dp)
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Arena3dIconBadge(
-                            icon = if (unlocked) Icons.Filled.CheckCircle else Icons.Filled.Block,
-                            accent = if (unlocked) EmeraldPrimary else GoldDeepLight
-                        )
-                        Spacer(Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = if (unlocked) "Ad-Free Mode Unlocked" else "Remove Passive Ads",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                text = removeAdsSettings.featureDescription,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        StatusPill(
-                            text = if (unlocked) "ACTIVE" else "${formatBcp(removeAdsSettings.unlockCostBcp)} BCP",
-                            containerColor = if (unlocked) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.secondaryContainer,
-                            contentColor = if (unlocked) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSecondaryContainer
-                        )
-                    }
-                    if (!unlocked && removeAdsSettings.allowSelfUnlockWithBcp) {
-                        Spacer(Modifier.height(12.dp))
-                        Tactile3dButton(
-                            text = if (isUnlockingAds) "Unlocking Ad-Free..." else "Unlock Ad-Free (${formatBcp(removeAdsSettings.unlockCostBcp)} BCP)",
-                            onClick = onUnlockRemoveAds,
-                            enabled = !isUnlockingAds,
-                            isLoading = isUnlockingAds,
-                            containerColor = GoldDeepLight,
-                            skirtColor = GoldSkirt,
-                            height = 46.dp,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("unlock_remove_ads_button")
-                        )
-                    }
-                }
-            }
-        }
-
+        // Admin Control Center Shortcut
         if (isAdmin) {
             item {
                 Tactile3dButton(
@@ -296,6 +244,7 @@ fun ProfileScreen(
             }
         }
 
+        // Appearance & Controls
         item {
             Arena3dCard(
                 cornerRadius = 20.dp,
@@ -316,7 +265,7 @@ fun ProfileScreen(
                     }
                     Arena3dToggleRow(
                         title = "Sound Effects",
-                        subtitle = "Ludo dice rolls & reward celebration cues",
+                        subtitle = "Dice rolls & reward celebration cues",
                         icon = Icons.AutoMirrored.Filled.VolumeUp,
                         checked = preferences.soundEffectsEnabled,
                         onCheckedChange = onSetSoundEffects
@@ -332,6 +281,32 @@ fun ProfileScreen(
             }
         }
 
+        // Admin-Managed Custom CMS Pages
+        if (enabledCustomPages.isNotEmpty()) {
+            item {
+                Arena3dCard(
+                    cornerRadius = 20.dp,
+                    elevation = 4.dp,
+                    contentPadding = PaddingValues(16.dp)
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Guides & Extra Pages", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        enabledCustomPages.forEach { page ->
+                            Arena3dSecondaryButton(
+                                text = page.title,
+                                icon = Icons.Filled.Article,
+                                onClick = { onOpenCustomPage(page.id) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("profile_custom_page_${page.id}")
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Legal & Transparency
         item {
             Arena3dCard(
                 cornerRadius = 20.dp,
@@ -364,7 +339,7 @@ fun ProfileScreen(
 
         item {
             Arena3dSecondaryButton(
-                text = "Support & Help Center",
+                text = cmsConfig.pages["profile"]?.buttonLabel?.ifBlank { "Support & Help Center" } ?: "Support & Help Center",
                 icon = Icons.Filled.SupportAgent,
                 onClick = onOpenSupport,
                 modifier = Modifier
@@ -409,13 +384,13 @@ fun ProfileScreen(
         ) {
             Text(
                 text = if (doc == ProfileLegalDoc.TERMS) {
-                    "• One verified Google account per student/player; automated farming or multi-account abuse results in suspension.\n\n" +
-                        "• Approved task rewards credit Withdrawal-Eligible BCP. Google AdMob rewarded video points & Ludo Game Points are strictly non-cashable and for in-app entertainment only.\n\n" +
-                        "• Withdrawals require meeting minimum thresholds and admin verification."
+                    cmsConfig.termsText.ifBlank {
+                        "One verified Google account per student player. Rewarded video ad points are non-withdrawable in-app BCP Points."
+                    }
                 } else {
-                    "• BCP Arena authenticates via Google Sign-In and Firebase Authentication.\n\n" +
-                        "• Your profile details, immutable wallet ledger, task submissions, and Ludo match history are stored securely in Firebase Firestore.\n\n" +
-                        "• Private wallet and support records are visible only to you and verified administrators."
+                    cmsConfig.privacyText.ifBlank {
+                        "BCP Arena stores your Google profile essentials, wallet ledger, task submissions, and match history securely in Firebase Firestore."
+                    }
                 },
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -442,6 +417,7 @@ private fun ProfileStatBadge(label: String, value: String, modifier: Modifier = 
 @Composable
 fun SupportScreen(
     requests: List<SupportRequest>,
+    cmsConfig: CmsConfigPayload = CmsConfigPayload(),
     onSubmitSupport: (String, String, String, () -> Unit) -> Unit
 ) {
     var subject by remember { mutableStateOf("") }
@@ -456,10 +432,30 @@ fun SupportScreen(
         item {
             Arena3dPageHeroHeader(
                 title = "Support & Help Center",
-                subtitle = "Submit a ticket directly to the Admin team",
+                subtitle = cmsConfig.supportSubtitle.ifBlank { "Submit a ticket directly to our support team" },
                 icon = Icons.Filled.SupportAgent,
                 badgeText = "${requests.size} TICKETS"
             )
+        }
+
+        if (cmsConfig.supportEmail.isNotBlank()) {
+            item {
+                Arena3dCard(
+                    cornerRadius = 18.dp,
+                    elevation = 3.dp,
+                    accentColor = MaterialTheme.colorScheme.primary,
+                    contentPadding = PaddingValues(14.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Arena3dIconBadge(icon = Icons.Filled.SupportAgent, accent = MaterialTheme.colorScheme.primary, size = 38.dp, iconSize = 19.dp)
+                        Spacer(Modifier.width(12.dp))
+                        Column {
+                            Text("Official Support Email", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(cmsConfig.supportEmail, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
         }
 
         item {
@@ -470,7 +466,7 @@ fun SupportScreen(
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(listOf("WALLET", "WITHDRAWAL", "TASKS", "LUDO", "ACCOUNT")) { cat ->
+                        items(listOf("WALLET", "WITHDRAWAL", "TASKS", "GAME", "ACCOUNT")) { cat ->
                             Arena3dPillTab(
                                 selected = category == cat,
                                 label = cat,
@@ -481,14 +477,16 @@ fun SupportScreen(
                     Arena3dTextField(
                         value = subject,
                         onValueChange = { subject = it },
-                        label = "Subject"
+                        label = "Subject",
+                        modifier = Modifier.testTag("support_subject_input")
                     )
                     Arena3dTextField(
                         value = message,
                         onValueChange = { message = it },
                         label = "Describe your issue",
                         singleLine = false,
-                        minLines = 3
+                        minLines = 3,
+                        modifier = Modifier.testTag("support_message_input")
                     )
                     Tactile3dButton(
                         text = "Submit Support Ticket",
@@ -501,8 +499,32 @@ fun SupportScreen(
                         containerColor = EmeraldPrimary,
                         skirtColor = EmeraldSkirt,
                         height = 46.dp,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("support_submit_button")
                     )
+                }
+            }
+        }
+
+        if (cmsConfig.faqItems.isNotEmpty()) {
+            item { SectionHeader(title = "Frequently Asked Questions") }
+            items(cmsConfig.faqItems, key = { it.id.ifBlank { it.question } }) { faq ->
+                Arena3dCard(
+                    cornerRadius = 18.dp,
+                    elevation = 3.dp,
+                    accentColor = GoldDeepLight,
+                    contentPadding = PaddingValues(14.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.Top) {
+                        Arena3dIconBadge(icon = Icons.Filled.HelpOutline, accent = GoldDeepLight, size = 34.dp, iconSize = 18.dp)
+                        Spacer(Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(faq.question, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                            Spacer(Modifier.height(4.dp))
+                            Text(faq.answer, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
                 }
             }
         }

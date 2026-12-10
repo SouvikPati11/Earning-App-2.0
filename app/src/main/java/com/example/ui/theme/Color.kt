@@ -44,14 +44,14 @@ val LightOutlineStrong = Color(0xFFCBD5E1)
 val LightOnBackground = Color(0xFF0F172A)
 val LightOnSurfaceVariant = Color(0xFF475569)
 
-// Refined Dark Surfaces
-val DarkBackground = Color(0xFF090E1A)
-val DarkSurface = Color(0xFF111827)
-val DarkSurfaceVariant = Color(0xFF1E293B)
-val DarkSurfaceElevated = Color(0xFF263349)
-val DarkOutline = Color(0xFF334155)
+// Refined High-Contrast Dark Surfaces
+val DarkBackground = Color(0xFF0B1120)
+val DarkSurface = Color(0xFF131C2E)
+val DarkSurfaceVariant = Color(0xFF1F2B42)
+val DarkSurfaceElevated = Color(0xFF283652)
+val DarkOutline = Color(0xFF475569)
 val DarkOnBackground = Color(0xFFF8FAFC)
-val DarkOnSurfaceVariant = Color(0xFF94A3B8)
+val DarkOnSurfaceVariant = Color(0xFFCBD5E1)
 
 // Wallet Card Navy Surface (Crisp fintech card gradient in both Light & Dark)
 val WalletNavyStart = Color(0xFF0F172A)

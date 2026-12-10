@@ -625,3 +625,82 @@ test("Game Points isolation and anti-fraud referral rules enforcement", async ()
     })
   );
 });
+
+test("Unity Ad & Winner Ad Bonus non-cashable rules, ad_cooldowns, and single Winner Ad claim", async () => {
+  const alice = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bob = testEnv.authenticatedContext(BOB_UID).firestore();
+  const ts = pastDate(4000);
+
+  // UNITY_AD_REWARD and WINNER_AD_BONUS claiming withdrawableEligible=true must be rejected
+  await assertFails(
+    alice.collection("transactions").doc("tx_unity_bad").set({
+      userId: ALICE_UID,
+      type: "CREDIT",
+      source: "UNITY_AD_REWARD",
+      amount: 20,
+      withdrawableEligible: true,
+      status: "COMPLETED",
+      description: "Illegal withdrawable Unity ad",
+      idempotencyKey: "unity_bad_1",
+      balanceAfter: 20,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertFails(
+    alice.collection("transactions").doc("tx_winad_bad").set({
+      userId: ALICE_UID,
+      type: "CREDIT",
+      source: "WINNER_AD_BONUS",
+      amount: 15,
+      withdrawableEligible: true,
+      status: "COMPLETED",
+      description: "Illegal withdrawable winner bonus",
+      idempotencyKey: "winad_bad_1",
+      balanceAfter: 35,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // User can persist own ad_cooldowns record with valid past timestamp, Bob cannot read it
+  await assertSucceeds(
+    alice.collection("users").doc(ALICE_UID).collection("ad_cooldowns").doc("watch_ad").set({
+      userId: ALICE_UID,
+      featureKey: "watch_ad",
+      dateKey: "2026-12-10",
+      dailyCount: 1,
+      totalCount: 1,
+      lastAdNumber: 1,
+      cooldownSecondsApplied: 20,
+      cooldownUntilMillis: Date.now() + 20000,
+      lastAdWatchedAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertFails(
+    bob.collection("users").doc(ALICE_UID).collection("ad_cooldowns").doc("watch_ad").get()
+  );
+
+  // Winner Ad Bonus claim allows one immutable claim per room
+  await assertSucceeds(
+    alice.collection("users").doc(ALICE_UID).collection("winner_ad_claims").doc("room_win_1").set({
+      userId: ALICE_UID,
+      roomId: "room_win_1",
+      rewardBcp: 15,
+      adNetwork: "UNITY",
+      idempotencyKey: "win_ad_room_win_1",
+      createdAt: ts,
+    })
+  );
+  await assertFails(
+    alice.collection("users").doc(ALICE_UID).collection("winner_ad_claims").doc("room_win_1").set({
+      userId: ALICE_UID,
+      roomId: "room_win_1",
+      rewardBcp: 15,
+      adNetwork: "UNITY",
+      idempotencyKey: "win_ad_room_win_1_dup",
+      createdAt: pastDate(500),
+    })
+  );
+});

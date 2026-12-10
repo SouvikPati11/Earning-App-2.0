@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.core.unwrapFirestoreError
 import com.example.data.model.AccountStatus
+import com.example.data.model.AdCooldownConfigPayload
 import com.example.data.model.AdMobSettingsPayload
 import com.example.data.model.AdminRole
 import com.example.data.model.AdminRoleType
@@ -11,7 +12,9 @@ import com.example.data.model.AppConfigPayload
 import com.example.data.model.AuditLog
 import com.example.data.model.BcpWallet
 import com.example.data.model.Campaign
+import com.example.data.model.CmsConfigPayload
 import com.example.data.model.EarningTask
+import com.example.data.model.GameContestsPayload
 import com.example.data.model.LudoRoom
 import com.example.data.model.LudoSettingsPayload
 import com.example.data.model.ReferralRecord
@@ -116,6 +119,22 @@ class AdminViewModel(
         .catch { unwrapFirestoreError(it); emit(emptyList()) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
+    val allReferralPayouts: StateFlow<List<ReferralRecord>> = repo.observeAllReferralPayouts()
+        .catch { unwrapFirestoreError(it); emit(emptyList()) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val adCooldownConfig: StateFlow<AdCooldownConfigPayload> = repo.observeAdCooldownConfig()
+        .catch { unwrapFirestoreError(it); emit(AdCooldownConfigPayload()) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), AdCooldownConfigPayload())
+
+    val gameContests: StateFlow<GameContestsPayload> = repo.observeGameContests()
+        .catch { unwrapFirestoreError(it); emit(GameContestsPayload()) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), GameContestsPayload())
+
+    val cmsConfig: StateFlow<CmsConfigPayload> = repo.observeCmsConfig()
+        .catch { unwrapFirestoreError(it); emit(CmsConfigPayload()) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), CmsConfigPayload())
+
     fun observeUserTransactions(userId: String): Flow<List<WalletTransaction>> =
         repo.observeUserTransactions(userId)
             .catch { unwrapFirestoreError(it); emit(emptyList()) }
@@ -186,27 +205,39 @@ class AdminViewModel(
 
     fun saveAdMobSettings(settings: AdMobSettingsPayload) = viewModelScope.launch {
         repo.saveAdMobSettings(settings)
-            .onSuccess { _adminEvents.tryEmit("AdMob settings saved (non-cashable locked).") }
+            .onSuccess { _adminEvents.tryEmit("Ad mediation settings saved (non-cashable locked).") }
             .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Save failed.") }
+    }
+
+    fun saveAdCooldownConfig(config: AdCooldownConfigPayload) = viewModelScope.launch {
+        repo.saveAdCooldownConfig(config)
+            .onSuccess { _adminEvents.tryEmit("Tiered ad cooldown rules saved.") }
+            .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Cooldown save failed.") }
     }
 
     fun saveLudoSettings(settings: LudoSettingsPayload) = viewModelScope.launch {
         repo.saveLudoSettings(settings)
-            .onSuccess { _adminEvents.tryEmit("Ludo rules & settings saved.") }
+            .onSuccess { _adminEvents.tryEmit("Game rules & settings saved.") }
             .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Save failed.") }
+    }
+
+    fun saveGameContests(payload: GameContestsPayload) = viewModelScope.launch {
+        repo.saveGameContests(payload)
+            .onSuccess { _adminEvents.tryEmit("Game contests updated.") }
+            .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Contest save failed.") }
     }
 
     fun adjustGamePoints(userId: String, amountGp: Long, isCredit: Boolean, reason: String) =
         viewModelScope.launch {
             repo.adjustUserGamePoints(userId, amountGp, isCredit, reason)
-                .onSuccess { _adminEvents.tryEmit("Game Points updated & audited.") }
-                .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Game Points update failed.") }
+                .onSuccess { _adminEvents.tryEmit("Game adjustment recorded & audited.") }
+                .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Update failed.") }
         }
 
     fun setUserRemoveAds(userId: String, unlocked: Boolean, reason: String) =
         viewModelScope.launch {
             repo.setUserRemoveAds(userId, unlocked, reason)
-                .onSuccess { _adminEvents.tryEmit("Ad-Free access ${if (unlocked) "granted" else "revoked"}.") }
+                .onSuccess { _adminEvents.tryEmit("Account ad flag updated.") }
                 .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Update failed.") }
         }
 
@@ -216,15 +247,21 @@ class AdminViewModel(
             .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Save failed.") }
     }
 
+    fun saveCmsConfig(config: CmsConfigPayload) = viewModelScope.launch {
+        repo.saveCmsConfig(config)
+            .onSuccess { _adminEvents.tryEmit("User Panel CMS content saved.") }
+            .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "CMS save failed.") }
+    }
+
     fun saveReferralSettings(settings: ReferralSettingsPayload) = viewModelScope.launch {
         repo.saveReferralSettings(settings)
-            .onSuccess { _adminEvents.tryEmit("Referral settings saved.") }
+            .onSuccess { _adminEvents.tryEmit("Multi-level referral settings saved.") }
             .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Save failed.") }
     }
 
     fun saveRemoveAdsSettings(settings: RemoveAdsSettingsPayload) = viewModelScope.launch {
         repo.saveRemoveAdsSettings(settings)
-            .onSuccess { _adminEvents.tryEmit("Remove Ads settings saved.") }
+            .onSuccess { _adminEvents.tryEmit("Settings saved.") }
             .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Save failed.") }
     }
 
@@ -244,6 +281,12 @@ class AdminViewModel(
         repo.grantAdminRole(uid, email, role)
             .onSuccess { _adminEvents.tryEmit("Admin role granted to $email.") }
             .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Role grant failed.") }
+    }
+
+    fun toggleAdminRoleActive(uid: String, active: Boolean) = viewModelScope.launch {
+        repo.toggleAdminRoleActive(uid, active)
+            .onSuccess { _adminEvents.tryEmit(if (active) "Admin role activated." else "Admin role paused.") }
+            .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Role update failed.") }
     }
 
     fun createCampaign(title: String, sponsor: String, desc: String, budget: Long, reward: Long, eligible: Boolean) =

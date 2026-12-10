@@ -61,21 +61,21 @@ private val onboardingSteps = listOf(
     OnboardingStep(
         badge = "STEP 1 • EARN",
         title = "Daily Streaks & Verified Tasks",
-        description = "Build 7-day check-in streaks, reveal daily Scratch & Spin rewards, and submit verified tasks to grow your BCP balance.",
+        description = "Build 7-day check-in streaks, reveal daily Scratch & Spin rewards, and complete verified tasks to grow your BCP Points.",
         icon = Icons.Filled.AssignmentTurnedIn,
         accent = EmeraldPrimary
     ),
     OnboardingStep(
-        badge = "STEP 2 • VAULT",
-        title = "Auditable BCP & Game Points",
-        description = "Your 3D Vault strictly separates withdrawal-eligible BCP from in-app bonuses and non-cashable Ludo Game Points.",
+        badge = "STEP 2 • WALLET",
+        title = "Unified BCP Points Wallet",
+        description = "All rewards, tasks, referrals, and Ludo contests track cleanly inside one transparent BCP Points balance.",
         icon = Icons.Filled.AccountBalanceWallet,
         accent = GoldAccent
     ),
     OnboardingStep(
-        badge = "STEP 3 • ARENA",
-        title = "3D Ludo Contests & Practice",
-        description = "Claim daily Starter Game Points, join 2P–4P Ludo contests, play Pass & Play locally, or challenge smart AI bots anytime.",
+        badge = "STEP 3 • GAME",
+        title = "Ludo Game Contests & Practice",
+        description = "Join 2P–4P Ludo contests with your BCP Points, play Pass & Play locally, or challenge smart AI bots anytime.",
         icon = Icons.Filled.Casino,
         accent = GamePointsTeal
     )

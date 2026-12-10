@@ -8,13 +8,13 @@ import com.example.data.model.AppSetting
 import com.example.data.model.BcpWallet
 import com.example.data.model.ReferralRecord
 import com.example.data.model.ReferralSettingsPayload
-import com.example.data.model.RemoveAdsSettingsPayload
 import com.example.data.model.TransactionSource
 import com.example.data.model.TransactionStatus
 import com.example.data.model.TransactionType
 import com.example.data.model.UserProfile
+import com.example.data.remote.BackendClientProvider
+import com.example.data.remote.IdempotentActionRequest
 import com.example.domain.ReferralPolicy
-import com.example.domain.RemoveAdsPolicy
 import com.example.domain.WalletLedgerPolicy
 import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuth
@@ -28,8 +28,8 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
 import kotlinx.serialization.json.Json
+import org.json.JSONObject
 import java.util.Locale
-import java.util.UUID
 
 data class EnsureUserOutcome(
     val profile: UserProfile,
@@ -213,16 +213,17 @@ class AuthRepository(
             } else ReferralSettingsPayload()
         }
 
-    fun observeRemoveAdsSettings(): Flow<RemoveAdsSettingsPayload> =
-        db.collection("app_settings").document("remove_ads").snapshots().map { snap ->
-            val setting = snap.toObject(AppSetting::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-            if (setting != null && setting.payloadJson.isNotBlank()) {
-                try { json.decodeFromString<RemoveAdsSettingsPayload>(setting.payloadJson) } catch (_: Exception) { RemoveAdsSettingsPayload() }
-            } else RemoveAdsSettingsPayload()
-        }
-
     fun observeMyReferrals(userId: String): Flow<List<ReferralRecord>> =
         db.collection("referrals")
+            .whereEqualTo("referrerUserId", userId)
+            .snapshots()
+            .map { snap ->
+                snap.toObjects(ReferralRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    .sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+            }
+
+    fun observeMyReferralPayouts(userId: String): Flow<List<ReferralRecord>> =
+        db.collection("referral_payouts")
             .whereEqualTo("referrerUserId", userId)
             .snapshots()
             .map { snap ->
@@ -243,6 +244,46 @@ class AuthRepository(
         val uid = try { requireUser().uid } catch (e: Exception) { return Result.failure(e) }
         if (uid != userId) return Result.failure(IllegalStateException("User mismatch"))
 
+        val backendApi = BackendClientProvider.createOrNull(auth)
+        if (backendApi != null) {
+            return try {
+                val resp = backendApi.claimMultiLevelReferral(
+                    IdempotentActionRequest(
+                        idempotencyKey = WalletLedgerPolicy.sanitizeKey("ref_claim_$uid"),
+                        payload = mapOf("referralCode" to code)
+                    )
+                )
+                val body = resp.body()
+                if (resp.isSuccessful && body?.success == true) {
+                    Result.success(
+                        ReferralRecord(
+                            id = uid,
+                            referredUserId = uid,
+                            referredUserName = referredUserName,
+                            referralCode = code,
+                            level = 1L,
+                            refereeRewardBcp = body.rewardBcp,
+                            withdrawableEligible = settings.rewardWithdrawableEligible,
+                            status = "CREDITED"
+                        )
+                    )
+                } else {
+                    val raw = resp.errorBody()?.string()
+                    val msg = try {
+                        if (!raw.isNullOrBlank()) JSONObject(raw).optString("message").ifBlank { body?.message ?: "Referral rejected." }
+                        else body?.message ?: "Referral rejected."
+                    } catch (_: Exception) {
+                        body?.message ?: "Referral rejected."
+                    }
+                    Result.failure(IllegalStateException(msg))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(IllegalStateException("Network error applying referral code. Please retry.", e))
+            }
+        }
+
         val codeRef = db.collection("referral_codes").document(code)
         val userRef = db.collection("users").document(uid)
         val referralRef = db.collection("referrals").document(uid)
@@ -253,12 +294,22 @@ class AuthRepository(
         return try {
             val codeSnap = codeRef.get().await()
             val ownerUid = codeSnap.getString("userId")
+            val ownerUserSnap = if (!ownerUid.isNullOrBlank()) {
+                db.collection("users").document(ownerUid).get().await()
+            } else null
+            val ownerChain = (ownerUserSnap?.get("referralChain") as? List<*>)
+                ?.mapNotNull { it as? String }
+                ?: emptyList()
             val ownerReferralSnap = if (!ownerUid.isNullOrBlank()) {
                 db.collection("referrals").document(ownerUid).get().await()
             } else null
-            if (ownerReferralSnap?.getString("referrerUserId") == uid) {
-                return Result.failure(IllegalStateException("Circular invite chains between two accounts are blocked."))
+            if (ownerReferralSnap?.getString("referrerUserId") == uid || ownerChain.contains(uid)) {
+                return Result.failure(IllegalStateException("Circular invite chains between accounts are blocked."))
             }
+
+            val fullChain = if (!ownerUid.isNullOrBlank()) {
+                (listOf(ownerUid) + ownerChain).filter { it.isNotBlank() && it != uid }.distinct().take(5)
+            } else emptyList()
 
             val record = db.runTransaction { tx ->
                 val userSnap = tx.get(userRef)
@@ -271,17 +322,20 @@ class AuthRepository(
                 }
 
                 val alreadyReferred = userSnap.getString("referredBy")
+                val ownerCount = ownerUserSnap?.getLong("referralCount") ?: 0L
                 ReferralPolicy.validateReferralClaim(
                     requesterUid = uid,
                     codeOwnerUid = ownerUid,
                     alreadyReferredBy = alreadyReferred,
-                    referrerCount = 0L,
+                    referrerCount = ownerCount,
                     settings = settings
                 ).getOrThrow()
 
                 val safeOwnerUid = ownerUid!!
                 val refereeReward = settings.refereeRewardBcp.coerceIn(0L, 10000L)
-                val referrerReward = settings.referrerRewardBcp.coerceIn(0L, 10000L)
+                val multiPayouts = ReferralPolicy.resolveMultiLevelRewards(uid, fullChain, settings)
+                val level1Reward = multiPayouts.firstOrNull { it.first == 1 }?.second?.second
+                    ?: settings.referrerRewardBcp.coerceIn(0L, 10000L)
                 val eligibleFlag = settings.rewardWithdrawableEligible
 
                 tx.set(
@@ -291,7 +345,8 @@ class AuthRepository(
                         "referredUserId" to uid,
                         "referredUserName" to referredUserName.ifBlank { "Student" }.take(80),
                         "referralCode" to code,
-                        "referrerRewardBcp" to referrerReward,
+                        "level" to 1L,
+                        "referrerRewardBcp" to level1Reward,
                         "refereeRewardBcp" to refereeReward,
                         "withdrawableEligible" to eligibleFlag,
                         "status" to "PENDING_REFERRER_CLAIM",
@@ -299,11 +354,32 @@ class AuthRepository(
                     )
                 )
 
+                multiPayouts.forEach { (lvl, pair) ->
+                    val (ancestorUid, rewardAmt) = pair
+                    val payoutRef = db.collection("referral_payouts").document("payout_${uid}_L${lvl}")
+                    tx.set(
+                        payoutRef,
+                        mapOf(
+                            "referrerUserId" to ancestorUid,
+                            "referredUserId" to uid,
+                            "referredUserName" to referredUserName.ifBlank { "Student" }.take(80),
+                            "referralCode" to code,
+                            "level" to lvl.toLong(),
+                            "referrerRewardBcp" to rewardAmt,
+                            "refereeRewardBcp" to refereeReward,
+                            "withdrawableEligible" to eligibleFlag,
+                            "status" to "PENDING_REFERRER_CLAIM",
+                            "createdAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+
                 tx.update(
                     userRef,
                     mapOf(
                         "referredBy" to safeOwnerUid,
                         "referredByCode" to code,
+                        "referralChain" to fullChain,
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 )
@@ -362,7 +438,8 @@ class AuthRepository(
                     referredUserId = uid,
                     referredUserName = referredUserName,
                     referralCode = code,
-                    referrerRewardBcp = referrerReward,
+                    level = 1L,
+                    referrerRewardBcp = level1Reward,
                     refereeRewardBcp = refereeReward,
                     withdrawableEligible = eligibleFlag,
                     status = "PENDING_REFERRER_CLAIM"
@@ -378,21 +455,108 @@ class AuthRepository(
     }
 
     /**
-     * Zero-trust referrer reward settlement:
-     * Only the referrer can claim PENDING_REFERRER_CLAIM referral bonuses into their own wallet.
+     * Zero-trust multi-level referrer settlement:
+     * Claims both direct L1 (`referrals`) and L1/L2/L3+ (`referral_payouts`) pending bonuses
+     * into the signed-in referrer's own wallet without double-crediting.
      */
     suspend fun claimPendingReferrerRewards(
         userId: String,
-        pendingReferrals: List<ReferralRecord>
+        pendingReferrals: List<ReferralRecord>,
+        pendingMultiLevelPayouts: List<ReferralRecord> = emptyList()
     ): Result<Long> {
         val uid = try { requireUser().uid } catch (e: Exception) { return Result.failure(e) }
         if (uid != userId) return Result.failure(IllegalStateException("User mismatch"))
-        val pending = pendingReferrals.filter { it.status == "PENDING_REFERRER_CLAIM" && it.referrerUserId == uid }
-        if (pending.isEmpty()) return Result.success(0L)
+
+        val pendingPayoutDocs = pendingMultiLevelPayouts.filter {
+            it.status == "PENDING_REFERRER_CLAIM" && it.referrerUserId == uid
+        }
+        val payoutCoveredRefIds = pendingPayoutDocs.filter { it.level == 1L }.map { it.referredUserId }.toSet()
+        val pendingLegacyRefs = pendingReferrals.filter {
+            it.status == "PENDING_REFERRER_CLAIM" && it.referrerUserId == uid && it.referredUserId !in payoutCoveredRefIds
+        }
+
+        if (pendingPayoutDocs.isEmpty() && pendingLegacyRefs.isEmpty()) return Result.success(0L)
 
         var totalCredited = 0L
         return try {
-            for (item in pending) {
+            for (item in pendingPayoutDocs) {
+                val payoutDocId = item.id.ifBlank { "payout_${item.referredUserId}_L${item.level}" }
+                val payoutRef = db.collection("referral_payouts").document(payoutDocId)
+                val legacyRef = db.collection("referrals").document(item.referredUserId)
+                val walletRef = db.collection("wallets").document(uid)
+                val userRef = db.collection("users").document(uid)
+                val idem = WalletLedgerPolicy.sanitizeKey("ref_L${item.level}_${item.referredUserId}_$uid")
+                val txRef = db.collection("transactions").document(WalletLedgerPolicy.txDocId(idem))
+
+                val credited = db.runTransaction { tx ->
+                    val payoutSnap = tx.get(payoutRef)
+                    val legacySnap = if (item.level == 1L) tx.get(legacyRef) else null
+                    val txSnap = tx.get(txRef)
+                    val walletSnap = tx.get(walletRef)
+                    val userSnap = tx.get(userRef)
+
+                    if (payoutSnap.getString("status") != "PENDING_REFERRER_CLAIM" || txSnap.exists()) {
+                        return@runTransaction 0L
+                    }
+                    val bonus = payoutSnap.getLong("referrerRewardBcp") ?: item.referrerRewardBcp
+                    val withdrawable = payoutSnap.getBoolean("withdrawableEligible") ?: item.withdrawableEligible
+                    val eligible = walletSnap.getLong("eligibleBalance") ?: 0L
+                    val nonCashable = walletSnap.getLong("nonCashableBalance") ?: 0L
+                    val lifetimeEarned = walletSnap.getLong("lifetimeEarned") ?: 0L
+                    val newEligible = if (withdrawable) eligible + bonus else eligible
+                    val newNonCashable = if (!withdrawable) nonCashable + bonus else nonCashable
+                    val newTotal = newEligible + newNonCashable
+
+                    tx.update(payoutRef, mapOf("status" to "CREDITED"))
+                    if (legacySnap != null && legacySnap.exists() && legacySnap.getString("status") == "PENDING_REFERRER_CLAIM") {
+                        tx.update(legacyRef, mapOf("status" to "CREDITED"))
+                    }
+                    if (bonus > 0L) {
+                        tx.update(
+                            walletRef,
+                            mapOf(
+                                "totalBalance" to newTotal,
+                                "eligibleBalance" to newEligible,
+                                "nonCashableBalance" to newNonCashable,
+                                "lifetimeEarned" to lifetimeEarned + bonus,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                        if (userSnap.exists()) {
+                            val prevCount = userSnap.getLong("referralCount") ?: 0L
+                            val prevEarned = userSnap.getLong("totalBcpEarned") ?: 0L
+                            val updates = mutableMapOf<String, Any>(
+                                "totalBcpEarned" to (prevEarned + bonus),
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                            if (item.level == 1L) updates["referralCount"] = prevCount + 1L
+                            tx.update(userRef, updates)
+                        }
+                        tx.set(
+                            txRef,
+                            mapOf(
+                                "userId" to uid,
+                                "type" to TransactionType.CREDIT.name,
+                                "source" to TransactionSource.REFERRAL_BONUS.name,
+                                "amount" to bonus,
+                                "withdrawableEligible" to withdrawable,
+                                "currencyBucket" to "BCP",
+                                "status" to TransactionStatus.COMPLETED.name,
+                                "description" to "Level ${item.level} Referral reward from ${item.referredUserName.ifBlank { "invitee" }}",
+                                "referenceId" to item.referredUserId,
+                                "idempotencyKey" to idem,
+                                "balanceAfter" to newTotal,
+                                "createdAt" to FieldValue.serverTimestamp(),
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    }
+                    bonus
+                }.await()
+                totalCredited += credited
+            }
+
+            for (item in pendingLegacyRefs) {
                 val referralRef = db.collection("referrals").document(item.referredUserId)
                 val walletRef = db.collection("wallets").document(uid)
                 val userRef = db.collection("users").document(uid)
@@ -478,79 +642,6 @@ class AuthRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.WRITE, "referrals")
-            Result.failure(e)
-        }
-    }
-
-    suspend fun unlockRemoveAdsWithBcp(
-        userId: String,
-        settings: RemoveAdsSettingsPayload
-    ): Result<Unit> {
-        val uid = try { requireUser().uid } catch (e: Exception) { return Result.failure(e) }
-        if (uid != userId) return Result.failure(IllegalStateException("User mismatch"))
-
-        val userRef = db.collection("users").document(uid)
-        val walletRef = db.collection("wallets").document(uid)
-        val idem = "remove_ads_${uid}_${UUID.randomUUID().toString().replace("-", "").take(8)}"
-        val txRef = db.collection("transactions").document(WalletLedgerPolicy.txDocId(idem))
-        val cost = settings.unlockCostBcp.coerceAtLeast(1L)
-
-        return try {
-            db.runTransaction { tx ->
-                val userSnap = tx.get(userRef)
-                val walletSnap = tx.get(walletRef)
-                val alreadyUnlocked = userSnap.getBoolean("removeAdsUnlocked") ?: false
-                val eligible = walletSnap.getLong("eligibleBalance") ?: 0L
-                val nonCashable = walletSnap.getLong("nonCashableBalance") ?: 0L
-                val total = eligible + nonCashable
-
-                RemoveAdsPolicy.validateUnlockPurchase(settings, alreadyUnlocked, total).getOrThrow()
-
-                val fromNonCashable = minOf(nonCashable, cost)
-                val fromEligible = cost - fromNonCashable
-                val newNonCashable = nonCashable - fromNonCashable
-                val newEligible = eligible - fromEligible
-                val newTotal = newEligible + newNonCashable
-
-                tx.update(
-                    walletRef,
-                    mapOf(
-                        "totalBalance" to newTotal,
-                        "eligibleBalance" to newEligible,
-                        "nonCashableBalance" to newNonCashable,
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                )
-                tx.update(
-                    userRef,
-                    mapOf(
-                        "removeAdsUnlocked" to true,
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                )
-                tx.set(
-                    txRef,
-                    mapOf(
-                        "userId" to uid,
-                        "type" to TransactionType.DEBIT.name,
-                        "source" to TransactionSource.REMOVE_ADS.name,
-                        "amount" to cost,
-                        "withdrawableEligible" to (fromEligible > 0L),
-                        "currencyBucket" to "BCP",
-                        "status" to TransactionStatus.COMPLETED.name,
-                        "description" to "Unlocked Ad-Free Experience (-$cost BCP)",
-                        "idempotencyKey" to idem,
-                        "balanceAfter" to newTotal,
-                        "createdAt" to FieldValue.serverTimestamp(),
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                )
-            }.await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, userRef.path)
             Result.failure(e)
         }
     }

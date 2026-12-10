@@ -2,20 +2,25 @@ package com.example
 
 import com.example.core.ThemePreference
 import com.example.core.UserPreferences
+import com.example.data.model.AdCooldownTier
+import com.example.data.model.CheckinConfigPayload
 import com.example.data.model.EarningTask
+import com.example.data.model.GameContestConfig
 import com.example.data.model.LudoMode
 import com.example.data.model.LudoSettingsPayload
+import com.example.data.model.ReferralLevelRule
 import com.example.data.model.ReferralSettingsPayload
-import com.example.data.model.RemoveAdsSettingsPayload
+import com.example.data.model.SpinSegment
 import com.example.data.model.SubmissionStatus
 import com.example.data.model.TaskLifecycleStatus
 import com.example.data.model.TaskSubmission
 import com.example.data.model.TransactionSource
+import com.example.domain.AdCooldownPolicy
 import com.example.domain.AdGatePolicy
 import com.example.domain.GamePointsPolicy
 import com.example.domain.ReferralPolicy
-import com.example.domain.RemoveAdsPolicy
 import com.example.domain.RewardEngineLogic
+import com.example.domain.SpinWheelPolicy
 import com.example.domain.TaskFilterLogic
 import com.example.domain.WalletLedgerPolicy
 import org.junit.Assert.assertEquals
@@ -33,62 +38,53 @@ class RewardSystemAndPolicyTest {
     }
 
     @Test
-    fun `daily check-in streak increments within 7-day cycle and respects daily budget cap`() {
+    fun `daily check-in supports 7-day admin rewards, streak wrap, and duplicate block`() {
         assertEquals(1L, RewardEngineLogic.computeCheckinStreakDay(null))
         assertEquals(2L, RewardEngineLogic.computeCheckinStreakDay(1L))
         assertEquals(7L, RewardEngineLogic.computeCheckinStreakDay(6L))
         assertEquals(1L, RewardEngineLogic.computeCheckinStreakDay(7L))
 
-        val day7 = RewardEngineLogic.computeCheckinReward(
-            baseRewardBcp = 20L,
-            streakBonusBcp = 5L,
-            streakDay = 7L,
-            dailyBudgetBcp = 100L
-        )
-        assertEquals(50L, day7)
+        val adminDays = CheckinConfigPayload(dailyRewards = listOf(10L, 15L, 20L, 25L, 30L, 45L, 80L))
+        assertEquals(10L, RewardEngineLogic.computeCheckinRewardForDay(1L, adminDays, 10L, 5L, 100L))
+        assertEquals(80L, RewardEngineLogic.computeCheckinRewardForDay(7L, adminDays, 10L, 5L, 100L))
 
-        val capped = RewardEngineLogic.computeCheckinReward(
-            baseRewardBcp = 20L,
-            streakBonusBcp = 10L,
-            streakDay = 7L,
-            dailyBudgetBcp = 45L
-        )
-        assertEquals(45L, capped)
-    }
-
-    @Test
-    fun `daily check-in prevents duplicate claims on same dateKey`() {
         val ok = RewardEngineLogic.canClaimCheckinToday(
             configEnabled = true,
-            dateKey = "2026-12-08",
-            existingDateKeys = listOf("2026-12-06", "2026-12-07")
+            dateKey = "2026-12-10",
+            existingDateKeys = listOf("2026-12-08", "2026-12-09")
         )
         assertTrue(ok.isSuccess)
 
         val duplicate = RewardEngineLogic.canClaimCheckinToday(
             configEnabled = true,
-            dateKey = "2026-12-08",
-            existingDateKeys = listOf("2026-12-07", "2026-12-08")
+            dateKey = "2026-12-10",
+            existingDateKeys = listOf("2026-12-09", "2026-12-10")
         )
         assertTrue(duplicate.isFailure)
     }
 
     @Test
-    fun `scratch and spin enforce daily limits and admin enable toggle`() {
+    fun `scratch and spin enforce daily limits, weighted odds, and 100 percent wheel sum`() {
         assertTrue(RewardEngineLogic.canAttemptDailyFeature("Scratch Card", true, 3L, 2).isSuccess)
         assertTrue(RewardEngineLogic.canAttemptDailyFeature("Scratch Card", true, 3L, 3).isFailure)
         assertTrue(RewardEngineLogic.canAttemptDailyFeature("Spin Wheel", false, 3L, 0).isFailure)
-    }
 
-    @Test
-    fun `parseScratchConfig supports structured object and legacy array payloads`() {
         val structured = RewardEngineLogic.parseScratchConfig("""{"prizes":[10,25,50],"revealBeforeClaim":false}""")
         assertEquals(listOf(10L, 25L, 50L), structured.prizes)
         assertFalse(structured.revealBeforeClaim)
 
-        val legacy = RewardEngineLogic.parseScratchConfig("""[5,15,30]""")
-        assertEquals(listOf(5L, 15L, 30L), legacy.prizes)
-        assertTrue(legacy.revealBeforeClaim)
+        val defaultSegments = SpinWheelPolicy.defaultSegments()
+        assertTrue(SpinWheelPolicy.validateSegments(defaultSegments).isSuccess)
+
+        val invalidSegments = listOf(
+            SpinSegment(id = "s1", label = "10 BCP", rewardBcp = 10L, probabilityPercent = 50.0, enabled = true),
+            SpinSegment(id = "s2", label = "20 BCP", rewardBcp = 20L, probabilityPercent = 30.0, enabled = true)
+        )
+        assertTrue(SpinWheelPolicy.validateSegments(invalidSegments).isFailure)
+
+        val target = SpinWheelPolicy.computeTargetSpinAngle(currentAngle = 42f, segmentIndex = 2, totalSegments = 5, extraFullRotations = 4)
+        // Segment 2 out of 5 has sweep = 72 deg -> desiredMod = (360 - 144) % 360 = 216 deg
+        assertEquals(216f, ((target % 360f) + 360f) % 360f, 0.01f)
     }
 
     @Test
@@ -111,22 +107,20 @@ class RewardSystemAndPolicyTest {
     }
 
     @Test
-    fun `admob rewards are strictly locked non-withdrawable and txDocId is deterministic`() {
+    fun `admob, unity ads, and winner ad bonus rewards stay strictly non-withdrawable`() {
         assertFalse(WalletLedgerPolicy.isWithdrawableAllowedForSource(TransactionSource.ADMOB_REWARD, true))
-        assertFalse(WalletLedgerPolicy.isWithdrawableAllowedForSource(TransactionSource.ADMOB_REWARD, false))
+        assertFalse(WalletLedgerPolicy.isWithdrawableAllowedForSource(TransactionSource.UNITY_AD_REWARD, true))
+        assertFalse(WalletLedgerPolicy.isWithdrawableAllowedForSource(TransactionSource.WINNER_AD_BONUS, true))
         assertTrue(WalletLedgerPolicy.isWithdrawableAllowedForSource(TransactionSource.TASK_REWARD, true))
 
-        val claimA = "ad_user1_2026-12-08_abc123"
-        val claimB = "ad_user1_2026-12-08_abc123"
-        assertEquals(WalletLedgerPolicy.txDocId(claimA), WalletLedgerPolicy.txDocId(claimB))
-        assertEquals("tx_ad_user1_2026-12-08_abc123", WalletLedgerPolicy.txDocId(claimA))
+        val claimKey = "ad_user1_2026-12-10_abc123"
+        assertEquals("tx_ad_user1_2026-12-10_abc123", WalletLedgerPolicy.txDocId(claimKey))
     }
 
     @Test
-    fun `game points never convert to withdrawable and contest entry and prizes follow rules`() {
+    fun `unified BCP contest entry, contest validation, and once-per-win ad bonus follow rules`() {
         assertFalse(GamePointsPolicy.isConversionToWithdrawableAllowed())
         assertFalse(WalletLedgerPolicy.isWithdrawableAllowedForSource(TransactionSource.LUDO_MATCH, true))
-        assertFalse(WalletLedgerPolicy.isWithdrawableAllowedForSource(TransactionSource.GAME_POINTS_BONUS, true))
 
         val settings = LudoSettingsPayload(
             defaultEntryFeeBcp = 10L,
@@ -137,33 +131,70 @@ class RewardSystemAndPolicyTest {
         assertEquals(20L, GamePointsPolicy.computeContestPrize(LudoMode.TWO_PLAYER, 10L, settings))
         assertEquals(30L, GamePointsPolicy.computeContestPrize(LudoMode.THREE_PLAYER, 10L, settings))
         assertEquals(40L, GamePointsPolicy.computeContestPrize(LudoMode.FOUR_PLAYER, 10L, settings))
-        assertEquals(20L, GamePointsPolicy.computeContestPrize(LudoMode.TWO_PLAYER, 0L, settings))
 
-        assertTrue(GamePointsPolicy.validateContestEntry(gamePointsBalance = 5L, entryGamePoints = 10L).isFailure)
-        assertTrue(GamePointsPolicy.validateContestEntry(gamePointsBalance = 25L, entryGamePoints = 10L).isSuccess)
+        assertTrue(GamePointsPolicy.validateContestEntry(bcpTotalBalance = 5L, entryBcp = 10L).isFailure)
+        assertTrue(GamePointsPolicy.validateContestEntry(bcpTotalBalance = 25L, entryBcp = 10L).isSuccess)
+
+        val validContest = GameContestConfig(id = "c1", title = "Campus 2P", entryFeeBcp = 10L, winningPrizeBcp = 25L, winnerAdBonusBcp = 10L)
+        assertTrue(GamePointsPolicy.validateContestConfig(validContest).isSuccess)
+        assertTrue(GamePointsPolicy.validateContestConfig(validContest.copy(winningPrizeBcp = 0L)).isFailure)
+
+        assertTrue(GamePointsPolicy.validateWinnerAdBonusClaim("u1", "u2", 10L, false, "ad1").isFailure)
+        assertTrue(GamePointsPolicy.validateWinnerAdBonusClaim("u1", "u1", 10L, true, "ad1").isFailure)
+        assertTrue(GamePointsPolicy.validateWinnerAdBonusClaim("u1", "u1", 10L, false, null).isFailure)
+        assertTrue(GamePointsPolicy.validateWinnerAdBonusClaim("u1", "u1", 10L, false, "ad1").isSuccess)
     }
 
     @Test
-    fun `referral policy blocks self referral duplicates and over cap claims`() {
-        val settings = ReferralSettingsPayload(enabled = true, maxReferralsPerUser = 2L)
+    fun `multi-level referral policy resolves upline levels safely and blocks self or loops`() {
+        val settings = ReferralSettingsPayload(
+            enabled = true,
+            referrerRewardBcp = 30L,
+            refereeRewardBcp = 20L,
+            maxReferralsPerUser = 3L,
+            multiLevelEnabled = true,
+            levels = listOf(
+                ReferralLevelRule(1, 30L, true),
+                ReferralLevelRule(2, 15L, true),
+                ReferralLevelRule(3, 5L, true)
+            )
+        )
         assertEquals("BCP2026A", ReferralPolicy.normalizeCode(" bcp-2026a! "))
+        assertTrue(ReferralPolicy.validateReferralClaim("u1", "u1", null, 0L, settings).isFailure)
+        assertTrue(ReferralPolicy.validateReferralClaim("u2", "u1", "u0", 0L, settings).isFailure)
+        assertTrue(ReferralPolicy.validateReferralClaim("u2", "u1", null, 3L, settings).isFailure)
+        assertTrue(ReferralPolicy.validateReferralClaim("u2", "u1", null, 1L, settings).isSuccess)
 
-        assertTrue(
-            ReferralPolicy.validateReferralClaim("u1", "u1", null, 0L, settings).isFailure
+        val payouts = ReferralPolicy.resolveMultiLevelRewards(
+            requesterUid = "u4",
+            ancestorChainUids = listOf("u3", "u2", "u1", "u4"),
+            settings = settings
         )
-        assertTrue(
-            ReferralPolicy.validateReferralClaim("u2", "u1", "u0", 0L, settings).isFailure
-        )
-        assertTrue(
-            ReferralPolicy.validateReferralClaim("u2", "u1", null, 2L, settings).isFailure
-        )
-        assertTrue(
-            ReferralPolicy.validateReferralClaim("u2", "u1", null, 1L, settings).isSuccess
+        assertEquals(
+            listOf(1 to ("u3" to 30L), 2 to ("u2" to 15L), 3 to ("u1" to 5L)),
+            payouts
         )
     }
 
     @Test
-    fun `ad gate and remove ads policies enforce verified reward unlock and passive suppression`() {
+    fun `tiered ad cooldown policy validates ranges and picks correct cooldown seconds`() {
+        val tiers = listOf(
+            AdCooldownTier("t1", 1L, 3L, 15L, true),
+            AdCooldownTier("t2", 4L, 6L, 45L, true),
+            AdCooldownTier("t3", 7L, 0L, 90L, true)
+        )
+        assertTrue(AdCooldownPolicy.validateTiers(tiers).isSuccess)
+        assertTrue(AdCooldownPolicy.validateTiers(listOf(AdCooldownTier("bad", 5L, 2L, 30L, true))).isFailure)
+
+        assertEquals(15L, AdCooldownPolicy.cooldownSecondsForAdNumber(1L, true, tiers))
+        assertEquals(45L, AdCooldownPolicy.cooldownSecondsForAdNumber(5L, true, tiers))
+        assertEquals(90L, AdCooldownPolicy.cooldownSecondsForAdNumber(9L, true, tiers))
+        assertEquals(0L, AdCooldownPolicy.cooldownSecondsForAdNumber(2L, false, tiers))
+        assertEquals("01m 30s", AdCooldownPolicy.formatCooldownSeconds(90L))
+    }
+
+    @Test
+    fun `ad gate policy enforces verified reward unlock and caps`() {
         assertTrue(AdGatePolicy.canCreditRewardedAction(requireRewardedAd = true, verifiedClaimId = null).isFailure)
         assertTrue(AdGatePolicy.canCreditRewardedAction(requireRewardedAd = true, verifiedClaimId = "  ").isFailure)
         assertTrue(AdGatePolicy.canCreditRewardedAction(requireRewardedAd = true, verifiedClaimId = "ad_u1_claim").isSuccess)
@@ -171,13 +202,5 @@ class RewardSystemAndPolicyTest {
 
         assertTrue(AdGatePolicy.canWatchRewardedAd(true, 5L, 2, 10L, 10).isFailure)
         assertTrue(AdGatePolicy.canWatchRewardedAd(true, 5L, 2, 10L, 5).isSuccess)
-
-        assertFalse(RemoveAdsPolicy.shouldShowPassiveAds(placementEnabled = true, userRemoveAdsUnlocked = true))
-        assertTrue(RemoveAdsPolicy.shouldShowPassiveAds(placementEnabled = true, userRemoveAdsUnlocked = false))
-
-        val rmSettings = RemoveAdsSettingsPayload(enabled = true, unlockCostBcp = 500L, allowSelfUnlockWithBcp = true)
-        assertTrue(RemoveAdsPolicy.validateUnlockPurchase(rmSettings, userUnlocked = true, walletTotalBcp = 1000L).isFailure)
-        assertTrue(RemoveAdsPolicy.validateUnlockPurchase(rmSettings, userUnlocked = false, walletTotalBcp = 300L).isFailure)
-        assertTrue(RemoveAdsPolicy.validateUnlockPurchase(rmSettings, userUnlocked = false, walletTotalBcp = 600L).isSuccess)
     }
 }

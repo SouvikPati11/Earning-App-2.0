@@ -62,6 +62,7 @@ service cloud.firestore {
              isOptionalString(data, 'referralCode', 32) &&
              isOptionalString(data, 'referredBy', 128) &&
              isOptionalString(data, 'referredByCode', 32) &&
+             (!('referralChain' in data) || (data.referralChain is list && data.referralChain.size() <= 10 && (data.referralChain.size() == 0 || data.referralChain[0] is string))) &&
              (!('referralCount' in data) || (data.referralCount is int && data.referralCount >= 0)) &&
              (!('removeAdsUnlocked' in data) || data.removeAdsUnlocked is bool) &&
              data.accountStatus in ['ACTIVE', 'SUSPENDED', 'BANNED'] &&
@@ -98,11 +99,13 @@ service cloud.firestore {
     function isValidWalletTransaction(data) {
       return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
              data.type in ['CREDIT', 'DEBIT', 'REVERSAL', 'ADJUSTMENT', 'WITHDRAWAL_RESERVE', 'WITHDRAWAL_RELEASE', 'WITHDRAWAL_PAID', 'LUDO_ENTRY', 'LUDO_REWARD', 'GAME_POINTS_CREDIT', 'GAME_POINTS_DEBIT'] &&
-             data.source in ['DAILY_CHECKIN', 'SCRATCH_CARD', 'SPIN_WHEEL', 'TASK_REWARD', 'ADMOB_REWARD', 'WITHDRAWAL', 'LUDO_MATCH', 'ADMIN_ADJUSTMENT', 'CAMPAIGN', 'REFERRAL_BONUS', 'REMOVE_ADS', 'GAME_POINTS_BONUS'] &&
+             data.source in ['DAILY_CHECKIN', 'SCRATCH_CARD', 'SPIN_WHEEL', 'TASK_REWARD', 'ADMOB_REWARD', 'UNITY_AD_REWARD', 'WINNER_AD_BONUS', 'WITHDRAWAL', 'LUDO_MATCH', 'ADMIN_ADJUSTMENT', 'CAMPAIGN', 'REFERRAL_BONUS', 'REMOVE_ADS', 'GAME_POINTS_BONUS'] &&
              data.amount is int && data.amount > 0 && data.amount <= 10000000 &&
              data.withdrawableEligible is bool &&
              (!('currencyBucket' in data) || data.currencyBucket in ['BCP', 'GAME_POINTS']) &&
              (data.source != 'ADMOB_REWARD' || data.withdrawableEligible == false) &&
+             (data.source != 'UNITY_AD_REWARD' || data.withdrawableEligible == false) &&
+             (data.source != 'WINNER_AD_BONUS' || data.withdrawableEligible == false) &&
              (data.source != 'LUDO_MATCH' || data.withdrawableEligible == false) &&
              (data.source != 'GAME_POINTS_BONUS' || data.withdrawableEligible == false) &&
              (!('currencyBucket' in data) || data.currencyBucket != 'GAME_POINTS' || data.withdrawableEligible == false) &&
@@ -136,6 +139,7 @@ service cloud.firestore {
       return data.userId is string && data.userId.size() <= 128 &&
              data.dateKey is string && data.dateKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
              data.segmentLabel is string && data.segmentLabel.size() >= 1 && data.segmentLabel.size() <= 60 &&
+             (!('segmentIndex' in data) || (data.segmentIndex is int && data.segmentIndex >= 0 && data.segmentIndex <= 64)) &&
              data.rewardBcp is int && data.rewardBcp >= 0 && data.rewardBcp <= 1000 &&
              data.probabilityPercent is number && data.probabilityPercent >= 0 && data.probabilityPercent <= 100 &&
              data.verifiedByBackend is bool &&
@@ -145,11 +149,26 @@ service cloud.firestore {
     function isValidAdReward(data) {
       return data.userId is string && data.userId.size() <= 128 &&
              data.dateKey is string && data.dateKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+             (!('adNetwork' in data) || data.adNetwork in ['ADMOB', 'UNITY']) &&
+             (!('featureKey' in data) || (data.featureKey is string && data.featureKey.size() >= 2 && data.featureKey.size() <= 40)) &&
              data.adUnitId is string && data.adUnitId.size() >= 1 && data.adUnitId.size() <= 128 &&
              data.rewardBcp is int && data.rewardBcp >= 1 && data.rewardBcp <= 500 &&
              data.withdrawableEligible == false &&
              data.idempotencyKey is string && data.idempotencyKey.size() >= 4 && data.idempotencyKey.size() <= 128 &&
              isValidTimestamp(data.createdAt);
+    }
+
+    function isValidAdCooldown(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.featureKey in ['watch_ad', 'spin', 'winner_bonus', 'checkin', 'scratch'] &&
+             data.dateKey is string && data.dateKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+             data.dailyCount is int && data.dailyCount >= 0 && data.dailyCount <= 1000 &&
+             data.totalCount is int && data.totalCount >= 0 && data.totalCount <= 1000000 &&
+             data.lastAdNumber is int && data.lastAdNumber >= 0 && data.lastAdNumber <= 1000000 &&
+             data.cooldownSecondsApplied is int && data.cooldownSecondsApplied >= 0 && data.cooldownSecondsApplied <= 86400 &&
+             data.cooldownUntilMillis is int && data.cooldownUntilMillis >= 0 &&
+             isValidTimestamp(data.lastAdWatchedAt) &&
+             isValidTimestamp(data.updatedAt);
     }
 
     function isValidTask(data) {
@@ -252,11 +271,15 @@ service cloud.firestore {
 
     function isValidLudoRoom(data) {
       return data.roomCode is string && data.roomCode.size() >= 4 && data.roomCode.size() <= 16 &&
+             isOptionalString(data, 'contestId', 128) &&
+             isOptionalString(data, 'contestTitle', 120) &&
              data.hostUserId is string && data.hostUserId.size() >= 1 && data.hostUserId.size() <= 128 &&
              data.mode in ['TWO_PLAYER', 'THREE_PLAYER', 'FOUR_PLAYER'] &&
              data.visibility in ['PUBLIC', 'PRIVATE'] &&
              data.entryFeeBcp is int && data.entryFeeBcp >= 0 && data.entryFeeBcp <= 100000 &&
              data.rewardBcp is int && data.rewardBcp >= 0 && data.rewardBcp <= 400000 &&
+             (!('winnerAdBonusBcp' in data) || (data.winnerAdBonusBcp is int && data.winnerAdBonusBcp >= 0 && data.winnerAdBonusBcp <= 500)) &&
+             (!('winnerAdBonusClaimed' in data) || data.winnerAdBonusClaimed is bool) &&
              data.freePlay is bool &&
              data.status in ['WAITING', 'ACTIVE', 'FINISHED', 'CANCELLED'] &&
              data.playerUids is list && data.playerUids.size() >= 1 && data.playerUids.size() <= 4 &&
@@ -287,6 +310,7 @@ service cloud.firestore {
 
     function isValidLudoMatch(data) {
       return data.roomId is string && data.roomId.size() >= 1 && data.roomId.size() <= 128 &&
+             isOptionalString(data, 'contestId', 128) &&
              data.playerUids is list && data.playerUids.size() >= 1 && data.playerUids.size() <= 4 &&
              data.playerUids[0] is string &&
              data.winnerUserId is string && data.winnerUserId.size() >= 1 && data.winnerUserId.size() <= 128 &&
@@ -294,6 +318,8 @@ service cloud.firestore {
              data.mode is string && data.mode.size() >= 2 && data.mode.size() <= 32 &&
              data.entryFeeBcp is int && data.entryFeeBcp >= 0 &&
              data.rewardBcp is int && data.rewardBcp >= 0 &&
+             (!('winnerAdBonusBcp' in data) || (data.winnerAdBonusBcp is int && data.winnerAdBonusBcp >= 0)) &&
+             (!('winnerAdBonusClaimed' in data) || data.winnerAdBonusClaimed is bool) &&
              data.freePlay is bool &&
              isValidTimestamp(data.createdAt);
     }
@@ -361,6 +387,7 @@ service cloud.firestore {
              data.referrerUserId != data.referredUserId &&
              isOptionalString(data, 'referredUserName', 80) &&
              data.referralCode is string && data.referralCode.size() >= 4 && data.referralCode.size() <= 32 &&
+             (!('level' in data) || (data.level is int && data.level >= 1 && data.level <= 5)) &&
              data.referrerRewardBcp is int && data.referrerRewardBcp >= 0 && data.referrerRewardBcp <= 10000 &&
              data.refereeRewardBcp is int && data.refereeRewardBcp >= 0 && data.refereeRewardBcp <= 10000 &&
              data.withdrawableEligible is bool &&
@@ -382,7 +409,7 @@ service cloud.firestore {
                        (!('referralCount' in incoming()) || incoming().referralCount == 0) &&
                        (!('removeAdsUnlocked' in incoming()) || incoming().removeAdsUnlocked == false) &&
                        incoming().keys().hasAll(['userId', 'displayName', 'accountStatus', 'ludoWins', 'ludoMatchesPlayed', 'totalBcpEarned', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['userId', 'displayName', 'email', 'photoUrl', 'fcmToken', 'referralCode', 'referredBy', 'referredByCode', 'referralCount', 'removeAdsUnlocked', 'accountStatus', 'ludoWins', 'ludoMatchesPlayed', 'totalBcpEarned', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'displayName', 'email', 'photoUrl', 'fcmToken', 'referralCode', 'referredBy', 'referredByCode', 'referralChain', 'referralCount', 'removeAdsUnlocked', 'accountStatus', 'ludoWins', 'ludoMatchesPlayed', 'totalBcpEarned', 'createdAt', 'updatedAt']) &&
                        isValidUserProfile(incoming());
       allow update: if isValidId(userId) && isValidUserProfile(incoming()) &&
                        incoming().userId == existing().userId &&
@@ -392,7 +419,7 @@ service cloud.firestore {
                           incoming().accountStatus == existing().accountStatus &&
                           (!('referredBy' in incoming().diff(existing()).affectedKeys()) || !('referredBy' in existing()) || existing().referredBy == '') &&
                           (!('referredBy' in incoming()) || incoming().referredBy != userId) &&
-                          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'photoUrl', 'fcmToken', 'referredBy', 'referredByCode', 'referralCount', 'removeAdsUnlocked', 'ludoWins', 'ludoMatchesPlayed', 'totalBcpEarned', 'updatedAt']))
+                          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'photoUrl', 'fcmToken', 'referredBy', 'referredByCode', 'referralChain', 'referralCount', 'removeAdsUnlocked', 'ludoWins', 'ludoMatchesPlayed', 'totalBcpEarned', 'updatedAt']))
                        );
       allow delete: if false;
 
@@ -425,7 +452,7 @@ service cloud.firestore {
         allow create: if isValidId(sessionId) && isOwner(userId) &&
                          incoming().userId == userId &&
                          incoming().keys().hasAll(['userId', 'dateKey', 'segmentLabel', 'rewardBcp', 'probabilityPercent', 'verifiedByBackend', 'createdAt']) &&
-                         incoming().keys().hasOnly(['userId', 'dateKey', 'segmentLabel', 'rewardBcp', 'probabilityPercent', 'verifiedByBackend', 'createdAt']) &&
+                         incoming().keys().hasOnly(['userId', 'dateKey', 'segmentLabel', 'segmentIndex', 'rewardBcp', 'probabilityPercent', 'verifiedByBackend', 'createdAt']) &&
                          isValidSpinSession(incoming());
         allow update, delete: if false;
       }
@@ -437,8 +464,32 @@ service cloud.firestore {
                          incoming().userId == userId &&
                          incoming().withdrawableEligible == false &&
                          incoming().keys().hasAll(['userId', 'dateKey', 'adUnitId', 'rewardBcp', 'withdrawableEligible', 'idempotencyKey', 'createdAt']) &&
-                         incoming().keys().hasOnly(['userId', 'dateKey', 'adUnitId', 'rewardBcp', 'withdrawableEligible', 'idempotencyKey', 'createdAt']) &&
+                         incoming().keys().hasOnly(['userId', 'dateKey', 'adNetwork', 'featureKey', 'adUnitId', 'rewardBcp', 'withdrawableEligible', 'idempotencyKey', 'createdAt']) &&
                          isValidAdReward(incoming());
+        allow update, delete: if false;
+      }
+
+      match /ad_cooldowns/{featureKey} {
+        allow get: if isValidId(featureKey) && (isOwner(userId) || isAdmin());
+        allow list: if isOwner(userId) || isAdmin();
+        allow create, update: if isValidId(featureKey) && (isOwner(userId) || isAdmin()) &&
+                                 incoming().userId == userId &&
+                                 incoming().featureKey == featureKey &&
+                                 incoming().keys().hasAll(['userId', 'featureKey', 'dateKey', 'dailyCount', 'totalCount', 'lastAdNumber', 'cooldownSecondsApplied', 'cooldownUntilMillis', 'lastAdWatchedAt', 'updatedAt']) &&
+                                 incoming().keys().hasOnly(['userId', 'featureKey', 'dateKey', 'dailyCount', 'totalCount', 'lastAdNumber', 'cooldownSecondsApplied', 'cooldownUntilMillis', 'lastAdWatchedAt', 'updatedAt']) &&
+                                 isValidAdCooldown(incoming());
+        allow delete: if isAdmin();
+      }
+
+      match /winner_ad_claims/{roomId} {
+        allow get: if isValidId(roomId) && (isOwner(userId) || isAdmin());
+        allow list: if isOwner(userId) || isAdmin();
+        allow create: if isValidId(roomId) && isOwner(userId) &&
+                         incoming().userId == userId &&
+                         incoming().roomId == roomId &&
+                         incoming().rewardBcp is int && incoming().rewardBcp > 0 && incoming().rewardBcp <= 500 &&
+                         isValidTimestamp(incoming().createdAt) &&
+                         incoming().keys().hasOnly(['userId', 'roomId', 'rewardBcp', 'adNetwork', 'idempotencyKey', 'createdAt']);
         allow update, delete: if false;
       }
 
@@ -615,7 +666,7 @@ service cloud.firestore {
                        request.auth.uid in incoming().playerUids &&
                        incoming().status == 'WAITING' &&
                        incoming().keys().hasAll(['roomCode', 'hostUserId', 'mode', 'visibility', 'entryFeeBcp', 'rewardBcp', 'freePlay', 'status', 'playerUids', 'currentTurnIndex', 'lastDiceValue', 'awaitingMove', 'consecutiveSixes', 'tokensJson', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['roomCode', 'hostUserId', 'mode', 'visibility', 'entryFeeBcp', 'rewardBcp', 'freePlay', 'status', 'playerUids', 'playerNames', 'currentTurnIndex', 'lastDiceValue', 'awaitingMove', 'consecutiveSixes', 'tokensJson', 'winnerUserId', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['roomCode', 'contestId', 'contestTitle', 'hostUserId', 'mode', 'visibility', 'entryFeeBcp', 'rewardBcp', 'winnerAdBonusBcp', 'winnerAdBonusClaimed', 'freePlay', 'status', 'playerUids', 'playerNames', 'currentTurnIndex', 'lastDiceValue', 'awaitingMove', 'consecutiveSixes', 'tokensJson', 'winnerUserId', 'createdAt', 'updatedAt']) &&
                        isValidLudoRoom(incoming());
       allow update: if isValidId(roomId) && isSignedIn() && isValidLudoRoom(incoming()) &&
                        incoming().hostUserId == existing().hostUserId &&
@@ -626,7 +677,12 @@ service cloud.firestore {
                           incoming().diff(existing()).affectedKeys().hasOnly(['playerUids', 'playerNames', 'status', 'tokensJson', 'updatedAt'])) ||
                          (existing().status == 'ACTIVE' &&
                           request.auth.uid in existing().playerUids &&
-                          incoming().diff(existing()).affectedKeys().hasOnly(['currentTurnIndex', 'lastDiceValue', 'awaitingMove', 'consecutiveSixes', 'tokensJson', 'status', 'winnerUserId', 'updatedAt']))
+                          incoming().diff(existing()).affectedKeys().hasOnly(['currentTurnIndex', 'lastDiceValue', 'awaitingMove', 'consecutiveSixes', 'tokensJson', 'status', 'winnerUserId', 'updatedAt'])) ||
+                         (existing().status == 'FINISHED' &&
+                          existing().winnerUserId == request.auth.uid &&
+                          (!('winnerAdBonusClaimed' in existing()) || existing().winnerAdBonusClaimed == false) &&
+                          incoming().winnerAdBonusClaimed == true &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['winnerAdBonusClaimed', 'updatedAt']))
                        );
       allow delete: if false;
 
@@ -650,9 +706,16 @@ service cloud.firestore {
       allow create: if isValidId(matchId) && isSignedIn() &&
                        request.auth.uid in incoming().playerUids &&
                        incoming().keys().hasAll(['roomId', 'playerUids', 'winnerUserId', 'winnerName', 'mode', 'entryFeeBcp', 'rewardBcp', 'freePlay', 'createdAt']) &&
-                       incoming().keys().hasOnly(['roomId', 'playerUids', 'winnerUserId', 'winnerName', 'mode', 'entryFeeBcp', 'rewardBcp', 'freePlay', 'createdAt']) &&
+                       incoming().keys().hasOnly(['roomId', 'contestId', 'playerUids', 'winnerUserId', 'winnerName', 'mode', 'entryFeeBcp', 'rewardBcp', 'winnerAdBonusBcp', 'winnerAdBonusClaimed', 'freePlay', 'createdAt']) &&
                        isValidLudoMatch(incoming());
-      allow update, delete: if false;
+      allow update: if isValidId(matchId) && isSignedIn() && (
+        isAdmin() ||
+        (existing().winnerUserId == request.auth.uid &&
+         (!('winnerAdBonusClaimed' in existing()) || existing().winnerAdBonusClaimed == false) &&
+         incoming().winnerAdBonusClaimed == true &&
+         incoming().diff(existing()).affectedKeys().hasOnly(['winnerAdBonusClaimed']))
+      );
+      allow delete: if false;
     }
 
     match /leaderboard/{userId} {
@@ -736,9 +799,37 @@ service cloud.firestore {
                        exists(/databases/$(database)/documents/referral_codes/$(incoming().referralCode)) &&
                        get(/databases/$(database)/documents/referral_codes/$(incoming().referralCode)).data.userId == incoming().referrerUserId &&
                        incoming().keys().hasAll(['referrerUserId', 'referredUserId', 'referralCode', 'referrerRewardBcp', 'refereeRewardBcp', 'withdrawableEligible', 'status', 'createdAt']) &&
-                       incoming().keys().hasOnly(['referrerUserId', 'referredUserId', 'referredUserName', 'referralCode', 'referrerRewardBcp', 'refereeRewardBcp', 'withdrawableEligible', 'status', 'createdAt']) &&
+                       incoming().keys().hasOnly(['referrerUserId', 'referredUserId', 'referredUserName', 'referralCode', 'level', 'referrerRewardBcp', 'refereeRewardBcp', 'withdrawableEligible', 'status', 'createdAt']) &&
                        isValidReferralRecord(incoming());
       allow update: if isValidId(referredUserId) && isSignedIn() && isValidReferralRecord(incoming()) && (
+        isAdmin() ||
+        (existing().referrerUserId == request.auth.uid &&
+         existing().status == 'PENDING_REFERRER_CLAIM' &&
+         incoming().status == 'CREDITED' &&
+         incoming().diff(existing()).affectedKeys().hasOnly(['status']))
+      );
+      allow delete: if false;
+    }
+
+    match /referral_payouts/{payoutId} {
+      allow get: if isValidId(payoutId) && isSignedIn() && (
+        existing().referrerUserId == request.auth.uid ||
+        existing().referredUserId == request.auth.uid ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        existing().referrerUserId == request.auth.uid ||
+        existing().referredUserId == request.auth.uid ||
+        isAdmin()
+      );
+      allow create: if isValidId(payoutId) && isSignedIn() &&
+                       incoming().referredUserId == request.auth.uid &&
+                       incoming().referrerUserId != request.auth.uid &&
+                       incoming().status == 'PENDING_REFERRER_CLAIM' &&
+                       isValidReferralRecord(incoming()) &&
+                       incoming().keys().hasAll(['referrerUserId', 'referredUserId', 'referralCode', 'level', 'referrerRewardBcp', 'refereeRewardBcp', 'withdrawableEligible', 'status', 'createdAt']) &&
+                       incoming().keys().hasOnly(['referrerUserId', 'referredUserId', 'referredUserName', 'referralCode', 'level', 'referrerRewardBcp', 'refereeRewardBcp', 'withdrawableEligible', 'status', 'createdAt']);
+      allow update: if isValidId(payoutId) && isSignedIn() && isValidReferralRecord(incoming()) && (
         isAdmin() ||
         (existing().referrerUserId == request.auth.uid &&
          existing().status == 'PENDING_REFERRER_CLAIM' &&

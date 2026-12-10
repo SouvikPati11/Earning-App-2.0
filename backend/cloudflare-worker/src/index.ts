@@ -3,10 +3,9 @@
  *
  * - Verifies Firebase Auth ID Tokens (RS256 against Google public JWKs).
  * - Signs short-lived Google OAuth2 Service Account assertions via WebCrypto for Firestore REST & FCM v1.
- * - Executes single atomic commits writing session/checkin/ad doc + wallet + tx_{key} ledger + users.totalBcpEarned.
- * - Honors Admin configs (reward_configs/*, app_settings/admob, app_settings/app_config) and daily limits.
- * - Enforces AdMob non-withdrawable policy (withdrawableEligible = false ALWAYS).
- * - Provides AdMob SSV callback endpoint (/api/admob/ssv).
+ * - Executes atomic commits for Check-in, Scratch, Spin (exact weighted index), Watch Ad (AdMob + Unity),
+ *   Tiered Ad Cooldowns (server clock enforced), Multi-level Referrals, Ludo Winner Ad Bonus, and Withdrawals.
+ * - Enforces AdMob / Unity / Winner Ad Bonus / Ludo non-withdrawable compliance (withdrawableEligible = false ALWAYS).
  */
 
 export interface Env {
@@ -39,6 +38,21 @@ interface AppConfig {
   adsEnabled?: boolean;
 }
 
+interface CooldownTier {
+  id?: string;
+  startAdNumber: number;
+  endAdNumber: number;
+  cooldownSeconds: number;
+  enabled?: boolean;
+}
+
+interface AdCooldownConfig {
+  spinCooldownEnabled?: boolean;
+  spinTiers?: CooldownTier[];
+  watchAdCooldownEnabled?: boolean;
+  watchAdTiers?: CooldownTier[];
+}
+
 const JWK_ENDPOINT =
   "https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com";
 
@@ -50,7 +64,12 @@ export default {
 
     const url = new URL(request.url);
     if (request.method === "GET" && url.pathname === "/health") {
-      return jsonResponse({ status: "ok", service: "bcp-arena-worker" });
+      return jsonResponse({ status: "ok", service: "bcp-arena-worker", serverTimeMillis: Date.now() });
+    }
+
+    if (request.method === "GET" && url.pathname === "/api/time") {
+      const now = Date.now();
+      return jsonResponse({ serverTimeMillis: now, dateKey: new Date(now).toISOString().slice(0, 10) });
     }
 
     if (request.method === "GET" && url.pathname === "/api/admob/ssv") {
@@ -70,6 +89,10 @@ export default {
           return await handleSpinWheel(request, env, accessToken, user);
         case "POST /api/rewards/admob":
           return await handleAdMobReward(request, env, accessToken, user);
+        case "POST /api/rewards/winner-ad-bonus":
+          return await handleWinnerAdBonus(request, env, accessToken, user);
+        case "POST /api/referrals/claim":
+          return await handleMultiLevelReferralClaim(request, env, accessToken, user);
         case "POST /api/withdrawals/request":
           return await handleWithdrawalRequest(request, env, accessToken, user);
         case "POST /api/admin/notify":
@@ -283,6 +306,12 @@ function readStringField(doc: Record<string, unknown> | null, name: string, fall
   return fields[name]?.stringValue ?? fallback;
 }
 
+function readStringArrayField(doc: Record<string, unknown> | null, name: string): string[] {
+  const fields = (doc?.fields as Record<string, { arrayValue?: { values?: Array<{ stringValue?: string }> } }> | undefined) ?? {};
+  const vals = fields[name]?.arrayValue?.values ?? [];
+  return vals.map((v) => v.stringValue ?? "").filter(Boolean);
+}
+
 async function readAppConfig(env: Env, accessToken: string): Promise<AppConfig> {
   const doc = await getFirestoreDoc(env, accessToken, "app_settings/app_config");
   const raw = readStringField(doc, "payloadJson", "");
@@ -294,6 +323,37 @@ async function readAppConfig(env: Env, accessToken: string): Promise<AppConfig> 
   }
 }
 
+async function readAdCooldownConfig(env: Env, accessToken: string): Promise<AdCooldownConfig> {
+  const doc = await getFirestoreDoc(env, accessToken, "app_settings/ad_cooldowns");
+  const raw = readStringField(doc, "payloadJson", "");
+  if (!raw) return {};
+  try {
+    return JSON.parse(raw) as AdCooldownConfig;
+  } catch {
+    return {};
+  }
+}
+
+function resolveCooldownSeconds(adNumber: number, featureEnabled: boolean, tiers: CooldownTier[]): number {
+  if (!featureEnabled || adNumber <= 0) return 0;
+  const enabled = (tiers ?? []).filter((t) => t.enabled !== false).sort((a, b) => a.startAdNumber - b.startAdNumber);
+  if (enabled.length === 0) return 0;
+  const exact = enabled.find((t) => adNumber >= t.startAdNumber && (t.endAdNumber <= 0 || adNumber <= t.endAdNumber));
+  if (exact) return Math.max(0, exact.cooldownSeconds);
+  const fallback = [...enabled].reverse().find((t) => adNumber >= t.startAdNumber);
+  return fallback ? Math.max(0, fallback.cooldownSeconds) : 0;
+}
+
+function isNonWithdrawableSource(source: string): boolean {
+  return (
+    source === "ADMOB_REWARD" ||
+    source === "UNITY_AD_REWARD" ||
+    source === "WINNER_AD_BONUS" ||
+    source === "LUDO_MATCH" ||
+    source === "GAME_POINTS_BONUS"
+  );
+}
+
 async function commitAtomicCredit(
   env: Env,
   accessToken: string,
@@ -303,11 +363,12 @@ async function commitAtomicCredit(
   source: string,
   description: string,
   idempotencyKey: string,
+  extraWrites: Array<Record<string, unknown>> = [],
   sessionWrite?: { path: string; fields: Record<string, unknown> }
 ): Promise<number> {
   const safeKey = sanitizeKey(idempotencyKey);
   const txId = `tx_${safeKey}`;
-  const effectiveWithdrawable = source === "ADMOB_REWARD" ? false : withdrawableEligible;
+  const effectiveWithdrawable = isNonWithdrawableSource(source) ? false : withdrawableEligible;
 
   const existingTx = await getFirestoreDoc(env, accessToken, `transactions/${txId}`);
   if (existingTx) {
@@ -324,13 +385,14 @@ async function commitAtomicCredit(
   const eligible = prevEligible + (effectiveWithdrawable ? amountBcp : 0);
   const nonCashable = prevNonCashable + (effectiveWithdrawable ? 0 : amountBcp);
   const total = eligible + nonCashable;
+  const gamePointsBalance = readIntField(wallet, "gamePointsBalance", 0);
   const lifetimeEarned = readIntField(wallet, "lifetimeEarned", 0) + amountBcp;
   const pendingReserved = readIntField(wallet, "pendingReserved", 0);
   const lifetimeWithdrawn = readIntField(wallet, "lifetimeWithdrawn", 0);
   const nowIso = new Date().toISOString();
 
   const prefix = docPrefix(env);
-  const writes: Array<Record<string, unknown>> = [];
+  const writes: Array<Record<string, unknown>> = [...extraWrites];
 
   if (sessionWrite) {
     writes.push({
@@ -351,6 +413,7 @@ async function commitAtomicCredit(
           totalBalance: { integerValue: String(total) },
           eligibleBalance: { integerValue: String(eligible) },
           nonCashableBalance: { integerValue: String(nonCashable) },
+          gamePointsBalance: { integerValue: String(gamePointsBalance) },
           pendingReserved: { integerValue: String(pendingReserved) },
           lifetimeEarned: { integerValue: String(lifetimeEarned) },
           lifetimeWithdrawn: { integerValue: String(lifetimeWithdrawn) },
@@ -369,6 +432,7 @@ async function commitAtomicCredit(
           source: { stringValue: source },
           amount: { integerValue: String(amountBcp) },
           withdrawableEligible: { booleanValue: effectiveWithdrawable },
+          currencyBucket: { stringValue: "BCP" },
           status: { stringValue: "COMPLETED" },
           description: { stringValue: description.slice(0, 240) },
           referenceId: { stringValue: safeKey },
@@ -426,7 +490,8 @@ async function handleDailyCheckin(
   }
 
   const body = (await request.json()) as { idempotencyKey?: string };
-  const dateKey = new Date().toISOString().slice(0, 10);
+  const nowMillis = Date.now();
+  const dateKey = new Date(nowMillis).toISOString().slice(0, 10);
   const checkinPath = `users/${user.uid}/checkins/${dateKey}`;
   const existing = await getFirestoreDoc(env, accessToken, checkinPath);
   if (existing) {
@@ -442,14 +507,30 @@ async function handleDailyCheckin(
   const streakBonus = Math.max(0, Math.min(100, readIntField(cfg, "streakBonusBcp", 5)));
   const budgetCap = Math.max(baseReward, readIntField(cfg, "dailyBudgetBcp", 1000));
 
-  const yesterday = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
+  const yesterday = new Date(nowMillis - 86400000).toISOString().slice(0, 10);
   const yDoc = await getFirestoreDoc(env, accessToken, `users/${user.uid}/checkins/${yesterday}`);
   const prevStreak = yDoc ? readIntField(yDoc, "streakDay", 0) : 0;
   const streakDay = (prevStreak % 7) + 1;
-  const reward = Math.min(budgetCap, baseReward + (streakDay - 1) * streakBonus);
+
+  let reward = Math.min(budgetCap, baseReward + (streakDay - 1) * streakBonus);
+  const rawOptions = readStringField(cfg, "optionsJson", "");
+  if (rawOptions) {
+    try {
+      const parsed = JSON.parse(rawOptions) as { dailyRewards?: number[] };
+      if (Array.isArray(parsed.dailyRewards) && parsed.dailyRewards.length === 7) {
+        const dayVal = Number(parsed.dailyRewards[streakDay - 1]);
+        if (Number.isFinite(dayVal) && dayVal > 0) {
+          reward = Math.min(Math.max(budgetCap, dayVal), dayVal);
+        }
+      }
+    } catch {
+      // keep formula fallback
+    }
+  }
+
   const withdrawable = readBoolField(cfg, "withdrawableEligible", false);
   const key = sanitizeKey(body.idempotencyKey ?? `checkin_${user.uid}_${dateKey}`);
-  const nowIso = new Date().toISOString();
+  const nowIso = new Date(nowMillis).toISOString();
 
   const newBalance = await commitAtomicCredit(
     env,
@@ -460,6 +541,7 @@ async function handleDailyCheckin(
     "DAILY_CHECKIN",
     `Daily Check-in Day ${streakDay} (${dateKey})`,
     key,
+    [],
     {
       path: checkinPath,
       fields: {
@@ -471,7 +553,7 @@ async function handleDailyCheckin(
       },
     }
   );
-  return jsonResponse({ success: true, rewardBcp: reward, newBalance, label: dateKey });
+  return jsonResponse({ success: true, rewardBcp: reward, newBalance, label: dateKey, serverTimeMillis: nowMillis });
 }
 
 async function handleScratchCard(
@@ -494,32 +576,56 @@ async function handleScratchCard(
     return jsonResponse({ success: false, message: "Scratch Card is currently disabled by Admin." }, 403);
   }
 
-  const dateKey = new Date().toISOString().slice(0, 10);
+  const nowMillis = Date.now();
+  const dateKey = new Date(nowMillis).toISOString().slice(0, 10);
   const dailyLimit = readIntField(cfg, "dailyLimit", 3);
   const todayDocs = await listSubcollectionDocsForDate(env, accessToken, user.uid, "scratch_sessions", dateKey);
   if (todayDocs.length >= dailyLimit) {
     return jsonResponse({ success: false, message: `Daily scratch limit (${dailyLimit}) reached.` }, 429);
   }
 
-  let prizes = [5, 10, 15, 20, 25, 50];
+  let reward = 10;
   const rawOptions = readStringField(cfg, "optionsJson", "");
   if (rawOptions) {
     try {
-      const parsed = JSON.parse(rawOptions) as unknown;
+      const parsed = JSON.parse(rawOptions) as {
+        prizes?: unknown[];
+        weightedPrizes?: Array<{ rewardBcp?: number; probabilityPercent?: number; enabled?: boolean }>;
+      } | number[];
       if (Array.isArray(parsed) && parsed.length > 0) {
-        prizes = parsed.map(Number).filter((n) => Number.isFinite(n) && n >= 0);
-      } else if (parsed && typeof parsed === "object" && Array.isArray((parsed as { prizes?: unknown }).prizes)) {
-        const list = ((parsed as { prizes: unknown[] }).prizes).map(Number).filter((n) => Number.isFinite(n) && n >= 0);
-        if (list.length > 0) prizes = list;
+        const list = parsed.map(Number).filter((n) => Number.isFinite(n) && n >= 0);
+        if (list.length > 0) reward = list[cryptoRandomInt(list.length)];
+      } else if (parsed && typeof parsed === "object") {
+        const weighted = (parsed.weightedPrizes ?? []).filter(
+          (w) => w.enabled !== false && Number(w.probabilityPercent ?? 0) > 0
+        );
+        if (weighted.length > 0) {
+          const totalW = weighted.reduce((acc, s) => acc + Number(s.probabilityPercent ?? 0), 0);
+          const arr = new Uint32Array(1);
+          crypto.getRandomValues(arr);
+          let roll = (arr[0] / 0xffffffff) * totalW;
+          let picked = weighted[weighted.length - 1];
+          for (const item of weighted) {
+            roll -= Number(item.probabilityPercent ?? 0);
+            if (roll <= 0) {
+              picked = item;
+              break;
+            }
+          }
+          reward = Number(picked.rewardBcp ?? 10);
+        } else if (Array.isArray(parsed.prizes) && parsed.prizes.length > 0) {
+          const list = parsed.prizes.map(Number).filter((n) => Number.isFinite(n) && n >= 0);
+          if (list.length > 0) reward = list[cryptoRandomInt(list.length)];
+        }
       }
     } catch {
-      // keep defaults
+      // keep default
     }
   }
 
-  const reward = Math.max(0, Math.min(1000, prizes[cryptoRandomInt(prizes.length)]));
+  reward = Math.max(0, Math.min(1000, reward));
   const withdrawable = readBoolField(cfg, "withdrawableEligible", false);
-  const nowIso = new Date().toISOString();
+  const nowIso = new Date(nowMillis).toISOString();
 
   const newBalance = await commitAtomicCredit(
     env,
@@ -530,6 +636,7 @@ async function handleScratchCard(
     "SCRATCH_CARD",
     `Server-verified Scratch Card (+${reward} BCP)`,
     key,
+    [],
     {
       path: `users/${user.uid}/scratch_sessions/${key}`,
       fields: {
@@ -541,7 +648,7 @@ async function handleScratchCard(
       },
     }
   );
-  return jsonResponse({ success: true, rewardBcp: reward, newBalance, label: `${reward} BCP` });
+  return jsonResponse({ success: true, rewardBcp: reward, newBalance, label: `${reward} BCP`, serverTimeMillis: nowMillis });
 }
 
 async function handleSpinWheel(
@@ -555,16 +662,33 @@ async function handleSpinWheel(
     return jsonResponse({ success: false, message: "Spin Wheel is currently paused." }, 403);
   }
 
-  const body = (await request.json()) as { idempotencyKey?: string };
+  const body = (await request.json()) as { idempotencyKey?: string; payload?: { adClaimId?: string } };
   const key = sanitizeKey(body.idempotencyKey ?? "");
   if (!key) throw new Error("idempotencyKey required");
 
+  const nowMillis = Date.now();
   const cfg = await getFirestoreDoc(env, accessToken, "reward_configs/spin_wheel");
   if (cfg && !readBoolField(cfg, "enabled", true)) {
     return jsonResponse({ success: false, message: "Spin Wheel is currently disabled by Admin." }, 403);
   }
 
-  const dateKey = new Date().toISOString().slice(0, 10);
+  const requireAd = readBoolField(cfg, "requireRewardedAd", false);
+  const adCooldownCfg = await readAdCooldownConfig(env, accessToken);
+  const spinCooldownDoc = await getFirestoreDoc(env, accessToken, `users/${user.uid}/ad_cooldowns/spin`);
+  if (requireAd && adCooldownCfg.spinCooldownEnabled !== false && spinCooldownDoc) {
+    const cooldownUntil = readIntField(spinCooldownDoc, "cooldownUntilMillis", 0);
+    if (cooldownUntil > nowMillis) {
+      const remSec = Math.ceil((cooldownUntil - nowMillis) / 1000);
+      return jsonResponse({
+        success: false,
+        cooldownUntilMillis: cooldownUntil,
+        serverTimeMillis: nowMillis,
+        message: `Spin Ad cooldown active. Wait ${remSec}s before next rewarded spin.`,
+      }, 429);
+    }
+  }
+
+  const dateKey = new Date(nowMillis).toISOString().slice(0, 10);
   const dailyLimit = readIntField(cfg, "dailyLimit", 3);
   const todayDocs = await listSubcollectionDocsForDate(env, accessToken, user.uid, "spin_sessions", dateKey);
   if (todayDocs.length >= dailyLimit) {
@@ -572,23 +696,31 @@ async function handleSpinWheel(
   }
 
   let segments = [
-    { label: "5 BCP", rewardBcp: 5, probabilityPercent: 35 },
-    { label: "10 BCP", rewardBcp: 10, probabilityPercent: 25 },
-    { label: "15 BCP", rewardBcp: 15, probabilityPercent: 18 },
-    { label: "25 BCP", rewardBcp: 25, probabilityPercent: 12 },
-    { label: "50 BCP", rewardBcp: 50, probabilityPercent: 7 },
-    { label: "100 BCP", rewardBcp: 100, probabilityPercent: 3 },
+    { label: "5 BCP", rewardBcp: 5, probabilityPercent: 35, enabled: true },
+    { label: "10 BCP", rewardBcp: 10, probabilityPercent: 25, enabled: true },
+    { label: "15 BCP", rewardBcp: 15, probabilityPercent: 20, enabled: true },
+    { label: "25 BCP", rewardBcp: 25, probabilityPercent: 12, enabled: true },
+    { label: "50 BCP", rewardBcp: 50, probabilityPercent: 8, enabled: true },
   ];
   const rawOptions = readStringField(cfg, "optionsJson", "");
   if (rawOptions) {
     try {
-      const parsed = JSON.parse(rawOptions) as Array<{ label?: string; rewardBcp?: number; probabilityPercent?: number }>;
+      const parsed = JSON.parse(rawOptions) as Array<{
+        label?: string;
+        rewardBcp?: number;
+        probabilityPercent?: number;
+        enabled?: boolean;
+      }>;
       if (Array.isArray(parsed) && parsed.length > 0) {
-        segments = parsed.map((s) => ({
-          label: String(s.label ?? `${s.rewardBcp ?? 5} BCP`).slice(0, 60),
-          rewardBcp: Math.max(0, Math.min(1000, Number(s.rewardBcp ?? 0))),
-          probabilityPercent: Math.max(0.1, Number(s.probabilityPercent ?? 1)),
-        }));
+        const enabledParsed = parsed
+          .filter((s) => s.enabled !== false && Number(s.probabilityPercent ?? 0) > 0)
+          .map((s) => ({
+            label: String(s.label ?? `${s.rewardBcp ?? 5} BCP`).slice(0, 60),
+            rewardBcp: Math.max(0, Math.min(1000, Number(s.rewardBcp ?? 0))),
+            probabilityPercent: Math.max(0.01, Number(s.probabilityPercent ?? 1)),
+            enabled: true,
+          }));
+        if (enabledParsed.length > 0) segments = enabledParsed;
       }
     } catch {
       // keep defaults
@@ -599,17 +731,51 @@ async function handleSpinWheel(
   const randBytes = new Uint32Array(1);
   crypto.getRandomValues(randBytes);
   let roll = (randBytes[0] / 0xffffffff) * totalWeight;
-  let chosen = segments[segments.length - 1];
-  for (const seg of segments) {
-    roll -= seg.probabilityPercent;
+  let chosenIndex = segments.length - 1;
+  let chosen = segments[chosenIndex];
+  for (let idx = 0; idx < segments.length; idx++) {
+    roll -= segments[idx].probabilityPercent;
     if (roll <= 0) {
-      chosen = seg;
+      chosenIndex = idx;
+      chosen = segments[idx];
       break;
     }
   }
 
   const withdrawable = readBoolField(cfg, "withdrawableEligible", false);
-  const nowIso = new Date().toISOString();
+  const nowIso = new Date(nowMillis).toISOString();
+  const extraWrites: Array<Record<string, unknown>> = [];
+  let nextCooldownUntil = 0;
+
+  if (requireAd && body.payload?.adClaimId) {
+    const prevDate = readStringField(spinCooldownDoc, "dateKey", "");
+    const prevDaily = prevDate === dateKey ? readIntField(spinCooldownDoc, "dailyCount", 0) : 0;
+    const prevTotal = readIntField(spinCooldownDoc, "totalCount", 0);
+    const adNumber = prevDaily + 1;
+    const cooldownSec = resolveCooldownSeconds(
+      adNumber,
+      adCooldownCfg.spinCooldownEnabled !== false,
+      adCooldownCfg.spinTiers ?? []
+    );
+    nextCooldownUntil = cooldownSec > 0 ? nowMillis + cooldownSec * 1000 : 0;
+    extraWrites.push({
+      update: {
+        name: `${docPrefix(env)}/users/${user.uid}/ad_cooldowns/spin`,
+        fields: {
+          userId: { stringValue: user.uid },
+          featureKey: { stringValue: "spin" },
+          dateKey: { stringValue: dateKey },
+          dailyCount: { integerValue: String(adNumber) },
+          totalCount: { integerValue: String(prevTotal + 1) },
+          lastAdNumber: { integerValue: String(adNumber) },
+          cooldownSecondsApplied: { integerValue: String(cooldownSec) },
+          cooldownUntilMillis: { integerValue: String(nextCooldownUntil) },
+          lastAdWatchedAt: { timestampValue: nowIso },
+          updatedAt: { timestampValue: nowIso },
+        },
+      },
+    });
+  }
 
   const newBalance = await commitAtomicCredit(
     env,
@@ -620,12 +786,14 @@ async function handleSpinWheel(
     "SPIN_WHEEL",
     `Spin Wheel: ${chosen.label} (+${chosen.rewardBcp} BCP)`,
     key,
+    extraWrites,
     {
       path: `users/${user.uid}/spin_sessions/${key}`,
       fields: {
         userId: { stringValue: user.uid },
         dateKey: { stringValue: dateKey },
         segmentLabel: { stringValue: chosen.label },
+        segmentIndex: { integerValue: String(chosenIndex) },
         rewardBcp: { integerValue: String(chosen.rewardBcp) },
         probabilityPercent: { doubleValue: chosen.probabilityPercent },
         verifiedByBackend: { booleanValue: true },
@@ -637,8 +805,11 @@ async function handleSpinWheel(
     success: true,
     rewardBcp: chosen.rewardBcp,
     label: chosen.label,
+    segmentIndex: chosenIndex,
     probabilityPercent: chosen.probabilityPercent,
     newBalance,
+    cooldownUntilMillis: nextCooldownUntil,
+    serverTimeMillis: nowMillis,
   });
 }
 
@@ -653,21 +824,54 @@ async function handleAdMobReward(
     return jsonResponse({ success: false, message: "Watch Ad rewards are currently disabled." }, 403);
   }
 
-  const body = (await request.json()) as { idempotencyKey?: string; payload?: { adUnitId?: string } };
+  const body = (await request.json()) as {
+    idempotencyKey?: string;
+    payload?: { adUnitId?: string; adNetwork?: string; featureKey?: string };
+  };
   const key = sanitizeKey(body.idempotencyKey ?? "");
   if (!key) throw new Error("idempotencyKey required");
 
-  const admobDoc = await getFirestoreDoc(env, accessToken, "app_settings/admob");
+  const nowMillis = Date.now();
+  const dateKey = new Date(nowMillis).toISOString().slice(0, 10);
+  const featureKey = body.payload?.featureKey === "spin" ? "spin" : "watch_ad";
+  const adNetwork = body.payload?.adNetwork === "UNITY" ? "UNITY" : "ADMOB";
+
+  const [admobDoc, adCooldownCfg, existingCooldownDoc] = await Promise.all([
+    getFirestoreDoc(env, accessToken, "app_settings/admob"),
+    readAdCooldownConfig(env, accessToken),
+    getFirestoreDoc(env, accessToken, `users/${user.uid}/ad_cooldowns/watch_ad`),
+  ]);
+
+  if (existingCooldownDoc) {
+    const cooldownUntil = readIntField(existingCooldownDoc, "cooldownUntilMillis", 0);
+    if (cooldownUntil > nowMillis) {
+      const remSec = Math.ceil((cooldownUntil - nowMillis) / 1000);
+      return jsonResponse({
+        success: false,
+        cooldownUntilMillis: cooldownUntil,
+        serverTimeMillis: nowMillis,
+        message: `Cooldown active. Please wait ${remSec}s before watching the next rewarded ad.`,
+      }, 429);
+    }
+  }
+
   let rewardBcp = 20;
   let dailyAdLimit = 5;
+  let perUserTotalLimit = 0;
   let adsEnabled = true;
   const rawPayload = readStringField(admobDoc, "payloadJson", "");
   if (rawPayload) {
     try {
-      const parsed = JSON.parse(rawPayload) as { adsEnabled?: boolean; rewardBcpPerAd?: number; dailyAdLimit?: number };
+      const parsed = JSON.parse(rawPayload) as {
+        adsEnabled?: boolean;
+        rewardBcpPerAd?: number;
+        dailyAdLimit?: number;
+        perUserTotalAdLimit?: number;
+      };
       adsEnabled = parsed.adsEnabled !== false;
       rewardBcp = Math.max(1, Math.min(500, Number(parsed.rewardBcpPerAd ?? 20)));
       dailyAdLimit = Math.max(0, Math.min(50, Number(parsed.dailyAdLimit ?? 5)));
+      perUserTotalLimit = Math.max(0, Number(parsed.perUserTotalAdLimit ?? 0));
     } catch {
       // keep defaults
     }
@@ -676,30 +880,65 @@ async function handleAdMobReward(
     return jsonResponse({ success: false, message: "Watch Ad rewards are disabled by Admin." }, 403);
   }
 
-  const dateKey = new Date().toISOString().slice(0, 10);
   const todayAds = await listSubcollectionDocsForDate(env, accessToken, user.uid, "ad_rewards", dateKey);
   if (todayAds.length >= dailyAdLimit) {
     return jsonResponse({ success: false, message: `Daily Watch Ad reward limit (${dailyAdLimit}) reached.` }, 429);
   }
 
-  const adUnitId = String(body.payload?.adUnitId ?? "rewarded").slice(0, 128);
-  const nowIso = new Date().toISOString();
+  const prevDate = readStringField(existingCooldownDoc, "dateKey", "");
+  const prevDaily = prevDate === dateKey ? Math.max(todayAds.length, readIntField(existingCooldownDoc, "dailyCount", 0)) : todayAds.length;
+  const prevTotal = readIntField(existingCooldownDoc, "totalCount", todayAds.length);
+  if (perUserTotalLimit > 0 && prevTotal >= perUserTotalLimit) {
+    return jsonResponse({ success: false, message: `Lifetime Watch Ad cap (${perUserTotalLimit}) reached.` }, 429);
+  }
 
-  // AdMob policy enforcement: ALWAYS withdrawableEligible = false (nonCashableBalance)
+  const adNumber = prevDaily + 1;
+  const cooldownSec = resolveCooldownSeconds(
+    adNumber,
+    adCooldownCfg.watchAdCooldownEnabled !== false,
+    adCooldownCfg.watchAdTiers ?? []
+  );
+  const nextCooldownUntil = cooldownSec > 0 ? nowMillis + cooldownSec * 1000 : 0;
+
+  const adUnitId = String(body.payload?.adUnitId ?? "rewarded").slice(0, 128);
+  const nowIso = new Date(nowMillis).toISOString();
+  const source = adNetwork === "UNITY" ? "UNITY_AD_REWARD" : "ADMOB_REWARD";
+
+  const cooldownWrite = {
+    update: {
+      name: `${docPrefix(env)}/users/${user.uid}/ad_cooldowns/watch_ad`,
+      fields: {
+        userId: { stringValue: user.uid },
+        featureKey: { stringValue: "watch_ad" },
+        dateKey: { stringValue: dateKey },
+        dailyCount: { integerValue: String(adNumber) },
+        totalCount: { integerValue: String(prevTotal + 1) },
+        lastAdNumber: { integerValue: String(adNumber) },
+        cooldownSecondsApplied: { integerValue: String(cooldownSec) },
+        cooldownUntilMillis: { integerValue: String(nextCooldownUntil) },
+        lastAdWatchedAt: { timestampValue: nowIso },
+        updatedAt: { timestampValue: nowIso },
+      },
+    },
+  };
+
   const newBalance = await commitAtomicCredit(
     env,
     accessToken,
     user.uid,
     rewardBcp,
     false,
-    "ADMOB_REWARD",
-    `Watch Ad in-app bonus (+${rewardBcp} non-cashable BCP)`,
+    source,
+    `Watch Ad (${adNetwork}) bonus (+${rewardBcp} BCP)`,
     key,
+    [cooldownWrite],
     {
       path: `users/${user.uid}/ad_rewards/${key}`,
       fields: {
         userId: { stringValue: user.uid },
         dateKey: { stringValue: dateKey },
+        adNetwork: { stringValue: adNetwork },
+        featureKey: { stringValue: featureKey },
         adUnitId: { stringValue: adUnitId },
         rewardBcp: { integerValue: String(rewardBcp) },
         withdrawableEligible: { booleanValue: false },
@@ -708,7 +947,273 @@ async function handleAdMobReward(
       },
     }
   );
-  return jsonResponse({ success: true, rewardBcp, newBalance, label: "Non-Cashable Ad Reward" });
+  return jsonResponse({
+    success: true,
+    rewardBcp,
+    newBalance,
+    cooldownUntilMillis: nextCooldownUntil,
+    serverTimeMillis: nowMillis,
+    label: `${adNetwork} Reward`,
+  });
+}
+
+async function handleWinnerAdBonus(
+  request: Request,
+  env: Env,
+  accessToken: string,
+  user: VerifiedFirebaseUser
+): Promise<Response> {
+  const body = (await request.json()) as {
+    idempotencyKey?: string;
+    payload?: { roomId?: string; adNetwork?: string };
+  };
+  const roomId = sanitizeKey(body.payload?.roomId ?? "");
+  if (!roomId) throw new Error("roomId required");
+  const key = sanitizeKey(body.idempotencyKey ?? `winner_ad_${roomId}_${user.uid}`);
+  const adNetwork = body.payload?.adNetwork === "UNITY" ? "UNITY" : "ADMOB";
+
+  const roomDoc = await getFirestoreDoc(env, accessToken, `ludo_rooms/${roomId}`);
+  if (!roomDoc) {
+    return jsonResponse({ success: false, message: "Match room not found." }, 404);
+  }
+  const status = readStringField(roomDoc, "status", "");
+  const winnerUserId = readStringField(roomDoc, "winnerUserId", "");
+  const alreadyClaimed = readBoolField(roomDoc, "winnerAdBonusClaimed", false);
+  const bonusBcp = Math.max(0, Math.min(500, readIntField(roomDoc, "winnerAdBonusBcp", 0)));
+
+  if (status !== "FINISHED" || winnerUserId !== user.uid) {
+    return jsonResponse({ success: false, message: "Only the verified match winner can claim Winner Ad Bonus." }, 403);
+  }
+  if (bonusBcp <= 0) {
+    return jsonResponse({ success: false, message: "No Winner Ad Bonus configured for this match." }, 400);
+  }
+  if (alreadyClaimed) {
+    return jsonResponse({ success: false, message: "Winner Ad Bonus has already been claimed for this match." }, 409);
+  }
+
+  const nowMillis = Date.now();
+  const nowIso = new Date(nowMillis).toISOString();
+  const prefix = docPrefix(env);
+  const extraWrites: Array<Record<string, unknown>> = [
+    {
+      updateMask: { fieldPaths: ["winnerAdBonusClaimed", "updatedAt"] },
+      update: {
+        name: `${prefix}/ludo_rooms/${roomId}`,
+        fields: {
+          winnerAdBonusClaimed: { booleanValue: true },
+          updatedAt: { timestampValue: nowIso },
+        },
+      },
+    },
+  ];
+
+  const newBalance = await commitAtomicCredit(
+    env,
+    accessToken,
+    user.uid,
+    bonusBcp,
+    false,
+    "WINNER_AD_BONUS",
+    `Winner Ad Bonus for match ${roomId} (+${bonusBcp} BCP)`,
+    key,
+    extraWrites,
+    {
+      path: `users/${user.uid}/winner_ad_claims/${roomId}`,
+      fields: {
+        userId: { stringValue: user.uid },
+        roomId: { stringValue: roomId },
+        rewardBcp: { integerValue: String(bonusBcp) },
+        adNetwork: { stringValue: adNetwork },
+        idempotencyKey: { stringValue: key },
+        createdAt: { timestampValue: nowIso },
+      },
+    }
+  );
+  return jsonResponse({ success: true, rewardBcp: bonusBcp, newBalance, serverTimeMillis: nowMillis });
+}
+
+async function handleMultiLevelReferralClaim(
+  request: Request,
+  env: Env,
+  accessToken: string,
+  user: VerifiedFirebaseUser
+): Promise<Response> {
+  const body = (await request.json()) as {
+    idempotencyKey?: string;
+    payload?: { referralCode?: string };
+  };
+  const code = String(body.payload?.referralCode ?? "").trim().toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 20);
+  if (code.length < 4) throw new Error("Invalid referral code");
+
+  const [settingsDoc, codeDoc, userDoc] = await Promise.all([
+    getFirestoreDoc(env, accessToken, "app_settings/referral"),
+    getFirestoreDoc(env, accessToken, `referral_codes/${code}`),
+    getFirestoreDoc(env, accessToken, `users/${user.uid}`),
+  ]);
+
+  let enabled = true;
+  let refereeRewardBcp = 20;
+  let rewardWithdrawableEligible = false;
+  let maxReferrals = 25;
+  let levels: Array<{ level: number; rewardBcp: number; enabled: boolean }> = [
+    { level: 1, rewardBcp: 30, enabled: true },
+    { level: 2, rewardBcp: 15, enabled: true },
+    { level: 3, rewardBcp: 5, enabled: true },
+  ];
+
+  const rawSettings = readStringField(settingsDoc, "payloadJson", "");
+  if (rawSettings) {
+    try {
+      const parsed = JSON.parse(rawSettings) as {
+        enabled?: boolean;
+        referrerRewardBcp?: number;
+        refereeRewardBcp?: number;
+        rewardWithdrawableEligible?: boolean;
+        maxReferralsPerUser?: number;
+        multiLevelEnabled?: boolean;
+        levels?: Array<{ level?: number; rewardBcp?: number; enabled?: boolean }>;
+      };
+      enabled = parsed.enabled !== false;
+      refereeRewardBcp = Math.max(0, Number(parsed.refereeRewardBcp ?? 20));
+      rewardWithdrawableEligible = Boolean(parsed.rewardWithdrawableEligible);
+      maxReferrals = Math.max(0, Number(parsed.maxReferralsPerUser ?? 25));
+      if (parsed.multiLevelEnabled !== false && Array.isArray(parsed.levels) && parsed.levels.length > 0) {
+        levels = parsed.levels.map((l, i) => ({
+          level: Number(l.level ?? i + 1),
+          rewardBcp: Math.max(0, Number(l.rewardBcp ?? 0)),
+          enabled: l.enabled !== false,
+        }));
+      } else {
+        levels = [{ level: 1, rewardBcp: Math.max(0, Number(parsed.referrerRewardBcp ?? 30)), enabled: true }];
+      }
+    } catch {
+      // keep defaults
+    }
+  }
+
+  if (!enabled) return jsonResponse({ success: false, message: "Referral program is currently paused." }, 403);
+  if (!codeDoc) return jsonResponse({ success: false, message: "Referral code not found." }, 404);
+
+  const referrerUid = readStringField(codeDoc, "userId", "");
+  if (!referrerUid || referrerUid === user.uid) {
+    return jsonResponse({ success: false, message: "Self-referral is blocked." }, 400);
+  }
+  if (userDoc && readStringField(userDoc, "referredBy", "") !== "") {
+    return jsonResponse({ success: false, message: "A referral code has already been applied." }, 409);
+  }
+
+  const referrerDoc = await getFirestoreDoc(env, accessToken, `users/${referrerUid}`);
+  const refCount = readIntField(referrerDoc, "referralCount", 0);
+  if (maxReferrals > 0 && refCount >= maxReferrals) {
+    return jsonResponse({ success: false, message: "Referrer invite limit reached." }, 429);
+  }
+
+  const referrerChain = readStringArrayField(referrerDoc, "referralChain");
+  const fullChain = [referrerUid, ...referrerChain].filter((uid) => uid && uid !== user.uid).slice(0, 5);
+  const nowIso = new Date().toISOString();
+  const prefix = docPrefix(env);
+  const refereeDisplay = readStringField(userDoc, "displayName", "Student");
+
+  const extraWrites: Array<Record<string, unknown>> = [
+    {
+      updateMask: { fieldPaths: ["referredBy", "referredByCode", "referralChain", "updatedAt"] },
+      update: {
+        name: `${prefix}/users/${user.uid}`,
+        fields: {
+          referredBy: { stringValue: referrerUid },
+          referredByCode: { stringValue: code },
+          referralChain: { arrayValue: { values: fullChain.map((u) => ({ stringValue: u })) } },
+          updatedAt: { timestampValue: nowIso },
+        },
+      },
+    },
+    {
+      currentDocument: { exists: false },
+      update: {
+        name: `${prefix}/referrals/${user.uid}`,
+        fields: {
+          referrerUserId: { stringValue: referrerUid },
+          referredUserId: { stringValue: user.uid },
+          referredUserName: { stringValue: refereeDisplay },
+          referralCode: { stringValue: code },
+          level: { integerValue: "1" },
+          referrerRewardBcp: { integerValue: String(levels[0]?.rewardBcp ?? 0) },
+          refereeRewardBcp: { integerValue: String(refereeRewardBcp) },
+          withdrawableEligible: { booleanValue: rewardWithdrawableEligible },
+          status: { stringValue: "CREDITED" },
+          createdAt: { timestampValue: nowIso },
+        },
+      },
+    },
+  ];
+
+  // Credit referee first atomically
+  const newBalance = await commitAtomicCredit(
+    env,
+    accessToken,
+    user.uid,
+    refereeRewardBcp,
+    rewardWithdrawableEligible,
+    "REFERRAL_BONUS",
+    `Welcome Referral Bonus (${code})`,
+    `referee_${user.uid}`,
+    extraWrites
+  );
+
+  // Credit multi-level ancestors idempotently
+  const seen = new Set<string>([user.uid]);
+  for (const rule of levels) {
+    if (!rule.enabled || rule.rewardBcp <= 0) continue;
+    const ancestorUid = fullChain[rule.level - 1];
+    if (!ancestorUid || seen.has(ancestorUid)) continue;
+    seen.add(ancestorUid);
+    const payoutId = `payout_${user.uid}_L${rule.level}`;
+    const payoutWrite: Array<Record<string, unknown>> = [
+      {
+        currentDocument: { exists: false },
+        update: {
+          name: `${prefix}/referral_payouts/${payoutId}`,
+          fields: {
+            referrerUserId: { stringValue: ancestorUid },
+            referredUserId: { stringValue: user.uid },
+            referredUserName: { stringValue: refereeDisplay },
+            referralCode: { stringValue: code },
+            level: { integerValue: String(rule.level) },
+            referrerRewardBcp: { integerValue: String(rule.rewardBcp) },
+            refereeRewardBcp: { integerValue: String(refereeRewardBcp) },
+            withdrawableEligible: { booleanValue: rewardWithdrawableEligible },
+            status: { stringValue: "CREDITED" },
+            createdAt: { timestampValue: nowIso },
+          },
+        },
+      },
+    ];
+    if (rule.level === 1 && referrerDoc) {
+      payoutWrite.push({
+        updateMask: { fieldPaths: ["referralCount", "updatedAt"] },
+        update: {
+          name: `${prefix}/users/${referrerUid}`,
+          fields: {
+            referralCount: { integerValue: String(refCount + 1) },
+            updatedAt: { timestampValue: nowIso },
+          },
+        },
+      });
+    }
+    await commitAtomicCredit(
+      env,
+      accessToken,
+      ancestorUid,
+      rule.rewardBcp,
+      rewardWithdrawableEligible,
+      "REFERRAL_BONUS",
+      `Level ${rule.level} Referral Bonus (${refereeDisplay})`,
+      `ref_L${rule.level}_${user.uid}_${ancestorUid}`,
+      payoutWrite
+    );
+  }
+
+  return jsonResponse({ success: true, rewardBcp: refereeRewardBcp, newBalance, label: code });
 }
 
 async function handleAdMobSsvCallback(url: URL, env: Env): Promise<Response> {

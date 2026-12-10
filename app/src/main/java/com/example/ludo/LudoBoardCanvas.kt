@@ -57,8 +57,13 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextMeasurer
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.data.model.LudoMode
 import com.example.ui.components.Arena3dCard
 import com.example.ui.components.Arena3dIconBadge
@@ -109,6 +114,7 @@ fun LudoBoardView(
 ) {
     val context = LocalContext.current
     val motionEnabled = rememberMotionEnabled()
+    val textMeasurer = rememberTextMeasurer()
     val seats = LudoEngine.seatIndicesForMode(mode)
     val activeUid = playerIds.getOrNull(currentTurnIndex)
     val activeTokens = tokens[activeUid] ?: emptyList()
@@ -241,7 +247,7 @@ fun LudoBoardView(
                     )
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "ARENA CHAMPION",
+                            text = "MATCH WINNER",
                             style = MaterialTheme.typography.labelSmall,
                             color = GoldSkirt,
                             fontWeight = FontWeight.Bold
@@ -322,7 +328,24 @@ fun LudoBoardView(
                 drawHomeTriangles(cell)
                 drawSafeStars(cell)
 
-                // Draw all players' interpolated 3D tokens
+                // Group tokens occupying the exact same active track/home-column tile so only shared tiles fan out
+                val tileGroups = mutableMapOf<String, MutableList<Pair<Int, Int>>>()
+                playerIds.forEachIndexed { pIdx, uid ->
+                    val seat = seats.getOrElse(pIdx) { pIdx }
+                    val pTokens = tokens[uid] ?: emptyList()
+                    pTokens.forEachIndexed { tIdx, step ->
+                        if (step in 0 until LudoEngine.HOME_GOAL) {
+                            val key = if (step <= LudoEngine.OUTER_LAST_STEP) {
+                                "track_${LudoEngine.toGlobalTrackIndex(seat, step) ?: -1}"
+                            } else {
+                                "homecol_${seat}_$step"
+                            }
+                            tileGroups.getOrPut(key) { mutableListOf() }.add(pIdx to tIdx)
+                        }
+                    }
+                }
+
+                // Draw all players' interpolated tokens
                 playerIds.forEachIndexed { pIdx, uid ->
                     val seat = seats.getOrElse(pIdx) { pIdx }
                     val baseColor = SEAT_COLORS[seat % 4]
@@ -330,18 +353,52 @@ fun LudoBoardView(
                     pTokens.forEachIndexed { tIdx, step ->
                         val (gx, gy) = animatedCoords[pIdx to tIdx]
                             ?: LudoEngine.gridCoordinate(seat, step, tIdx)
-                        val stackOffset = if (step in 0..55) ((tIdx - 1.5f) * cell * 0.08f) else 0f
+                        val group = if (step in 0 until LudoEngine.HOME_GOAL) {
+                            val key = if (step <= LudoEngine.OUTER_LAST_STEP) {
+                                "track_${LudoEngine.toGlobalTrackIndex(seat, step) ?: -1}"
+                            } else {
+                                "homecol_${seat}_$step"
+                            }
+                            tileGroups[key].orEmpty()
+                        } else {
+                            emptyList()
+                        }
+                        val stackIdx = group.indexOf(pIdx to tIdx).coerceAtLeast(0)
+                        val (offX, offY, tokenRadius) = when {
+                            group.size <= 1 -> Triple(0f, 0f, if (step >= LudoEngine.HOME_GOAL) cell * 0.28f else cell * 0.39f)
+                            group.size == 2 -> {
+                                val dx = if (stackIdx == 0) -cell * 0.17f else cell * 0.17f
+                                Triple(dx, 0f, cell * 0.29f)
+                            }
+                            group.size == 3 -> {
+                                val offsets = listOf(
+                                    -cell * 0.17f to -cell * 0.11f,
+                                    cell * 0.17f to -cell * 0.11f,
+                                    0f to cell * 0.16f
+                                )
+                                val (dx, dy) = offsets[stackIdx % 3]
+                                Triple(dx, dy, cell * 0.26f)
+                            }
+                            else -> {
+                                val angle = (2.0 * Math.PI * stackIdx) / group.size
+                                val dx = (cos(angle) * cell * 0.19f).toFloat()
+                                val dy = (sin(angle) * cell * 0.19f).toFloat()
+                                Triple(dx, dy, cell * 0.24f)
+                            }
+                        }
                         val center = Offset(
-                            x = (gx + 0.5f) * cell + stackOffset,
-                            y = (gy + 0.5f) * cell + stackOffset * 0.6f
+                            x = (gx + 0.5f) * cell + offX,
+                            y = (gy + 0.5f) * cell + offY
                         )
                         val isLegal = (pIdx == currentTurnIndex) && (tIdx in legalIndices)
                         draw3dToken(
                             center = center,
-                            radius = cell * 0.39f,
+                            radius = tokenRadius,
                             color = baseColor,
+                            tokenNumber = tIdx + 1,
                             isLegal = isLegal,
-                            pulse = pulse
+                            pulse = pulse,
+                            textMeasurer = textMeasurer
                         )
                     }
                 }
@@ -420,7 +477,7 @@ fun LudoBoardView(
                             }
                         } else {
                             Tactile3dButton(
-                                text = if (isMyTurn) "Roll 3D Dice" else "Waiting for Turn...",
+                                text = if (isMyTurn) "Roll Dice" else "Waiting for Turn...",
                                 icon = if (isMyTurn) Icons.Filled.Casino else null,
                                 onClick = {
                                     ArenaFeedback.playTone(context, soundEnabled, ArenaFeedback.CueType.DICE)
@@ -675,8 +732,10 @@ private fun DrawScope.draw3dToken(
     center: Offset,
     radius: Float,
     color: Color,
+    tokenNumber: Int,
     isLegal: Boolean,
-    pulse: Float
+    pulse: Float,
+    textMeasurer: TextMeasurer
 ) {
     if (isLegal) {
         drawCircle(
@@ -703,7 +762,7 @@ private fun DrawScope.draw3dToken(
         radius = radius,
         center = center
     )
-    // Jewel glossy 3D dome
+    // Jewel glossy dome
     drawCircle(
         brush = Brush.radialGradient(
             colors = listOf(Color.White.copy(alpha = 0.92f), color, color.copy(alpha = 0.72f)),
@@ -713,16 +772,26 @@ private fun DrawScope.draw3dToken(
         radius = radius * 0.85f,
         center = center
     )
-    // Inner jewel bevel ring & top-left specular crescent
+    // Inner jewel bevel ring
     drawCircle(
-        color = Color.White.copy(alpha = 0.76f),
-        radius = radius * 0.38f,
+        color = Color.White.copy(alpha = 0.72f),
+        radius = radius * 0.50f,
         center = center,
-        style = Stroke(width = 1.5f)
+        style = Stroke(width = 1.2f)
     )
-    drawCircle(
-        color = Color.White.copy(alpha = 0.88f),
-        radius = radius * 0.14f,
-        center = Offset(center.x - radius * 0.25f, center.y - radius * 0.25f)
+    val labelLayout = textMeasurer.measure(
+        text = tokenNumber.toString(),
+        style = TextStyle(
+            color = Color.White,
+            fontSize = 9.sp,
+            fontWeight = FontWeight.ExtraBold
+        )
+    )
+    drawText(
+        textLayoutResult = labelLayout,
+        topLeft = Offset(
+            x = center.x - labelLayout.size.width / 2f,
+            y = center.y - labelLayout.size.height / 2f
+        )
     )
 }

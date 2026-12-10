@@ -14,12 +14,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.CardGiftcard
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ContentCopy
@@ -47,8 +47,10 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.data.model.CmsPageConfig
 import com.example.data.model.ReferralRecord
 import com.example.data.model.ReferralSettingsPayload
 import com.example.data.model.UserProfile
@@ -73,9 +75,11 @@ import com.example.ui.theme.WalletNavyStart
 @Composable
 fun ReferralScreen(
     profile: UserProfile?,
+    cmsPage: CmsPageConfig = CmsPageConfig(),
     referralSettings: ReferralSettingsPayload,
     referralsEnabled: Boolean,
     myReferrals: List<ReferralRecord>,
+    myReferralPayouts: List<ReferralRecord> = emptyList(),
     inFlightActions: Set<String>,
     onRedeemCode: (String, () -> Unit) -> Unit,
     onShowMessage: (String) -> Unit
@@ -87,13 +91,21 @@ fun ReferralScreen(
     val myCode = profile?.referralCode?.ifBlank { "BCP-${profile.userId.take(6).uppercase()}" } ?: "--"
     val isRedeeming = "redeem_referral" in inFlightActions
     val alreadyReferred = !profile?.referredBy.isNullOrBlank()
+    val enabledLevels = remember(referralSettings) {
+        referralSettings.levels.filter { it.enabled && it.rewardBcp > 0L }.sortedBy { it.level }
+    }
+    val combinedLedger = remember(myReferrals, myReferralPayouts) {
+        (myReferrals + myReferralPayouts)
+            .distinctBy { it.id.ifBlank { "${it.referredUserId}_${it.level}_${it.referralCode}" } }
+            .sortedByDescending { it.createdAt?.seconds ?: 0L }
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // 3D Hero Showcase
+        // Hero Showcase
         item {
             Box(
                 modifier = Modifier
@@ -109,7 +121,7 @@ fun ReferralScreen(
             ) {
                 Image(
                     painter = painterResource(id = R.drawable.img_referral_3d_hero_1796726235578),
-                    contentDescription = "Referral 3D Showcase",
+                    contentDescription = "Referral Showcase",
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
                 )
@@ -146,14 +158,16 @@ fun ReferralScreen(
                     }
                     Column {
                         Text(
-                            text = "Invite Students. Earn Together.",
+                            text = cmsPage.heading.ifBlank { "Invite Students. Earn Together." },
                             style = MaterialTheme.typography.headlineMedium,
                             color = Color.White,
                             fontWeight = FontWeight.Bold
                         )
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            text = "You get +${referralSettings.referrerRewardBcp} BCP • Friend gets +${referralSettings.refereeRewardBcp} BCP on signup code claim",
+                            text = cmsPage.description.ifBlank {
+                                "You get +${referralSettings.referrerRewardBcp} BCP • Friend gets +${referralSettings.refereeRewardBcp} BCP on signup code claim"
+                            },
                             style = MaterialTheme.typography.bodyMedium,
                             color = VaultTextLight
                         )
@@ -162,7 +176,71 @@ fun ReferralScreen(
             }
         }
 
-        // My Invite Code 3D Card
+        // Multi-Level Reward Tiers Card
+        if (referralSettings.multiLevelEnabled && enabledLevels.isNotEmpty()) {
+            item {
+                Arena3dCard(
+                    accentColor = MaterialTheme.colorScheme.tertiary,
+                    contentPadding = PaddingValues(16.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Arena3dIconBadge(
+                            icon = Icons.Filled.AccountTree,
+                            accent = MaterialTheme.colorScheme.tertiary
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Column {
+                            Text("Multi-Level Referral Tiers", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            Text(
+                                text = "Earn across your campus network when invited friends bring others",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        enabledLevels.forEach { rule ->
+                            Surface(
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(10.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    Text(
+                                        text = "Level ${rule.level}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                                    )
+                                    Text(
+                                        text = "+${rule.rewardBcp} BCP",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (referralSettings.eligibilityRuleNote.isNotBlank()) {
+                        Spacer(Modifier.height(10.dp))
+                        Text(
+                            text = referralSettings.eligibilityRuleNote,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+
+        // My Invite Code Card
         item {
             Arena3dCard(accentColor = MaterialTheme.colorScheme.primary) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -174,7 +252,7 @@ fun ReferralScreen(
                     Column(modifier = Modifier.weight(1f)) {
                         Text("Your Invite Code", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                         Text(
-                            text = "Share with classmates to build your bonus pool",
+                            text = "Share with classmates to grow your BCP Points",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -199,7 +277,7 @@ fun ReferralScreen(
                             .padding(vertical = 14.dp)
                             .fillMaxWidth()
                             .testTag("my_referral_code_text"),
-                        textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                        textAlign = TextAlign.Center
                     )
                 }
 
@@ -221,7 +299,7 @@ fun ReferralScreen(
                             .testTag("copy_referral_code_button")
                     )
                     Tactile3dButton(
-                        text = "Share Invite",
+                        text = cmsPage.buttonLabel.ifBlank { "Share Invite" },
                         icon = Icons.Filled.Share,
                         onClick = {
                             val shareText = "Join me on BCP Arena! Enter my invite code $myCode after Google Sign-In to claim +${referralSettings.refereeRewardBcp} bonus BCP."
@@ -243,7 +321,7 @@ fun ReferralScreen(
             }
         }
 
-        // Redeem Friend's Code 3D Card
+        // Redeem Friend's Code Card
         item {
             Arena3dCard(accentColor = EmeraldPrimary) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -262,7 +340,7 @@ fun ReferralScreen(
                             text = if (alreadyReferred) {
                                 "Referred by code ${profile?.referredByCode ?: "--"} • One claim per account"
                             } else {
-                                "Enter once to unlock +${referralSettings.refereeRewardBcp} In-App BCP"
+                                "Enter once to unlock +${referralSettings.refereeRewardBcp} BCP Points"
                             },
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -315,7 +393,7 @@ fun ReferralScreen(
                     )
                     Spacer(Modifier.width(12.dp))
                     Text(
-                        text = "Anti-Fraud Guard: Self-referrals, circular swaps, and duplicate claims are automatically blocked by Firebase security rules. Referral bonuses credit In-App Bonus BCP.",
+                        text = "Anti-Fraud Guard: Self-referrals, circular swaps, and duplicate claims are blocked automatically by backend rules.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSecondaryContainer
                     )
@@ -323,15 +401,15 @@ fun ReferralScreen(
             }
         }
 
-        // Invited Friends Ledger
+        // Referral Ledger
         item {
             SectionHeader(
                 title = "Your Referral Ledger",
-                subtitle = "Verified friends who claimed your invite code"
+                subtitle = "Direct & multi-level payouts credited to your BCP balance"
             )
         }
 
-        if (myReferrals.isEmpty()) {
+        if (combinedLedger.isEmpty()) {
             item {
                 EmptyStateCard(
                     title = "No Invited Friends Yet",
@@ -339,7 +417,7 @@ fun ReferralScreen(
                 )
             }
         } else {
-            items(myReferrals, key = { it.id }) { rec ->
+            items(combinedLedger, key = { it.id.ifBlank { "${it.referredUserId}_${it.level}" } }) { rec ->
                 Arena3dCard(
                     cornerRadius = 18.dp,
                     elevation = 3.dp,
@@ -352,11 +430,22 @@ fun ReferralScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = rec.referredUserName.ifBlank { "Student Player" },
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                StatusPill(
+                                    text = "L${rec.level.coerceAtLeast(1L)}",
+                                    containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                                    contentColor = MaterialTheme.colorScheme.onTertiaryContainer
+                                )
+                                Text(
+                                    text = rec.referredUserName.ifBlank { "Student Player" },
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            Spacer(Modifier.height(2.dp))
                             Text(
                                 text = "Code: ${rec.referralCode} • ${formatTimestamp(rec.createdAt)}",
                                 style = MaterialTheme.typography.labelSmall,

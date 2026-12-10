@@ -2,7 +2,11 @@ package com.example.data.repository
 
 import com.example.core.OperationType
 import com.example.core.handleFirestoreError
+import com.example.data.model.AdCooldownConfigPayload
+import com.example.data.model.AdCooldownRecord
+import com.example.data.model.AdNetworkType
 import com.example.data.model.AdRewardRecord
+import com.example.data.model.AppSetting
 import com.example.data.model.Campaign
 import com.example.data.model.DailyCheckinRecord
 import com.example.data.model.EarningTask
@@ -18,8 +22,10 @@ import com.example.data.model.TransactionStatus
 import com.example.data.model.TransactionType
 import com.example.data.remote.BackendClientProvider
 import com.example.data.remote.IdempotentActionRequest
+import com.example.domain.AdCooldownPolicy
 import com.example.domain.AdGatePolicy
 import com.example.domain.RewardEngineLogic
+import com.example.domain.SpinWheelPolicy
 import com.example.domain.TaskFilterLogic
 import com.example.domain.WalletLedgerPolicy
 import com.google.firebase.Timestamp
@@ -50,8 +56,11 @@ class EarningRepository(
     private val json = Json { ignoreUnknownKeys = true }
     private val secureRandom = SecureRandom()
 
-    private fun todayKey(): String =
-        SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+    private fun todayKey(offsetMillis: Long = 0L): String =
+        SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(System.currentTimeMillis() + offsetMillis))
+
+    private fun yesterdayKey(offsetMillis: Long = 0L): String =
+        SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(System.currentTimeMillis() + offsetMillis - 86_400_000L))
 
     private fun requireUserId(): String =
         auth.currentUser?.uid ?: throw IllegalStateException("Google Sign-In required.")
@@ -63,6 +72,45 @@ class EarningRepository(
                 snap.toObjects(RewardConfig::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                     .associateBy { it.featureKey.ifBlank { it.id } }
             }
+
+    fun observeAdCooldownConfig(): Flow<AdCooldownConfigPayload> =
+        db.collection("app_settings").document("ad_cooldowns")
+            .snapshots()
+            .map { snap ->
+                val setting = snap.toObject(AppSetting::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                if (setting != null && setting.payloadJson.isNotBlank()) {
+                    try {
+                        json.decodeFromString<AdCooldownConfigPayload>(setting.payloadJson)
+                    } catch (_: Exception) {
+                        AdCooldownConfigPayload()
+                    }
+                } else AdCooldownConfigPayload()
+            }
+
+    fun observeAdCooldowns(userId: String): Flow<Map<String, AdCooldownRecord>> =
+        db.collection("users").document(userId).collection("ad_cooldowns")
+            .snapshots()
+            .map { snap ->
+                snap.toObjects(AdCooldownRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    .associateBy { it.featureKey.ifBlank { it.id } }
+            }
+
+    suspend fun fetchServerClockOffsetMillis(): Long {
+        val backendApi = BackendClientProvider.createOrNull(auth)
+        if (backendApi != null) {
+            try {
+                val res = backendApi.getServerTime()
+                val body = res.body()
+                if (res.isSuccessful && body != null && body.serverTimeMillis > 0L) {
+                    return body.serverTimeMillis - System.currentTimeMillis()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+            }
+        }
+        return 0L
+    }
 
     fun observeCheckins(userId: String): Flow<List<DailyCheckinRecord>> =
         db.collection("users").document(userId).collection("checkins")
@@ -221,9 +269,10 @@ class EarningRepository(
         userId: String,
         config: RewardConfig?,
         pastCheckins: List<DailyCheckinRecord>,
-        verifiedAdClaimId: String? = null
+        verifiedAdClaimId: String? = null,
+        serverClockOffsetMillis: Long = 0L
     ): Result<DailyCheckinRecord> {
-        val dateKey = todayKey()
+        val dateKey = todayKey(serverClockOffsetMillis)
         RewardEngineLogic.canClaimCheckinToday(
             configEnabled = config?.enabled ?: true,
             dateKey = dateKey,
@@ -234,9 +283,14 @@ class EarningRepository(
             verifiedClaimId = verifiedAdClaimId
         ).onFailure { return Result.failure(it) }
 
+        val lastCheckin = pastCheckins.firstOrNull()
+        val streakDay = if (lastCheckin != null && lastCheckin.dateKey == yesterdayKey(serverClockOffsetMillis)) {
+            RewardEngineLogic.computeCheckinStreakDay(lastCheckin.streakDay)
+        } else {
+            1L
+        }
         val safeKey = WalletLedgerPolicy.sanitizeKey("checkin_${userId}_$dateKey")
 
-        // When trusted Worker URL is configured, server is strictly authoritative.
         val backendApi = BackendClientProvider.createOrNull(auth)
         if (backendApi != null) {
             return try {
@@ -250,7 +304,7 @@ class EarningRepository(
                             id = dateKey,
                             userId = userId,
                             dateKey = dateKey,
-                            streakDay = RewardEngineLogic.computeCheckinStreakDay(pastCheckins.firstOrNull()?.streakDay),
+                            streakDay = streakDay,
                             rewardBcp = body.rewardBcp
                         )
                     )
@@ -268,11 +322,18 @@ class EarningRepository(
         val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
         if (uid != userId) return Result.failure(IllegalStateException("User mismatch"))
 
-        val streakDay = RewardEngineLogic.computeCheckinStreakDay(pastCheckins.firstOrNull()?.streakDay)
-        val reward = RewardEngineLogic.computeCheckinReward(
+        val checkinCfg = RewardEngineLogic.parseCheckinConfig(
+            optionsJson = config?.optionsJson,
+            fallbackBase = config?.baseRewardBcp ?: 20L,
+            fallbackBonus = config?.streakBonusBcp ?: 5L,
+            fallbackBudget = config?.dailyBudgetBcp ?: 1000L,
+            json = json
+        )
+        val reward = RewardEngineLogic.computeCheckinRewardForDay(
+            streakDay = streakDay,
+            configPayload = checkinCfg,
             baseRewardBcp = config?.baseRewardBcp ?: 20L,
             streakBonusBcp = config?.streakBonusBcp ?: 5L,
-            streakDay = streakDay,
             dailyBudgetBcp = config?.dailyBudgetBcp ?: 1000L
         )
         val eligible = config?.withdrawableEligible ?: false
@@ -284,7 +345,6 @@ class EarningRepository(
 
         return try {
             db.runTransaction { tx ->
-                // All reads first
                 val checkinSnap = tx.get(checkinRef)
                 val txSnap = tx.get(txRef)
                 val walletSnap = tx.get(walletRef)
@@ -344,7 +404,8 @@ class EarningRepository(
         config: RewardConfig?,
         todayCount: Int,
         totalCount: Int = 0,
-        verifiedAdClaimId: String? = null
+        verifiedAdClaimId: String? = null,
+        serverClockOffsetMillis: Long = 0L
     ): Result<ScratchSession> {
         val limit = (config?.dailyLimit ?: 3L)
         RewardEngineLogic.canAttemptDailyFeature(
@@ -360,7 +421,7 @@ class EarningRepository(
             verifiedClaimId = verifiedAdClaimId
         ).onFailure { return Result.failure(it) }
 
-        val dateKey = todayKey()
+        val dateKey = todayKey(serverClockOffsetMillis)
         val idempotencyKey = WalletLedgerPolicy.sanitizeKey("scratch_${userId}_${dateKey}_${UUID.randomUUID().toString().take(8)}")
 
         val backendApi = BackendClientProvider.createOrNull(auth)
@@ -391,7 +452,7 @@ class EarningRepository(
 
         val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
         val scratchCfg = RewardEngineLogic.parseScratchConfig(config?.optionsJson, json)
-        val picked = scratchCfg.prizes[secureRandom.nextInt(scratchCfg.prizes.size)].coerceIn(0L, 1000L)
+        val picked = RewardEngineLogic.selectScratchPrize(scratchCfg, secureRandom.nextDouble()).coerceIn(0L, 1000L)
         val eligible = config?.withdrawableEligible ?: false
 
         val sessionRef = db.collection("users").document(uid).collection("scratch_sessions").document(idempotencyKey)
@@ -462,7 +523,10 @@ class EarningRepository(
         config: RewardConfig?,
         todayCount: Int,
         totalCount: Int = 0,
-        verifiedAdClaimId: String? = null
+        verifiedAdClaimId: String? = null,
+        cooldownConfig: AdCooldownConfigPayload = AdCooldownConfigPayload(),
+        currentSpinCooldown: AdCooldownRecord? = null,
+        serverClockOffsetMillis: Long = 0L
     ): Result<SpinSession> {
         val limit = (config?.dailyLimit ?: 3L)
         RewardEngineLogic.canAttemptDailyFeature(
@@ -473,27 +537,52 @@ class EarningRepository(
             perUserTotalLimit = config?.perUserTotalLimit ?: 0L,
             totalCount = totalCount
         ).onFailure { return Result.failure(it) }
+
+        val requireAd = config?.requireRewardedAd ?: false
+        val nowServerMillis = System.currentTimeMillis() + serverClockOffsetMillis
+        if (requireAd && cooldownConfig.spinCooldownEnabled && currentSpinCooldown != null) {
+            val remMillis = AdCooldownPolicy.remainingCooldownMillis(
+                cooldownUntilMillis = currentSpinCooldown.cooldownUntilMillis,
+                serverNowMillis = nowServerMillis
+            )
+            if (remMillis > 0L) {
+                val remSec = (remMillis + 999L) / 1000L
+                return Result.failure(
+                    IllegalStateException("Spin Ad cooldown active. Wait ${AdCooldownPolicy.formatCooldownSeconds(remSec)}.")
+                )
+            }
+        }
+
         AdGatePolicy.canCreditRewardedAction(
-            requireRewardedAd = config?.requireRewardedAd ?: false,
+            requireRewardedAd = requireAd,
             verifiedClaimId = verifiedAdClaimId
         ).onFailure { return Result.failure(it) }
 
-        val segments = parseSpinSegments(config?.optionsJson)
-        val dateKey = todayKey()
+        val enabledSegments = parseEnabledSpinSegments(config?.optionsJson)
+        val dateKey = todayKey(serverClockOffsetMillis)
         val idempotencyKey = WalletLedgerPolicy.sanitizeKey("spin_${userId}_${dateKey}_${UUID.randomUUID().toString().take(8)}")
 
         val backendApi = BackendClientProvider.createOrNull(auth)
         if (backendApi != null) {
             return try {
-                val resp = backendApi.playSpinWheel(IdempotentActionRequest(idempotencyKey = idempotencyKey))
+                val payload = if (!verifiedAdClaimId.isNullOrBlank()) mapOf("adClaimId" to verifiedAdClaimId) else emptyMap()
+                val resp = backendApi.playSpinWheel(
+                    IdempotentActionRequest(idempotencyKey = idempotencyKey, payload = payload)
+                )
                 val b = resp.body()
                 if (resp.isSuccessful && b?.success == true) {
+                    val resolvedIndex = if (b.segmentIndex >= 0) {
+                        b.segmentIndex.toLong()
+                    } else {
+                        enabledSegments.indexOfFirst { it.label == b.label }.coerceAtLeast(0).toLong()
+                    }
                     Result.success(
                         SpinSession(
                             id = idempotencyKey,
                             userId = userId,
                             dateKey = dateKey,
                             segmentLabel = b.label,
+                            segmentIndex = resolvedIndex,
                             rewardBcp = b.rewardBcp,
                             probabilityPercent = b.probabilityPercent,
                             verifiedByBackend = true
@@ -511,12 +600,15 @@ class EarningRepository(
         }
 
         val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
-        val chosen = pickWeightedSegment(segments)
+        val outcome = SpinWheelPolicy.selectWeightedSegment(enabledSegments, secureRandom.nextDouble())
+        val chosen = outcome.segment
+        val chosenIdx = outcome.enabledIndex.toLong()
         val eligible = config?.withdrawableEligible ?: false
         val sessionRef = db.collection("users").document(uid).collection("spin_sessions").document(idempotencyKey)
         val txRef = db.collection("transactions").document(WalletLedgerPolicy.txDocId(idempotencyKey))
         val walletRef = db.collection("wallets").document(uid)
         val userRef = db.collection("users").document(uid)
+        val spinCooldownRef = db.collection("users").document(uid).collection("ad_cooldowns").document("spin")
 
         return try {
             db.runTransaction { tx ->
@@ -524,9 +616,18 @@ class EarningRepository(
                 val txSnap = tx.get(txRef)
                 val walletSnap = tx.get(walletRef)
                 val userSnap = tx.get(userRef)
+                val spinCooldownSnap = if (requireAd && !verifiedAdClaimId.isNullOrBlank()) tx.get(spinCooldownRef) else null
 
                 if (sessionSnap.exists() || txSnap.exists()) {
                     throw IllegalStateException("Duplicate spin session blocked.")
+                }
+
+                if (spinCooldownSnap != null && spinCooldownSnap.exists() && cooldownConfig.spinCooldownEnabled) {
+                    val existingUntil = spinCooldownSnap.getLong("cooldownUntilMillis") ?: 0L
+                    if (existingUntil > nowServerMillis) {
+                        val remSec = ((existingUntil - nowServerMillis) + 999L) / 1000L
+                        throw IllegalStateException("Spin Ad cooldown active. Wait ${AdCooldownPolicy.formatCooldownSeconds(remSec)}.")
+                    }
                 }
 
                 tx.set(
@@ -535,12 +636,41 @@ class EarningRepository(
                         "userId" to uid,
                         "dateKey" to dateKey,
                         "segmentLabel" to chosen.label.take(60),
+                        "segmentIndex" to chosenIdx,
                         "rewardBcp" to chosen.rewardBcp,
                         "probabilityPercent" to chosen.probabilityPercent,
                         "verifiedByBackend" to false,
                         "createdAt" to FieldValue.serverTimestamp()
                     )
                 )
+
+                if (spinCooldownSnap != null) {
+                    val prevDate = spinCooldownSnap.getString("dateKey") ?: ""
+                    val prevDaily = if (prevDate == dateKey) (spinCooldownSnap.getLong("dailyCount") ?: 0L) else 0L
+                    val prevTotal = spinCooldownSnap.getLong("totalCount") ?: 0L
+                    val adNumber = prevDaily + 1L
+                    val cooldownSec = AdCooldownPolicy.cooldownSecondsForAdNumber(
+                        adNumber = adNumber,
+                        featureCooldownEnabled = cooldownConfig.spinCooldownEnabled,
+                        tiers = cooldownConfig.spinTiers
+                    )
+                    val cooldownUntil = if (cooldownSec > 0L) nowServerMillis + cooldownSec * 1000L else 0L
+                    tx.set(
+                        spinCooldownRef,
+                        mapOf(
+                            "userId" to uid,
+                            "featureKey" to "spin",
+                            "dateKey" to dateKey,
+                            "dailyCount" to adNumber,
+                            "totalCount" to (prevTotal + 1L),
+                            "lastAdNumber" to adNumber,
+                            "cooldownSecondsApplied" to cooldownSec,
+                            "cooldownUntilMillis" to cooldownUntil,
+                            "lastAdWatchedAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
 
                 if (chosen.rewardBcp > 0L) {
                     applyWalletAndUserCreditInTx(
@@ -567,6 +697,7 @@ class EarningRepository(
                     userId = uid,
                     dateKey = dateKey,
                     segmentLabel = chosen.label,
+                    segmentIndex = chosenIdx,
                     rewardBcp = chosen.rewardBcp,
                     probabilityPercent = chosen.probabilityPercent,
                     verifiedByBackend = false
@@ -581,10 +712,8 @@ class EarningRepository(
     }
 
     /**
-     * Policy-compliant AdMob Rewarded Ad credit.
-     * ALWAYS non-withdrawable (withdrawableEligible = false).
-     * Reuses caller-provided claimId so network retries are 100% idempotent (zero duplicate credit,
-     * and safe recovery if network failed after server/Firestore commit).
+     * Policy-compliant Rewarded Ad credit (AdMob or Unity Ads).
+     * ALWAYS non-withdrawable (withdrawableEligible = false) and enforces tiered cooldown.
      */
     suspend fun recordAdMobReward(
         userId: String,
@@ -594,7 +723,12 @@ class EarningRepository(
         dailyLimit: Long,
         todayCount: Int,
         perUserTotalLimit: Long = 0L,
-        totalCount: Int = 0
+        totalCount: Int = 0,
+        adNetwork: AdNetworkType = AdNetworkType.ADMOB,
+        featureKey: String = "watch_ad",
+        cooldownConfig: AdCooldownConfigPayload = AdCooldownConfigPayload(),
+        currentWatchCooldown: AdCooldownRecord? = null,
+        serverClockOffsetMillis: Long = 0L
     ): Result<AdRewardRecord> {
         AdGatePolicy.canWatchRewardedAd(
             adsEnabled = true,
@@ -603,10 +737,25 @@ class EarningRepository(
             perUserTotalLimit = perUserTotalLimit,
             totalCount = totalCount
         ).onFailure { return Result.failure(it) }
+
+        val nowServerMillis = System.currentTimeMillis() + serverClockOffsetMillis
+        if (cooldownConfig.watchAdCooldownEnabled && currentWatchCooldown != null) {
+            val remMillis = AdCooldownPolicy.remainingCooldownMillis(
+                cooldownUntilMillis = currentWatchCooldown.cooldownUntilMillis,
+                serverNowMillis = nowServerMillis
+            )
+            if (remMillis > 0L) {
+                val remSec = (remMillis + 999L) / 1000L
+                return Result.failure(
+                    IllegalStateException("Cooldown active. Wait ${AdCooldownPolicy.formatCooldownSeconds(remSec)} before next ad.")
+                )
+            }
+        }
+
         val safeKey = WalletLedgerPolicy.sanitizeKey(
-            claimId.ifBlank { "ad_${userId}_${todayKey()}_${UUID.randomUUID().toString().take(10)}" }
+            claimId.ifBlank { "ad_${userId}_${todayKey(serverClockOffsetMillis)}_${UUID.randomUUID().toString().take(10)}" }
         )
-        val dateKey = todayKey()
+        val dateKey = todayKey(serverClockOffsetMillis)
         val safeReward = rewardBcp.coerceIn(1L, 500L)
 
         val backendApi = BackendClientProvider.createOrNull(auth)
@@ -615,7 +764,11 @@ class EarningRepository(
                 val resp = backendApi.verifyAdMobReward(
                     IdempotentActionRequest(
                         idempotencyKey = safeKey,
-                        payload = mapOf("adUnitId" to adUnitId.take(128))
+                        payload = mapOf(
+                            "adUnitId" to adUnitId.take(128),
+                            "adNetwork" to adNetwork.name,
+                            "featureKey" to featureKey
+                        )
                     )
                 )
                 val body = resp.body()
@@ -625,7 +778,9 @@ class EarningRepository(
                             id = safeKey,
                             userId = userId,
                             dateKey = dateKey,
+                            adNetwork = adNetwork.name,
                             adUnitId = adUnitId,
+                            featureKey = featureKey,
                             rewardBcp = body.rewardBcp.coerceAtLeast(1L),
                             withdrawableEligible = false,
                             idempotencyKey = safeKey
@@ -644,21 +799,42 @@ class EarningRepository(
 
         val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
         val adRef = db.collection("users").document(uid).collection("ad_rewards").document(safeKey)
+        val cooldownRef = db.collection("users").document(uid).collection("ad_cooldowns").document("watch_ad")
         val txRef = db.collection("transactions").document(WalletLedgerPolicy.txDocId(safeKey))
         val walletRef = db.collection("wallets").document(uid)
         val userRef = db.collection("users").document(uid)
+        val txSource = if (adNetwork == AdNetworkType.UNITY) TransactionSource.UNITY_AD_REWARD else TransactionSource.ADMOB_REWARD
 
         return try {
             db.runTransaction { tx ->
                 val adSnap = tx.get(adRef)
                 val txSnap = tx.get(txRef)
+                val cooldownSnap = tx.get(cooldownRef)
                 val walletSnap = tx.get(walletRef)
                 val userSnap = tx.get(userRef)
 
                 if (adSnap.exists() && txSnap.exists()) {
-                    // Already atomically credited for this exact claimId — return idempotently without double-credit!
                     return@runTransaction adSnap.getLong("rewardBcp") ?: safeReward
                 }
+
+                if (cooldownSnap.exists() && cooldownConfig.watchAdCooldownEnabled) {
+                    val existingUntil = cooldownSnap.getLong("cooldownUntilMillis") ?: 0L
+                    if (existingUntil > nowServerMillis) {
+                        val remSec = ((existingUntil - nowServerMillis) + 999L) / 1000L
+                        throw IllegalStateException("Cooldown active. Wait ${AdCooldownPolicy.formatCooldownSeconds(remSec)}.")
+                    }
+                }
+
+                val prevDate = cooldownSnap.getString("dateKey") ?: ""
+                val prevDaily = if (prevDate == dateKey) (cooldownSnap.getLong("dailyCount") ?: todayCount.toLong()) else todayCount.toLong()
+                val prevTotal = cooldownSnap.getLong("totalCount") ?: totalCount.toLong()
+                val adNumber = prevDaily + 1L
+                val cooldownSec = AdCooldownPolicy.cooldownSecondsForAdNumber(
+                    adNumber = adNumber,
+                    featureCooldownEnabled = cooldownConfig.watchAdCooldownEnabled,
+                    tiers = cooldownConfig.watchAdTiers
+                )
+                val cooldownUntil = if (cooldownSec > 0L) nowServerMillis + cooldownSec * 1000L else 0L
 
                 if (!adSnap.exists()) {
                     tx.set(
@@ -666,6 +842,8 @@ class EarningRepository(
                         mapOf(
                             "userId" to uid,
                             "dateKey" to dateKey,
+                            "adNetwork" to adNetwork.name,
+                            "featureKey" to featureKey,
                             "adUnitId" to adUnitId.take(128),
                             "rewardBcp" to safeReward,
                             "withdrawableEligible" to false,
@@ -674,6 +852,22 @@ class EarningRepository(
                         )
                     )
                 }
+
+                tx.set(
+                    cooldownRef,
+                    mapOf(
+                        "userId" to uid,
+                        "featureKey" to "watch_ad",
+                        "dateKey" to dateKey,
+                        "dailyCount" to adNumber,
+                        "totalCount" to (prevTotal + 1L),
+                        "lastAdNumber" to adNumber,
+                        "cooldownSecondsApplied" to cooldownSec,
+                        "cooldownUntilMillis" to cooldownUntil,
+                        "lastAdWatchedAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
 
                 if (!txSnap.exists()) {
                     applyWalletAndUserCreditInTx(
@@ -685,9 +879,9 @@ class EarningRepository(
                         userRef = userRef,
                         txRef = txRef,
                         amount = safeReward,
-                        source = TransactionSource.ADMOB_REWARD,
+                        source = txSource,
                         requestedWithdrawable = false,
-                        description = "Watch Ad in-app bonus (+$safeReward non-cashable BCP)",
+                        description = "Watch Ad (${adNetwork.label}) bonus (+$safeReward BCP)",
                         safeKey = safeKey,
                         referenceId = adUnitId
                     )
@@ -699,7 +893,9 @@ class EarningRepository(
                         id = safeKey,
                         userId = uid,
                         dateKey = dateKey,
+                        adNetwork = adNetwork.name,
                         adUnitId = adUnitId,
+                        featureKey = featureKey,
                         rewardBcp = creditedAmount,
                         withdrawableEligible = false,
                         idempotencyKey = safeKey
@@ -775,27 +971,15 @@ class EarningRepository(
                 if (parsed.isNotEmpty()) return parsed
             } catch (_: Exception) { }
         }
-        return defaultSpinSegments()
+        return SpinWheelPolicy.defaultSegments()
     }
 
-    private fun pickWeightedSegment(segments: List<SpinSegment>): SpinSegment {
-        val totalWeight = segments.sumOf { it.probabilityPercent.coerceAtLeast(0.1) }
-        var roll = secureRandom.nextDouble() * totalWeight
-        for (seg in segments) {
-            roll -= seg.probabilityPercent.coerceAtLeast(0.1)
-            if (roll <= 0.0) return seg
-        }
-        return segments.last()
-    }
+    fun parseEnabledSpinSegments(optionsJson: String?): List<SpinSegment> =
+        parseSpinSegments(optionsJson)
+            .filter { it.enabled && it.probabilityPercent > 0.0 }
+            .ifEmpty { SpinWheelPolicy.defaultSegments() }
 
     companion object {
-        fun defaultSpinSegments(): List<SpinSegment> = listOf(
-            SpinSegment("5 BCP", 5L, 35.0, 0xFF2563EB),
-            SpinSegment("10 BCP", 10L, 25.0, 0xFF059669),
-            SpinSegment("15 BCP", 15L, 18.0, 0xFF4F46E5),
-            SpinSegment("25 BCP", 25L, 12.0, 0xFFF59E0B),
-            SpinSegment("50 BCP", 50L, 7.0, 0xFFE11D48),
-            SpinSegment("100 BCP", 100L, 3.0, 0xFFD97706)
-        )
+        fun defaultSpinSegments(): List<SpinSegment> = SpinWheelPolicy.defaultSegments()
     }
 }

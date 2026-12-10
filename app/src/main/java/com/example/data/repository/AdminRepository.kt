@@ -3,6 +3,7 @@ package com.example.data.repository
 import com.example.core.OperationType
 import com.example.core.handleFirestoreError
 import com.example.data.model.AccountStatus
+import com.example.data.model.AdCooldownConfigPayload
 import com.example.data.model.AdMobSettingsPayload
 import com.example.data.model.AdminRole
 import com.example.data.model.AdminRoleType
@@ -12,13 +13,18 @@ import com.example.data.model.AppSetting
 import com.example.data.model.AuditLog
 import com.example.data.model.BcpWallet
 import com.example.data.model.Campaign
+import com.example.data.model.CheckinConfigPayload
+import com.example.data.model.CmsConfigPayload
 import com.example.data.model.EarningTask
+import com.example.data.model.GameContestsPayload
 import com.example.data.model.LudoRoom
 import com.example.data.model.LudoSettingsPayload
 import com.example.data.model.ReferralRecord
 import com.example.data.model.ReferralSettingsPayload
 import com.example.data.model.RemoveAdsSettingsPayload
 import com.example.data.model.RewardConfig
+import com.example.data.model.ScratchConfigPayload
+import com.example.data.model.SpinSegment
 import com.example.data.model.SubmissionStatus
 import com.example.data.model.SupportRequest
 import com.example.data.model.SupportStatus
@@ -33,6 +39,9 @@ import com.example.data.model.WithdrawalSettingsPayload
 import com.example.data.model.WithdrawalStatus
 import com.example.data.remote.BackendClientProvider
 import com.example.data.remote.TrustedNotificationRequest
+import com.example.domain.AdCooldownPolicy
+import com.example.domain.GamePointsPolicy
+import com.example.domain.SpinWheelPolicy
 import com.example.domain.WalletLedgerPolicy
 import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuth
@@ -172,6 +181,36 @@ class AdminRepository(
         db.collection("referrals").snapshots().map { snap ->
             snap.toObjects(ReferralRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                 .sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+        }
+
+    fun observeAllReferralPayouts(): Flow<List<ReferralRecord>> =
+        db.collection("referral_payouts").snapshots().map { snap ->
+            snap.toObjects(ReferralRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                .sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+        }
+
+    fun observeAdCooldownConfig(): Flow<AdCooldownConfigPayload> =
+        db.collection("app_settings").document("ad_cooldowns").snapshots().map { snap ->
+            val setting = snap.toObject(AppSetting::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            if (setting != null && setting.payloadJson.isNotBlank()) {
+                try { json.decodeFromString<AdCooldownConfigPayload>(setting.payloadJson) } catch (_: Exception) { AdCooldownConfigPayload() }
+            } else AdCooldownConfigPayload()
+        }
+
+    fun observeGameContests(): Flow<GameContestsPayload> =
+        db.collection("app_settings").document("contests").snapshots().map { snap ->
+            val setting = snap.toObject(AppSetting::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            if (setting != null && setting.payloadJson.isNotBlank()) {
+                try { json.decodeFromString<GameContestsPayload>(setting.payloadJson) } catch (_: Exception) { GameContestsPayload() }
+            } else GameContestsPayload()
+        }
+
+    fun observeCmsConfig(): Flow<CmsConfigPayload> =
+        db.collection("app_settings").document("cms").snapshots().map { snap ->
+            val setting = snap.toObject(AppSetting::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            if (setting != null && setting.payloadJson.isNotBlank()) {
+                try { json.decodeFromString<CmsConfigPayload>(setting.payloadJson) } catch (_: Exception) { CmsConfigPayload() }
+            } else CmsConfigPayload()
         }
 
     private suspend fun writeAuditLog(
@@ -811,6 +850,45 @@ class AdminRepository(
 
     suspend fun saveRewardConfig(config: RewardConfig): Result<Unit> {
         val docId = config.featureKey.ifBlank { return Result.failure(IllegalArgumentException("Feature key required.")) }
+        if (docId == "spin_wheel" && config.optionsJson.isNotBlank()) {
+            val segments = try {
+                json.decodeFromString<List<SpinSegment>>(config.optionsJson)
+            } catch (_: Exception) {
+                return Result.failure(IllegalArgumentException("Invalid Spin Wheel segments JSON."))
+            }
+            SpinWheelPolicy.validateSegments(segments).onFailure { return Result.failure(it) }
+        }
+        if (docId == "daily_checkin" && config.optionsJson.isNotBlank()) {
+            val parsed = try {
+                json.decodeFromString<CheckinConfigPayload>(config.optionsJson)
+            } catch (_: Exception) {
+                return Result.failure(IllegalArgumentException("Invalid 7-day check-in configuration."))
+            }
+            if (parsed.dailyRewards.size != 7 || parsed.dailyRewards.any { it <= 0L }) {
+                return Result.failure(IllegalArgumentException("Daily check-in must define 7 positive rewards (Day 1 to Day 7)."))
+            }
+        }
+        if (docId == "scratch_card" && config.optionsJson.isNotBlank()) {
+            val parsed = try {
+                json.decodeFromString<ScratchConfigPayload>(config.optionsJson)
+            } catch (_: Exception) {
+                return Result.failure(IllegalArgumentException("Invalid Scratch Card configuration."))
+            }
+            val enabledWeighted = parsed.weightedPrizes.filter { it.enabled }
+            if (parsed.weightedPrizes.isNotEmpty()) {
+                if (enabledWeighted.isEmpty()) {
+                    return Result.failure(IllegalArgumentException("Enable at least one Scratch Card prize option."))
+                }
+                val sum = enabledWeighted.sumOf { it.probabilityPercent }
+                if (kotlin.math.abs(sum - 100.0) > SpinWheelPolicy.PROBABILITY_TOLERANCE) {
+                    return Result.failure(
+                        IllegalArgumentException("Enabled Scratch Card probabilities must equal 100.0% (currently ${"%.2f".format(sum)}%).")
+                    )
+                }
+            } else if (parsed.prizes.isEmpty() || parsed.prizes.any { it <= 0L }) {
+                return Result.failure(IllegalArgumentException("Scratch Card needs at least one positive BCP prize."))
+            }
+        }
         val ref = db.collection("reward_configs").document(docId)
         return try {
             requireAdminActor()
@@ -846,16 +924,45 @@ class AdminRepository(
         saveSetting("withdrawal", json.encodeToString(settings), "Updated withdrawal rails and exchange rates")
 
     suspend fun saveAdMobSettings(settings: AdMobSettingsPayload): Result<Unit> =
-        saveSetting("admob", json.encodeToString(settings), "Updated AdMob placements & limits (non-cashable locked)")
+        saveSetting("admob", json.encodeToString(settings), "Updated AdMob & Unity Ads mediation & limits (non-cashable locked)")
+
+    suspend fun saveAdCooldownConfig(config: AdCooldownConfigPayload): Result<Unit> {
+        AdCooldownPolicy.validateTiers(config.spinTiers).onFailure { return Result.failure(it) }
+        AdCooldownPolicy.validateTiers(config.watchAdTiers).onFailure { return Result.failure(it) }
+        return saveSetting("ad_cooldowns", json.encodeToString(config), "Updated Spin & Watch Ad tiered cooldown rules")
+    }
 
     suspend fun saveLudoSettings(settings: LudoSettingsPayload): Result<Unit> =
-        saveSetting("ludo", json.encodeToString(settings), "Updated Ludo contest Game Points & modes")
+        saveSetting("ludo", json.encodeToString(settings), "Updated Ludo game rules & settings")
 
-    suspend fun saveReferralSettings(settings: ReferralSettingsPayload): Result<Unit> =
-        saveSetting("referral", json.encodeToString(settings), "Updated Referral rewards & caps")
+    suspend fun saveGameContests(payload: GameContestsPayload): Result<Unit> {
+        payload.contests.forEach { contest ->
+            GamePointsPolicy.validateContestConfig(contest).onFailure { return Result.failure(it) }
+        }
+        return saveSetting("contests", json.encodeToString(payload), "Updated Game Contests (${payload.contests.size} contests)")
+    }
+
+    suspend fun saveReferralSettings(settings: ReferralSettingsPayload): Result<Unit> {
+        if (settings.referrerRewardBcp < 0L || settings.refereeRewardBcp < 0L) {
+            return Result.failure(IllegalArgumentException("Referral rewards cannot be negative."))
+        }
+        if (settings.levels.any { it.level < 1 || it.rewardBcp < 0L }) {
+            return Result.failure(IllegalArgumentException("Referral levels must start at 1 with non-negative BCP."))
+        }
+        return saveSetting("referral", json.encodeToString(settings), "Updated multi-level Referral rewards & caps")
+    }
 
     suspend fun saveRemoveAdsSettings(settings: RemoveAdsSettingsPayload): Result<Unit> =
-        saveSetting("remove_ads", json.encodeToString(settings), "Updated Remove Ads unlock rules")
+        saveSetting("remove_ads", json.encodeToString(settings), "Updated Remove Ads configuration")
+
+    suspend fun saveCmsConfig(config: CmsConfigPayload): Result<Unit> {
+        config.customPages.forEach { page ->
+            if (page.title.trim().length < 2) {
+                return Result.failure(IllegalArgumentException("Custom page title must be at least 2 characters."))
+            }
+        }
+        return saveSetting("cms", json.encodeToString(config), "Updated User Panel Page & Content CMS")
+    }
 
     suspend fun saveAppConfig(config: AppConfigPayload): Result<Unit> =
         saveSetting("app_config", json.encodeToString(config), "Updated App Config (maintenance=${config.maintenanceMode}, theme=${config.accentThemePreset})")
@@ -944,6 +1051,24 @@ class AdminRepository(
             Result.success(Unit)
         } catch (e: CancellationException) { throw e } catch (e: Exception) {
             handleFirestoreError(e, OperationType.WRITE, ref.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun toggleAdminRoleActive(targetUid: String, active: Boolean): Result<Unit> {
+        val ref = db.collection("admins").document(targetUid.trim())
+        return try {
+            requireAdminActor()
+            ref.update(
+                mapOf(
+                    "active" to active,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            writeAuditLog(if (active) "ADMIN_ROLE_RESTORE" else "ADMIN_ROLE_REVOKE", "ADMIN", targetUid.trim(), "Set active=$active")
+            Result.success(Unit)
+        } catch (e: CancellationException) { throw e } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, ref.path)
             Result.failure(e)
         }
     }

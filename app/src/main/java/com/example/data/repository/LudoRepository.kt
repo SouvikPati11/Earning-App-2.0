@@ -2,7 +2,9 @@ package com.example.data.repository
 
 import com.example.core.OperationType
 import com.example.core.handleFirestoreError
+import com.example.data.model.AdNetworkType
 import com.example.data.model.AppSetting
+import com.example.data.model.GameContestsPayload
 import com.example.data.model.LeaderboardEntry
 import com.example.data.model.LudoMatchRecord
 import com.example.data.model.LudoMode
@@ -11,7 +13,12 @@ import com.example.data.model.LudoRoomStatus
 import com.example.data.model.LudoSettingsPayload
 import com.example.data.model.LudoVisibility
 import com.example.data.model.TransactionSource
+import com.example.data.model.TransactionStatus
 import com.example.data.model.TransactionType
+import com.example.data.remote.BackendClientProvider
+import com.example.data.remote.IdempotentActionRequest
+import com.example.domain.GamePointsPolicy
+import com.example.domain.WalletLedgerPolicy
 import com.example.ludo.LudoEngine
 import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuth
@@ -24,6 +31,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
 import kotlinx.serialization.json.Json
+import org.json.JSONObject
 import java.util.Locale
 import java.util.UUID
 
@@ -43,6 +51,14 @@ class LudoRepository(
             if (setting != null && setting.payloadJson.isNotBlank()) {
                 try { json.decodeFromString<LudoSettingsPayload>(setting.payloadJson) } catch (_: Exception) { LudoSettingsPayload() }
             } else LudoSettingsPayload()
+        }
+
+    fun observeGameContests(): Flow<GameContestsPayload> =
+        db.collection("app_settings").document("contests").snapshots().map { snap ->
+            val setting = snap.toObject(AppSetting::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            if (setting != null && setting.payloadJson.isNotBlank()) {
+                try { json.decodeFromString<GameContestsPayload>(setting.payloadJson) } catch (_: Exception) { GameContestsPayload() }
+            } else GameContestsPayload()
         }
 
     fun observePublicRooms(): Flow<List<LudoRoom>> =
@@ -94,18 +110,23 @@ class LudoRepository(
         visibility: LudoVisibility,
         freePlay: Boolean,
         entryFeeBcp: Long,
-        rewardBcp: Long
+        rewardBcp: Long,
+        contestId: String = "",
+        contestTitle: String = "",
+        winnerAdBonusBcp: Long = 10L
     ): Result<String> {
         val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
         if (uid != userId) return Result.failure(IllegalStateException("User mismatch"))
 
         val effectiveFee = if (freePlay) 0L else entryFeeBcp.coerceAtLeast(0L)
         if (effectiveFee > 0L) {
-            walletRepository.atomicDebitGamePoints(
+            walletRepository.atomicDebitBcp(
                 userId = uid,
                 amount = effectiveFee,
-                description = "Ludo ${mode.label} contest entry ($effectiveFee GP)",
-                referenceId = null
+                type = TransactionType.LUDO_ENTRY,
+                source = TransactionSource.LUDO_MATCH,
+                description = "Game ${mode.label} contest entry ($effectiveFee BCP)",
+                referenceId = contestId.ifBlank { null }
             ).onFailure { return Result.failure(it) }
         }
 
@@ -115,27 +136,30 @@ class LudoRepository(
         val ref = db.collection("ludo_rooms").document(roomId)
 
         return try {
-            ref.set(
-                mapOf(
-                    "roomCode" to code,
-                    "hostUserId" to uid,
-                    "mode" to mode.name,
-                    "visibility" to visibility.name,
-                    "entryFeeBcp" to effectiveFee,
-                    "rewardBcp" to if (freePlay) rewardBcp.coerceAtMost(25L) else rewardBcp,
-                    "freePlay" to freePlay,
-                    "status" to LudoRoomStatus.WAITING.name,
-                    "playerUids" to listOf(uid),
-                    "playerNames" to mapOf(uid to displayName.take(40)),
-                    "currentTurnIndex" to 0L,
-                    "lastDiceValue" to 0L,
-                    "awaitingMove" to false,
-                    "consecutiveSixes" to 0L,
-                    "tokensJson" to initialTokens,
-                    "createdAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
+            val payload = mutableMapOf<String, Any>(
+                "roomCode" to code,
+                "hostUserId" to uid,
+                "mode" to mode.name,
+                "visibility" to visibility.name,
+                "entryFeeBcp" to effectiveFee,
+                "rewardBcp" to rewardBcp.coerceAtLeast(0L),
+                "winnerAdBonusBcp" to winnerAdBonusBcp.coerceIn(0L, 500L),
+                "winnerAdBonusClaimed" to false,
+                "freePlay" to (freePlay || effectiveFee == 0L),
+                "status" to LudoRoomStatus.WAITING.name,
+                "playerUids" to listOf(uid),
+                "playerNames" to mapOf(uid to displayName.take(40)),
+                "currentTurnIndex" to 0L,
+                "lastDiceValue" to 0L,
+                "awaitingMove" to false,
+                "consecutiveSixes" to 0L,
+                "tokensJson" to initialTokens,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (contestId.isNotBlank()) payload["contestId"] = contestId.take(128)
+            if (contestTitle.isNotBlank()) payload["contestTitle"] = contestTitle.take(120)
+            ref.set(payload).await()
             Result.success(roomId)
         } catch (e: CancellationException) { throw e } catch (e: Exception) {
             handleFirestoreError(e, OperationType.CREATE, ref.path)
@@ -170,10 +194,12 @@ class LudoRepository(
             return Result.failure(IllegalStateException("Room is already full."))
         }
         if (room.entryFeeBcp > 0L && !room.freePlay) {
-            walletRepository.atomicDebitGamePoints(
+            walletRepository.atomicDebitBcp(
                 userId = uid,
                 amount = room.entryFeeBcp,
-                description = "Joined Ludo contest ${room.roomCode} (${room.entryFeeBcp} GP)",
+                type = TransactionType.LUDO_ENTRY,
+                source = TransactionSource.LUDO_MATCH,
+                description = "Joined Game contest ${room.roomCode} (${room.entryFeeBcp} BCP)",
                 referenceId = room.id
             ).onFailure { return Result.failure(it) }
         }
@@ -349,20 +375,21 @@ class LudoRepository(
                 if (outcome.playerWon) {
                     val matchRef = db.collection("ludo_matches").document("match_${room.id}")
                     val winnerName = room.playerNames[uid] ?: "Champion"
-                    batch.set(
-                        matchRef,
-                        mapOf(
-                            "roomId" to room.id,
-                            "playerUids" to room.playerUids,
-                            "winnerUserId" to uid,
-                            "winnerName" to winnerName.take(80),
-                            "mode" to room.mode,
-                            "entryFeeBcp" to room.entryFeeBcp,
-                            "rewardBcp" to room.rewardBcp,
-                            "freePlay" to room.freePlay,
-                            "createdAt" to FieldValue.serverTimestamp()
-                        )
+                    val matchMap = mutableMapOf<String, Any>(
+                        "roomId" to room.id,
+                        "playerUids" to room.playerUids,
+                        "winnerUserId" to uid,
+                        "winnerName" to winnerName.take(80),
+                        "mode" to room.mode,
+                        "entryFeeBcp" to room.entryFeeBcp,
+                        "rewardBcp" to room.rewardBcp,
+                        "winnerAdBonusBcp" to room.winnerAdBonusBcp,
+                        "winnerAdBonusClaimed" to false,
+                        "freePlay" to room.freePlay,
+                        "createdAt" to FieldValue.serverTimestamp()
                     )
+                    if (room.contestId.isNotBlank()) matchMap["contestId"] = room.contestId
+                    batch.set(matchRef, matchMap)
                 }
             }.await()
 
@@ -409,11 +436,12 @@ class LudoRepository(
             }.await()
 
             if (room.rewardBcp > 0L) {
-                walletRepository.atomicCreditGamePoints(
+                walletRepository.atomicCreditBcp(
                     userId = winnerUid,
                     amount = room.rewardBcp,
                     source = TransactionSource.LUDO_MATCH,
-                    description = "Ludo Contest Victory (+${room.rewardBcp} Game Points • Room ${room.roomCode})",
+                    withdrawableEligible = false,
+                    description = "Ludo Contest Victory (+${room.rewardBcp} BCP • Room ${room.roomCode})",
                     idempotencyKey = "ludo_win_${room.id}_$winnerUid",
                     referenceId = room.id
                 )
@@ -421,32 +449,189 @@ class LudoRepository(
         } catch (_: Exception) { }
     }
 
-    suspend fun claimDailyStarterGamePoints(
-        userId: String,
-        amountGp: Long,
-        dateKey: String
+    /**
+     * Post-win voluntary Winner Ad Bonus claim.
+     * Can be claimed ONLY ONCE per won match by the verified match winner and is ALWAYS non-withdrawable.
+     */
+    suspend fun claimWinnerAdBonus(
+        room: LudoRoom,
+        adNetwork: AdNetworkType,
+        verifiedAdClaimId: String
     ): Result<Long> {
-        val safeAmount = amountGp.coerceIn(5L, 500L)
         val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
-        if (uid != userId) return Result.failure(IllegalStateException("User mismatch"))
-        val idem = "gp_starter_${uid}_$dateKey"
-        val txRef = db.collection("transactions").document("tx_$idem")
-        return try {
-            val existing = txRef.get().await()
-            if (existing.exists()) {
-                return Result.failure(IllegalStateException("Daily Starter Game Points already claimed today!"))
+        GamePointsPolicy.validateWinnerAdBonusClaim(
+            requesterUid = uid,
+            winnerUid = room.winnerUserId,
+            bonusBcp = room.winnerAdBonusBcp,
+            alreadyClaimed = room.winnerAdBonusClaimed,
+            verifiedAdClaimId = verifiedAdClaimId
+        ).onFailure { return Result.failure(it) }
+
+        val safeKey = WalletLedgerPolicy.sanitizeKey("winner_ad_${room.id}_$uid")
+        val backendApi = BackendClientProvider.createOrNull(auth)
+        if (backendApi != null) {
+            return try {
+                val resp = backendApi.claimWinnerAdBonus(
+                    IdempotentActionRequest(
+                        idempotencyKey = safeKey,
+                        payload = mapOf("roomId" to room.id, "adNetwork" to adNetwork.name)
+                    )
+                )
+                val body = resp.body()
+                if (resp.isSuccessful && body?.success == true) {
+                    Result.success(body.rewardBcp.coerceAtLeast(1L))
+                } else {
+                    val raw = resp.errorBody()?.string()
+                    val msg = try {
+                        if (!raw.isNullOrBlank()) JSONObject(raw).optString("message").ifBlank { body?.message ?: "Winner Ad Bonus rejected." }
+                        else body?.message ?: "Winner Ad Bonus rejected."
+                    } catch (_: Exception) {
+                        body?.message ?: "Winner Ad Bonus rejected."
+                    }
+                    Result.failure(IllegalStateException(msg))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(IllegalStateException("Network error claiming Winner Ad Bonus. Please retry.", e))
             }
-            walletRepository.atomicCreditGamePoints(
-                userId = uid,
-                amount = safeAmount,
-                source = TransactionSource.GAME_POINTS_BONUS,
-                description = "Daily Starter Game Points (+$safeAmount GP • Non-Cashable)",
-                idempotencyKey = idem,
-                referenceId = dateKey
-            )
-        } catch (e: CancellationException) { throw e } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, txRef.path)
+        }
+
+        val roomRef = db.collection("ludo_rooms").document(room.id)
+        val matchRef = db.collection("ludo_matches").document("match_${room.id}")
+        val claimRef = db.collection("users").document(uid).collection("winner_ad_claims").document(room.id)
+        val txRef = db.collection("transactions").document(WalletLedgerPolicy.txDocId(safeKey))
+        val walletRef = db.collection("wallets").document(uid)
+        val userRef = db.collection("users").document(uid)
+        val bonusBcp = room.winnerAdBonusBcp.coerceIn(1L, 500L)
+
+        return try {
+            db.runTransaction { tx ->
+                val roomSnap = tx.get(roomRef)
+                val matchSnap = tx.get(matchRef)
+                val claimSnap = tx.get(claimRef)
+                val txSnap = tx.get(txRef)
+                val walletSnap = tx.get(walletRef)
+                val userSnap = tx.get(userRef)
+
+                if (claimSnap.exists() || txSnap.exists() || (roomSnap.getBoolean("winnerAdBonusClaimed") == true)) {
+                    throw IllegalStateException("Winner Ad Bonus for this match has already been claimed.")
+                }
+                if (roomSnap.getString("status") != LudoRoomStatus.FINISHED.name || roomSnap.getString("winnerUserId") != uid) {
+                    throw IllegalStateException("Only the verified match winner can claim Winner Ad Bonus.")
+                }
+
+                val eligible = walletSnap.getLong("eligibleBalance") ?: 0L
+                val nonCashable = walletSnap.getLong("nonCashableBalance") ?: 0L
+                val lifetimeEarned = walletSnap.getLong("lifetimeEarned") ?: 0L
+                val newNonCashable = nonCashable + bonusBcp
+                val newTotal = eligible + newNonCashable
+
+                tx.set(
+                    claimRef,
+                    mapOf(
+                        "userId" to uid,
+                        "roomId" to room.id,
+                        "rewardBcp" to bonusBcp,
+                        "adNetwork" to adNetwork.name,
+                        "idempotencyKey" to safeKey,
+                        "createdAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                tx.update(
+                    roomRef,
+                    mapOf(
+                        "winnerAdBonusClaimed" to true,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                if (matchSnap.exists()) {
+                    tx.update(matchRef, mapOf("winnerAdBonusClaimed" to true))
+                }
+                tx.update(
+                    walletRef,
+                    mapOf(
+                        "totalBalance" to newTotal,
+                        "nonCashableBalance" to newNonCashable,
+                        "lifetimeEarned" to lifetimeEarned + bonusBcp,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                if (userSnap.exists()) {
+                    val prevEarned = userSnap.getLong("totalBcpEarned") ?: 0L
+                    tx.update(
+                        userRef,
+                        mapOf("totalBcpEarned" to prevEarned + bonusBcp, "updatedAt" to FieldValue.serverTimestamp())
+                    )
+                }
+                tx.set(
+                    txRef,
+                    mapOf(
+                        "userId" to uid,
+                        "type" to TransactionType.CREDIT.name,
+                        "source" to TransactionSource.WINNER_AD_BONUS.name,
+                        "amount" to bonusBcp,
+                        "withdrawableEligible" to false,
+                        "currencyBucket" to "BCP",
+                        "status" to TransactionStatus.COMPLETED.name,
+                        "description" to "Winner Ad Bonus (${adNetwork.label}) • Room ${room.roomCode}",
+                        "referenceId" to room.id,
+                        "idempotencyKey" to safeKey,
+                        "balanceAfter" to newTotal,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                bonusBcp
+            }.await().let { Result.success(it) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, claimRef.path)
             Result.failure(e)
         }
+    }
+
+    /**
+     * Records a local vs Bot match victory/completion reward cleanly in unified BCP Points.
+     */
+    suspend fun recordLocalBotWin(
+        userId: String,
+        contestId: String,
+        contestTitle: String,
+        rewardBcp: Long,
+        matchKey: String
+    ): Result<Long> {
+        val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
+        if (uid != userId) return Result.failure(IllegalStateException("User mismatch"))
+        val safeReward = rewardBcp.coerceIn(0L, 500L)
+        if (safeReward <= 0L) return Result.success(0L)
+        val idem = WalletLedgerPolicy.sanitizeKey("bot_win_${uid}_$matchKey")
+        return walletRepository.atomicCreditBcp(
+            userId = uid,
+            amount = safeReward,
+            source = TransactionSource.LUDO_MATCH,
+            withdrawableEligible = false,
+            description = "Game Victory: $contestTitle (+$safeReward BCP)",
+            idempotencyKey = idem,
+            referenceId = contestId.ifBlank { null }
+        )
+    }
+
+    suspend fun settleContestEntryFee(
+        userId: String,
+        amountBcp: Long,
+        contestTitle: String,
+        contestId: String
+    ): Result<Long> {
+        if (amountBcp <= 0L) return Result.success(0L)
+        return walletRepository.atomicDebitBcp(
+            userId = userId,
+            amount = amountBcp,
+            type = TransactionType.LUDO_ENTRY,
+            source = TransactionSource.LUDO_MATCH,
+            description = "Game contest entry: $contestTitle (-$amountBcp BCP)",
+            referenceId = contestId.ifBlank { null }
+        )
     }
 }

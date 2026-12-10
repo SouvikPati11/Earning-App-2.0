@@ -1,8 +1,5 @@
 package com.example.ui.screens
 
-import android.app.Activity
-import android.content.Context
-import android.content.ContextWrapper
 import android.content.Intent
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -13,7 +10,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
@@ -21,6 +17,7 @@ import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Casino
 import androidx.compose.material.icons.filled.EmojiEvents
+import androidx.compose.material.icons.filled.OndemandVideo
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Vibration
@@ -40,12 +37,13 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.example.core.AdMobManager
+import com.example.core.UnifiedAdsManager
+import com.example.core.findActivity
 import com.example.data.model.AdMobSettingsPayload
+import com.example.data.model.AdNetworkType
 import com.example.data.model.LudoMode
 import com.example.data.model.LudoRoom
 import com.example.data.model.LudoRoomStatus
-import com.example.domain.RemoveAdsPolicy
 import com.example.ludo.LudoBoardView
 import com.example.ludo.LudoEngine
 import com.example.ui.components.Arena3dCard
@@ -58,13 +56,8 @@ import com.example.ui.components.Tactile3dButton
 import com.example.ui.theme.BrandBlueSkirt
 import com.example.ui.theme.GamePointsTeal
 import com.example.ui.theme.GoldAccent
+import com.example.ui.theme.GoldDeepLight
 import com.example.ui.theme.GoldSkirt
-
-private tailrec fun Context.findLudoActivity(): Activity? = when (this) {
-    is Activity -> this
-    is ContextWrapper -> baseContext.findLudoActivity()
-    else -> null
-}
 
 @Composable
 fun OnlineLudoMatchScreen(
@@ -74,13 +67,14 @@ fun OnlineLudoMatchScreen(
     hapticsEnabled: Boolean,
     adsGloballyEnabled: Boolean = true,
     adMobSettings: AdMobSettingsPayload = AdMobSettingsPayload(),
-    removeAdsUnlocked: Boolean = false,
-    adMobManager: AdMobManager? = null,
+    unifiedAdsManager: UnifiedAdsManager? = null,
     onToggleSound: (Boolean) -> Unit,
     onToggleHaptics: (Boolean) -> Unit,
     onStartRoom: (LudoRoom) -> Unit,
     onRollDice: (LudoRoom) -> Unit,
     onMoveToken: (LudoRoom, Int) -> Unit,
+    onClaimWinnerAdBonus: (LudoRoom, AdNetworkType, String) -> Unit = { _, _, _ -> },
+    onShowMessage: (String) -> Unit = {},
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
@@ -110,10 +104,10 @@ fun OnlineLudoMatchScreen(
                         size = 54.dp,
                         iconSize = 28.dp
                     )
-                    Text("Syncing 3D Ludo Room...", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                    Text("Syncing Ludo Room...", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                     ShimmerPlaceholder(height = 54.dp, cornerRadius = 14.dp)
                     Arena3dSecondaryButton(
-                        text = "Back to Lobby",
+                        text = "Back to Game Lobby",
                         onClick = onBack,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -129,27 +123,24 @@ fun OnlineLudoMatchScreen(
     val isMyTurn = activeUid == currentUserId
     val winnerName = room.winnerUserId.takeIf { it.isNotBlank() }?.let { room.playerNames[it] ?: it }
 
-    val allowLudoInterstitial = RemoveAdsPolicy.shouldShowPassiveAds(
-        placementEnabled = adsGloballyEnabled &&
-            adMobSettings.adsEnabled &&
-            adMobSettings.interstitialEnabled &&
-            adMobSettings.ludoInterstitialEnabled,
-        userRemoveAdsUnlocked = removeAdsUnlocked
-    )
+    val allowLudoInterstitial = adsGloballyEnabled &&
+        adMobSettings.adsEnabled &&
+        adMobSettings.interstitialEnabled &&
+        adMobSettings.ludoInterstitialEnabled
 
     var interstitialShown by remember(room.id) { mutableStateOf(false) }
 
     LaunchedEffect(room.status, allowLudoInterstitial) {
         if (allowLudoInterstitial && room.status == LudoRoomStatus.ACTIVE.name) {
-            adMobManager?.loadInterstitialAd(adMobSettings.interstitialUnitId)
+            unifiedAdsManager?.preloadConfiguredAds(adMobSettings)
         }
     }
 
     LaunchedEffect(winnerName, allowLudoInterstitial) {
         if (winnerName != null && allowLudoInterstitial && !interstitialShown) {
             interstitialShown = true
-            context.findLudoActivity()?.let { activity ->
-                adMobManager?.showInterstitialIfReady(activity, adMobSettings.interstitialUnitId)
+            context.findActivity()?.let { activity ->
+                unifiedAdsManager?.showInterstitialIfReady(activity, adMobSettings)
             }
         }
     }
@@ -159,7 +150,7 @@ fun OnlineLudoMatchScreen(
             type = "text/plain"
             putExtra(
                 Intent.EXTRA_TEXT,
-                "Join my ${mode.label} Ludo Arena match in BCP Arena! Room Code: ${room.roomCode}"
+                "Join my ${mode.label} Ludo match in BCP Arena! Room Code: ${room.roomCode}"
             )
         }
         context.startActivity(Intent.createChooser(shareIntent, "Share Ludo Room Code"))
@@ -177,7 +168,11 @@ fun OnlineLudoMatchScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Room ${room.roomCode}", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                    Text(
+                        text = if (room.contestTitle.isNotBlank()) "${room.contestTitle} • ${room.roomCode}" else "Room ${room.roomCode}",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold
+                    )
                     Text("Invite friends with code ${room.roomCode}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -206,7 +201,7 @@ fun OnlineLudoMatchScreen(
             }
         }
 
-        // Contest / Game Points Mode HUD Bar
+        // Contest HUD Bar
         item {
             Arena3dCard(
                 accentColor = if (room.freePlay) MaterialTheme.colorScheme.primary else GamePointsTeal,
@@ -221,14 +216,14 @@ fun OnlineLudoMatchScreen(
                         text = if (room.freePlay || room.entryFeeBcp <= 0L) {
                             "Free-Play Online Match (${mode.label})"
                         } else {
-                            "Contest: Entry ${room.entryFeeBcp} GP -> Prize ${room.rewardBcp} GP"
+                            "Contest: Entry ${room.entryFeeBcp} BCP -> Prize ${room.rewardBcp} BCP"
                         },
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.Bold,
                         color = if (room.freePlay) MaterialTheme.colorScheme.onSurface else GamePointsTeal
                     )
                     StatusPill(
-                        text = if (room.freePlay) "0 GP" else "CONTEST GP",
+                        text = if (room.freePlay) "0 BCP" else "CONTEST",
                         containerColor = GamePointsTeal.copy(alpha = 0.16f),
                         contentColor = GamePointsTeal
                     )
@@ -322,7 +317,7 @@ fun OnlineLudoMatchScreen(
                                 )
                                 Text(
                                     text = if (!room.freePlay && room.rewardBcp > 0L) {
-                                        "+${room.rewardBcp} Game Points awarded to winner (Non-Cashable Contest Pool)."
+                                        "+${room.rewardBcp} BCP Points awarded to winner."
                                     } else {
                                         "Free-play match finished. Leaderboard stats updated!"
                                     },
@@ -331,9 +326,52 @@ fun OnlineLudoMatchScreen(
                                 )
                             }
                         }
+
+                        if (room.winnerUserId == currentUserId && room.winnerAdBonusBcp > 0L && adsGloballyEnabled && adMobSettings.adsEnabled) {
+                            Spacer(Modifier.height(12.dp))
+                            if (room.winnerAdBonusClaimed) {
+                                StatusPill(
+                                    text = "WINNER AD BONUS CLAIMED (+${room.winnerAdBonusBcp} BCP)",
+                                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.testTag("online_winner_bonus_claimed_pill")
+                                )
+                            } else {
+                                Tactile3dButton(
+                                    text = "Watch Ad for +${room.winnerAdBonusBcp} Bonus BCP",
+                                    icon = Icons.Filled.OndemandVideo,
+                                    onClick = {
+                                        val act = context.findActivity()
+                                        if (act == null || unifiedAdsManager == null) {
+                                            onShowMessage("Ad player unavailable right now.")
+                                        } else {
+                                            unifiedAdsManager.showRewardedAd(
+                                                activity = act,
+                                                userId = currentUserId,
+                                                settings = adMobSettings,
+                                                onEarnedReward = { net, _, claimId ->
+                                                    onClaimWinnerAdBonus(room, net, claimId)
+                                                },
+                                                onDismissedWithoutReward = {
+                                                    onShowMessage("Ad closed early — watch the full video for Winner Bonus.")
+                                                },
+                                                onFailedToShow = { msg -> onShowMessage(msg) }
+                                            )
+                                        }
+                                    },
+                                    containerColor = GoldDeepLight,
+                                    skirtColor = GoldSkirt,
+                                    height = 46.dp,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("online_winner_ad_bonus_button")
+                                )
+                            }
+                        }
+
                         Spacer(Modifier.height(12.dp))
                         Tactile3dButton(
-                            text = "Back to Arena",
+                            text = "Back to Game Lobby",
                             onClick = onBack,
                             containerColor = MaterialTheme.colorScheme.primary,
                             contentColor = MaterialTheme.colorScheme.onPrimary,

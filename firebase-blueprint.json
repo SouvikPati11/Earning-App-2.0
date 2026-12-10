@@ -57,8 +57,8 @@
       "type": "object",
       "properties": {
         "userId": { "type": "string" },
-        "type": { "type": "string", "enum": ["CREDIT", "DEBIT", "REVERSAL", "ADJUSTMENT", "WITHDRAWAL_RESERVE", "WITHDRAWAL_RELEASE", "WITHDRAWAL_PAID", "LUDO_ENTRY", "LUDO_REWARD"] },
-        "source": { "type": "string", "enum": ["DAILY_CHECKIN", "SCRATCH_CARD", "SPIN_WHEEL", "TASK_REWARD", "ADMOB_REWARD", "WITHDRAWAL", "LUDO_MATCH", "ADMIN_ADJUSTMENT", "CAMPAIGN"] },
+        "type": { "type": "string", "enum": ["CREDIT", "DEBIT", "REVERSAL", "ADJUSTMENT", "WITHDRAWAL_RESERVE", "WITHDRAWAL_RELEASE", "WITHDRAWAL_PAID", "LUDO_ENTRY", "LUDO_REWARD", "GAME_POINTS_CREDIT", "GAME_POINTS_DEBIT"] },
+        "source": { "type": "string", "enum": ["DAILY_CHECKIN", "SCRATCH_CARD", "SPIN_WHEEL", "TASK_REWARD", "ADMOB_REWARD", "UNITY_AD_REWARD", "WINNER_AD_BONUS", "WITHDRAWAL", "LUDO_MATCH", "ADMIN_ADJUSTMENT", "CAMPAIGN", "REFERRAL_BONUS", "GAME_POINTS_BONUS"] },
         "amount": { "type": "integer" },
         "withdrawableEligible": { "type": "boolean" },
         "status": { "type": "string", "enum": ["PENDING", "COMPLETED", "REVERSED", "FAILED"] },
@@ -173,11 +173,13 @@
     },
     "AdRewardRecord": {
       "title": "AdRewardRecord",
-      "description": "Policy-compliant non-cashable AdMob rewarded ad credit log.",
+      "description": "Policy-compliant non-cashable AdMob / Unity rewarded ad credit log.",
       "type": "object",
       "properties": {
         "userId": { "type": "string" },
         "dateKey": { "type": "string" },
+        "adNetwork": { "type": "string" },
+        "featureKey": { "type": "string" },
         "adUnitId": { "type": "string" },
         "rewardBcp": { "type": "integer" },
         "withdrawableEligible": { "type": "boolean" },
@@ -185,6 +187,24 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["userId", "dateKey", "adUnitId", "rewardBcp", "withdrawableEligible", "idempotencyKey", "createdAt"]
+    },
+    "AdCooldownRecord": {
+      "title": "AdCooldownRecord",
+      "description": "Server-timestamped tiered ad cooldown state per user and feature.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "featureKey": { "type": "string" },
+        "dateKey": { "type": "string" },
+        "dailyCount": { "type": "integer" },
+        "totalCount": { "type": "integer" },
+        "lastAdNumber": { "type": "integer" },
+        "cooldownSecondsApplied": { "type": "integer" },
+        "cooldownUntilMillis": { "type": "integer" },
+        "lastAdWatchedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "featureKey", "dateKey", "dailyCount", "totalCount", "lastAdNumber", "cooldownSecondsApplied", "cooldownUntilMillis", "lastAdWatchedAt", "updatedAt"]
     },
     "WithdrawalRequest": {
       "title": "WithdrawalRequest",
@@ -413,7 +433,11 @@
     },
     "/users/{userId}/ad_rewards/{adRewardId}": {
       "schema": { "$ref": "#/entities/AdRewardRecord" },
-      "description": "Policy-compliant AdMob non-cashable reward logs."
+      "description": "Policy-compliant AdMob/Unity non-cashable reward logs."
+    },
+    "/users/{userId}/ad_cooldowns/{featureKey}": {
+      "schema": { "$ref": "#/entities/AdCooldownRecord" },
+      "description": "Server-backed tiered ad cooldown timers per feature."
     },
     "/users/{userId}/notifications/{notificationId}": {
       "schema": { "$ref": "#/entities/UserNotification" },

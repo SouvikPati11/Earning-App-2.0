@@ -37,6 +37,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -47,6 +48,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -80,7 +82,6 @@ import com.example.ui.theme.AuthSkyMid
 import com.example.ui.theme.AuthSkyTop
 import com.example.ui.theme.BrandBlueSkirt
 import com.example.ui.theme.EmeraldBright
-import com.example.ui.theme.GamePointsTeal
 import com.example.ui.theme.GoldAccent
 import com.example.ui.theme.VaultHistoryTint
 import com.example.ui.theme.VaultSubtleBlue
@@ -391,9 +392,22 @@ fun Tactile3dButton(
         animationSpec = spring(dampingRatio = 0.72f, stiffness = 500f),
         label = "tactile_press_offset"
     )
-    val effectiveContainer = if (enabled) containerColor else MaterialTheme.colorScheme.surfaceVariant
-    val effectiveContent = if (enabled) contentColor else MaterialTheme.colorScheme.onSurfaceVariant
-    val effectiveSkirt = if (enabled) skirtColor else MaterialTheme.colorScheme.outline
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.3f
+    val effectiveContainer = if (enabled) {
+        containerColor
+    } else {
+        if (isDark) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surfaceVariant
+    }
+    val effectiveContent = if (enabled) {
+        contentColor
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    val effectiveSkirt = if (enabled) {
+        skirtColor
+    } else {
+        MaterialTheme.colorScheme.outline.copy(alpha = 0.72f)
+    }
     val shape = RoundedCornerShape(cornerRadius)
 
     Box(
@@ -407,7 +421,7 @@ fun Tactile3dButton(
                 onClick = onClick
             )
     ) {
-        // 3D Base Skirt
+        // Base Skirt
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -427,7 +441,7 @@ fun Tactile3dButton(
                     Brush.verticalGradient(
                         colors = listOf(
                             effectiveContainer,
-                            effectiveContainer.copy(alpha = 0.92f)
+                            effectiveContainer.copy(alpha = 0.94f)
                         )
                     )
                 )
@@ -435,7 +449,7 @@ fun Tactile3dButton(
                     width = 1.dp,
                     brush = Brush.verticalGradient(
                         colors = listOf(
-                            Color.White.copy(alpha = if (enabled) 0.48f else 0.1f),
+                            Color.White.copy(alpha = if (enabled) 0.42f else 0.14f),
                             Color.Transparent
                         )
                     ),
@@ -443,35 +457,37 @@ fun Tactile3dButton(
                 ),
             contentAlignment = Alignment.Center
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center,
-                modifier = Modifier.padding(horizontal = 16.dp)
-            ) {
-                if (isLoading) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(18.dp),
-                        strokeWidth = 2.2.dp,
-                        color = effectiveContent
+            CompositionLocalProvider(LocalContentColor provides effectiveContent) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
+                    modifier = Modifier.padding(horizontal = 16.dp)
+                ) {
+                    if (isLoading) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.2.dp,
+                            color = effectiveContent
+                        )
+                        Spacer(Modifier.width(8.dp))
+                    } else if (icon != null) {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = null,
+                            tint = effectiveContent,
+                            modifier = Modifier.size(19.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                    }
+                    Text(
+                        text = text,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = effectiveContent,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
-                    Spacer(Modifier.width(8.dp))
-                } else if (icon != null) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = null,
-                        tint = effectiveContent,
-                        modifier = Modifier.size(19.dp)
-                    )
-                    Spacer(Modifier.width(8.dp))
                 }
-                Text(
-                    text = text,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = effectiveContent,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
             }
         }
     }
@@ -502,9 +518,25 @@ fun Arena3dSecondaryButton(
         animationSpec = spring(dampingRatio = 0.72f, stiffness = 500f),
         label = "secondary_3d_press"
     )
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.3f
     val shape = RoundedCornerShape(cornerRadius)
-    val effectiveContent = if (enabled) contentColor else MaterialTheme.colorScheme.onSurfaceVariant
-    val skirtBg = if (enabled) accentColor.copy(alpha = 0.24f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
+    val resolvedAccent = if (isDark && accentColor.luminance() < 0.25f) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        accentColor
+    }
+    val resolvedContainer = if (containerColor == MaterialTheme.colorScheme.surface && isDark) {
+        MaterialTheme.colorScheme.surfaceContainerHigh
+    } else {
+        containerColor
+    }
+    val effectiveContent = when {
+        !enabled -> MaterialTheme.colorScheme.onSurfaceVariant
+        contentColor == accentColor -> resolvedAccent
+        isDark && contentColor.luminance() < 0.25f && resolvedContainer.luminance() < 0.3f -> Color.White
+        else -> contentColor
+    }
+    val skirtBg = if (enabled) resolvedAccent.copy(alpha = 0.28f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
 
     Box(
         modifier = modifier
@@ -532,43 +564,45 @@ fun Arena3dSecondaryButton(
                 .height(height)
                 .offset(y = if (motionEnabled) pressOffset else 0.dp)
                 .clip(shape)
-                .background(containerColor)
+                .background(resolvedContainer)
                 .border(
                     width = 1.15.dp,
-                    color = if (enabled) accentColor.copy(alpha = 0.42f) else MaterialTheme.colorScheme.outline,
+                    color = if (enabled) resolvedAccent.copy(alpha = 0.52f) else MaterialTheme.colorScheme.outline,
                     shape = shape
                 ),
             contentAlignment = Alignment.Center
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center,
-                modifier = Modifier.padding(horizontal = 14.dp)
-            ) {
-                if (icon != null) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = null,
-                        tint = effectiveContent,
-                        modifier = Modifier.size(18.dp)
+            CompositionLocalProvider(LocalContentColor provides effectiveContent) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
+                    modifier = Modifier.padding(horizontal = 14.dp)
+                ) {
+                    if (icon != null) {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = null,
+                            tint = effectiveContent,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(7.dp))
+                    }
+                    Text(
+                        text = text,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = effectiveContent,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
-                    Spacer(Modifier.width(7.dp))
                 }
-                Text(
-                    text = text,
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Bold,
-                    color = effectiveContent,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
             }
         }
     }
 }
 
 /**
- * Compact tactile 3D button for dense action rows (e.g., Lobby rooms, Admin controls, card actions).
+ * Compact tactile button for dense action rows (Lobby, Admin controls, card actions).
  */
 @Composable
 fun Arena3dCompactButton(
@@ -581,20 +615,30 @@ fun Arena3dCompactButton(
     containerColor: Color = MaterialTheme.colorScheme.primary,
     contentColor: Color = if (filled) MaterialTheme.colorScheme.onPrimary else containerColor
 ) {
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.3f
     val motionEnabled = rememberMotionEnabled()
     val interaction = remember { MutableInteractionSource() }
     val shape = RoundedCornerShape(12.dp)
+    val resolvedTint = if (!filled && isDark && containerColor.luminance() < 0.25f) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        containerColor
+    }
     val bg = when {
-        !enabled -> MaterialTheme.colorScheme.surfaceVariant
+        !enabled -> if (isDark) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surfaceVariant
         filled -> containerColor
-        else -> containerColor.copy(alpha = 0.10f)
+        else -> resolvedTint.copy(alpha = if (isDark) 0.20f else 0.12f)
     }
     val border = when {
         !enabled -> MaterialTheme.colorScheme.outline
         filled -> Color.White.copy(alpha = 0.34f)
-        else -> containerColor.copy(alpha = 0.36f)
+        else -> resolvedTint.copy(alpha = 0.48f)
     }
-    val fg = if (enabled) contentColor else MaterialTheme.colorScheme.onSurfaceVariant
+    val fg = when {
+        !enabled -> MaterialTheme.colorScheme.onSurfaceVariant
+        !filled && contentColor == containerColor -> resolvedTint
+        else -> contentColor
+    }
 
     Surface(
         shape = shape,
@@ -607,7 +651,7 @@ fun Arena3dCompactButton(
             .clip(shape)
             .background(
                 if (filled && enabled) {
-                    Brush.verticalGradient(listOf(bg, bg.copy(alpha = 0.88f)))
+                    Brush.verticalGradient(listOf(bg, bg.copy(alpha = 0.90f)))
                 } else {
                     Brush.verticalGradient(listOf(bg, bg))
                 }
@@ -620,28 +664,30 @@ fun Arena3dCompactButton(
                 onClick = onClick
             )
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center
-        ) {
-            if (icon != null) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = fg,
-                    modifier = Modifier.size(16.dp)
+        CompositionLocalProvider(LocalContentColor provides fg) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center
+            ) {
+                if (icon != null) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = fg,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(5.dp))
+                }
+                Text(
+                    text = text,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = fg,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
-                Spacer(Modifier.width(5.dp))
             }
-            Text(
-                text = text,
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.Bold,
-                color = fg,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
         }
     }
 }
@@ -750,9 +796,9 @@ fun Arena3dTextField(
 ) {
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.3f
     val container = if (isDark) {
-        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+        MaterialTheme.colorScheme.surfaceContainerHigh
     } else {
-        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f)
+        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
     }
     OutlinedTextField(
         value = value,
@@ -776,9 +822,17 @@ fun Arena3dTextField(
         supportingText = supportingText,
         shape = RoundedCornerShape(14.dp),
         colors = OutlinedTextFieldDefaults.colors(
+            focusedTextColor = MaterialTheme.colorScheme.onSurface,
+            unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
+            disabledTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
             focusedContainerColor = container,
             unfocusedContainerColor = container,
-            disabledContainerColor = container.copy(alpha = 0.4f),
+            disabledContainerColor = container.copy(alpha = 0.55f),
+            focusedLabelColor = MaterialTheme.colorScheme.primary,
+            unfocusedLabelColor = MaterialTheme.colorScheme.onSurfaceVariant,
+            focusedPlaceholderColor = MaterialTheme.colorScheme.onSurfaceVariant,
+            unfocusedPlaceholderColor = MaterialTheme.colorScheme.onSurfaceVariant,
+            cursorColor = MaterialTheme.colorScheme.primary,
             focusedBorderColor = MaterialTheme.colorScheme.primary,
             unfocusedBorderColor = MaterialTheme.colorScheme.outline
         ),
@@ -801,14 +855,15 @@ fun Arena3dToggleRow(
     enabled: Boolean = true,
     switchModifier: Modifier = Modifier
 ) {
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.3f
     val shape = RoundedCornerShape(16.dp)
     val activeAccent = if (checked) accentColor else MaterialTheme.colorScheme.onSurfaceVariant
     Surface(
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.44f),
+        color = if (isDark) MaterialTheme.colorScheme.surfaceContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.44f),
         shape = shape,
         border = BorderStroke(
             width = 1.dp,
-            color = if (checked) accentColor.copy(alpha = 0.30f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.7f)
+            color = if (checked) accentColor.copy(alpha = 0.38f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.8f)
         ),
         modifier = modifier.fillMaxWidth()
     ) {
@@ -855,7 +910,10 @@ fun Arena3dToggleRow(
                 enabled = enabled,
                 colors = SwitchDefaults.colors(
                     checkedThumbColor = Color.White,
-                    checkedTrackColor = accentColor
+                    checkedTrackColor = accentColor,
+                    uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    uncheckedTrackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    uncheckedBorderColor = MaterialTheme.colorScheme.outline
                 ),
                 modifier = switchModifier
             )
@@ -1008,23 +1066,32 @@ fun Arena3dIconBadge(
     iconSize: Dp = 22.dp,
     modifier: Modifier = Modifier
 ) {
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.3f
+    val resolvedAccent = if (isDark && accent.luminance() < 0.25f) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        accent
+    }
     Box(
         modifier = modifier
             .size(size)
-            .shadow(4.dp, RoundedCornerShape(14.dp), ambientColor = accent.copy(alpha = 0.25f))
+            .shadow(4.dp, RoundedCornerShape(14.dp), ambientColor = resolvedAccent.copy(alpha = 0.25f))
             .clip(RoundedCornerShape(14.dp))
             .background(
                 Brush.linearGradient(
                     colors = listOf(
-                        accent.copy(alpha = 0.22f),
-                        accent.copy(alpha = 0.08f)
+                        resolvedAccent.copy(alpha = if (isDark) 0.28f else 0.20f),
+                        resolvedAccent.copy(alpha = if (isDark) 0.14f else 0.08f)
                     )
                 )
             )
             .border(
                 1.dp,
                 Brush.linearGradient(
-                    colors = listOf(Color.White.copy(alpha = 0.65f), accent.copy(alpha = 0.28f))
+                    colors = listOf(
+                        Color.White.copy(alpha = if (isDark) 0.25f else 0.65f),
+                        resolvedAccent.copy(alpha = 0.36f)
+                    )
                 ),
                 RoundedCornerShape(14.dp)
             ),
@@ -1033,50 +1100,9 @@ fun Arena3dIconBadge(
         Icon(
             imageVector = icon,
             contentDescription = contentDescription,
-            tint = accent,
+            tint = resolvedAccent,
             modifier = Modifier.size(iconSize)
         )
-    }
-}
-
-/**
- * Compact 3D Game Points badge clearly isolating Non-Cashable Contest Points from BCP.
- */
-@Composable
-fun GamePointsPill(
-    gamePoints: Long,
-    modifier: Modifier = Modifier,
-    onClick: (() -> Unit)? = null
-) {
-    val shape = RoundedCornerShape(999.dp)
-    Surface(
-        color = GamePointsTeal.copy(alpha = 0.14f),
-        shape = shape,
-        shadowElevation = 2.dp,
-        modifier = modifier
-            .border(1.dp, GamePointsTeal.copy(alpha = 0.38f), shape)
-            .clip(shape)
-            .let { if (onClick != null) it.clickable(onClick = onClick) else it }
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(8.dp)
-                    .clip(CircleShape)
-                    .background(GamePointsTeal)
-            )
-            Spacer(Modifier.width(6.dp))
-            Text(
-                text = "${formatBcp(gamePoints)} GP",
-                style = MaterialTheme.typography.labelMedium,
-                color = GamePointsTeal,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1
-            )
-        }
     }
 }
 

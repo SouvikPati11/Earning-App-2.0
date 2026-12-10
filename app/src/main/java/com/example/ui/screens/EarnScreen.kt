@@ -66,23 +66,35 @@ import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.core.AdLoadState
-import com.example.core.AdMobManager
+import com.example.core.AdShowPhase
+import com.example.core.ArenaBannerAdSlot
+import com.example.core.UnifiedAdsManager
+import com.example.data.model.AdCooldownConfigPayload
+import com.example.data.model.AdCooldownRecord
 import com.example.data.model.AdMobSettingsPayload
+import com.example.data.model.AdNetworkType
 import com.example.data.model.AdRewardRecord
 import com.example.data.model.AppConfigPayload
 import com.example.data.model.Campaign
+import com.example.data.model.CheckinConfigPayload
+import com.example.data.model.CmsPageConfig
 import com.example.data.model.DailyCheckinRecord
 import com.example.data.model.RewardConfig
 import com.example.data.model.ScratchConfigPayload
 import com.example.data.model.ScratchSession
 import com.example.data.model.SpinSegment
 import com.example.data.model.SpinSession
-import com.example.domain.RemoveAdsPolicy
+import com.example.domain.AdCooldownPolicy
+import com.example.domain.RewardEngineLogic
+import com.example.domain.SpinWheelPolicy
 import com.example.ui.auth.findActivity
-import com.example.ui.components.AdMobBannerBar
 import com.example.ui.components.Arena3dCard
 import com.example.ui.components.Arena3dCompactButton
 import com.example.ui.components.Arena3dIconBadge
@@ -149,15 +161,19 @@ fun EarnScreen(
     currentUserId: String,
     todayKey: String,
     appConfig: AppConfigPayload,
+    cmsPage: CmsPageConfig = CmsPageConfig(),
     rewardConfigs: Map<String, RewardConfig>,
+    checkinConfig: CheckinConfigPayload = CheckinConfigPayload(),
+    adCooldownConfig: AdCooldownConfigPayload = AdCooldownConfigPayload(),
+    adCooldowns: Map<String, AdCooldownRecord> = emptyMap(),
+    serverClockOffsetMillis: Long = 0L,
     checkins: List<DailyCheckinRecord>,
     scratchSessions: List<ScratchSession>,
     spinSessions: List<SpinSession>,
     adRewards: List<AdRewardRecord>,
     campaigns: List<Campaign>,
     adMobSettings: AdMobSettingsPayload,
-    removeAdsUnlocked: Boolean = false,
-    adMobManager: AdMobManager,
+    unifiedAdsManager: UnifiedAdsManager,
     scratchConfig: ScratchConfigPayload,
     spinSegments: List<SpinSegment>,
     adVerificationState: AdRewardVerificationState,
@@ -167,7 +183,7 @@ fun EarnScreen(
     onClaimCheckin: (verifiedAdClaimId: String?) -> Unit,
     onPlayScratch: (verifiedAdClaimId: String?, (Result<ScratchSession>) -> Unit) -> Unit,
     onPlaySpin: (verifiedAdClaimId: String?, (Result<SpinSession>) -> Unit) -> Unit,
-    onAdRewardEarned: (String, String) -> Unit,
+    onAdRewardEarned: (AdNetworkType, String, String) -> Unit,
     onAdDismissedWithoutReward: () -> Unit,
     onAdFailedToShow: (String) -> Unit,
     onRetryAdVerification: () -> Unit,
@@ -177,15 +193,36 @@ fun EarnScreen(
     var selectedTab by remember(initialTab) { mutableStateOf(initialTab) }
     val context = LocalContext.current
     val activity = remember(context) { context.findActivity() }
-    val adState by adMobManager.rewardedState.collectAsState()
+    val adState by unifiedAdsManager.rewardedState.collectAsState()
+    val adShowPhase by unifiedAdsManager.adShowPhase.collectAsState()
 
     val anyAdRequired = (rewardConfigs["daily_checkin"]?.requireRewardedAd == true) ||
         (rewardConfigs["scratch_card"]?.requireRewardedAd == true) ||
         (rewardConfigs["spin_wheel"]?.requireRewardedAd == true)
 
-    LaunchedEffect(adMobSettings.rewardedUnitId, appConfig.adsEnabled, adMobSettings.adsEnabled, anyAdRequired) {
+    LaunchedEffect(adMobSettings, appConfig.adsEnabled, anyAdRequired) {
         if ((appConfig.adsEnabled && adMobSettings.adsEnabled) || anyAdRequired) {
-            adMobManager.loadRewardedAd(adMobSettings.rewardedUnitId)
+            unifiedAdsManager.loadRewardedAd(adMobSettings)
+        }
+    }
+
+    var spinCooldownSec by remember { mutableLongStateOf(0L) }
+    var watchCooldownSec by remember { mutableLongStateOf(0L) }
+
+    LaunchedEffect(adCooldowns, adCooldownConfig, serverClockOffsetMillis) {
+        while (true) {
+            val serverNow = System.currentTimeMillis() + serverClockOffsetMillis
+            val spinUntil = adCooldowns["spin"]?.cooldownUntilMillis ?: 0L
+            spinCooldownSec = if (adCooldownConfig.spinCooldownEnabled && spinUntil > 0L) {
+                (AdCooldownPolicy.remainingCooldownMillis(spinUntil, serverNow) + 999L) / 1000L
+            } else 0L
+
+            val watchUntil = adCooldowns["watch_ad"]?.cooldownUntilMillis ?: 0L
+            watchCooldownSec = if (adCooldownConfig.watchAdCooldownEnabled && watchUntil > 0L) {
+                (AdCooldownPolicy.remainingCooldownMillis(watchUntil, serverNow) + 999L) / 1000L
+            } else 0L
+
+            delay(1000L)
         }
     }
 
@@ -195,11 +232,11 @@ fun EarnScreen(
         } else if (activity == null) {
             onShowMessage("Unable to present rewarded ad without an active screen.")
         } else {
-            adMobManager.showRewardedAd(
+            unifiedAdsManager.showRewardedAd(
                 activity = activity,
                 userId = currentUserId,
-                configuredUnitId = adMobSettings.rewardedUnitId,
-                onEarnedReward = { _, claimId ->
+                settings = adMobSettings,
+                onEarnedReward = { _, _, claimId ->
                     onUnlocked(claimId)
                 },
                 onDismissedWithoutReward = onAdDismissedWithoutReward,
@@ -215,8 +252,8 @@ fun EarnScreen(
     ) {
         item {
             Arena3dPageHeroHeader(
-                title = "3D Earn Studio",
-                subtitle = "Streaks, metallic scratch cards, spin wheel & verified ads",
+                title = cmsPage.heading.ifBlank { "Earn BCP Points" },
+                subtitle = cmsPage.description.ifBlank { "Daily Check-in, Scratch Cards, Spin Wheel & Rewarded Ads" },
                 icon = Icons.Filled.AutoAwesome,
                 badgeText = "4 MODULES",
                 badgeColor = GoldAccent
@@ -252,10 +289,11 @@ fun EarnScreen(
                     requireAd = requireAd,
                     adState = adState,
                     config = cfg,
+                    checkinConfig = checkinConfig,
                     checkins = checkins,
                     onClaimCheckin = {
                         if (requireAd && adState !is AdLoadState.Ready) {
-                            adMobManager.loadRewardedAd(adMobSettings.rewardedUnitId, forceReload = true)
+                            unifiedAdsManager.loadRewardedAd(adMobSettings, forceReload = true)
                             onShowMessage("Preparing rewarded video... tap again in a second.")
                         } else {
                             runWithOptionalAdGate(requireAd) { claimId ->
@@ -282,7 +320,7 @@ fun EarnScreen(
                     sessions = scratchSessions,
                     onPlayScratch = { cb ->
                         if (requireAd && adState !is AdLoadState.Ready) {
-                            adMobManager.loadRewardedAd(adMobSettings.rewardedUnitId, forceReload = true)
+                            unifiedAdsManager.loadRewardedAd(adMobSettings, forceReload = true)
                             onShowMessage("Preparing rewarded video... tap again in a second.")
                         } else {
                             runWithOptionalAdGate(requireAd) { claimId ->
@@ -308,12 +346,15 @@ fun EarnScreen(
                     isInFlight = "spin" in inFlightActions,
                     requireAd = requireAd,
                     adState = adState,
+                    cooldownSecondsRemaining = spinCooldownSec,
                     config = cfg,
                     segments = spinSegments,
                     sessions = spinSessions,
                     onPlaySpin = { cb ->
-                        if (requireAd && adState !is AdLoadState.Ready) {
-                            adMobManager.loadRewardedAd(adMobSettings.rewardedUnitId, forceReload = true)
+                        if (spinCooldownSec > 0L) {
+                            onShowMessage("Please wait ${AdCooldownPolicy.formatCooldownSeconds(spinCooldownSec)} before spinning again.")
+                        } else if (requireAd && adState !is AdLoadState.Ready) {
+                            unifiedAdsManager.loadRewardedAd(adMobSettings, forceReload = true)
                             onShowMessage("Preparing rewarded video... tap again in a second.")
                         } else {
                             runWithOptionalAdGate(requireAd) { claimId ->
@@ -336,24 +377,29 @@ fun EarnScreen(
                     adsEnabled = appConfig.adsEnabled && adMobSettings.adsEnabled,
                     adMobSettings = adMobSettings,
                     adState = adState,
+                    adShowPhase = adShowPhase,
                     adVerificationState = adVerificationState,
+                    cooldownSecondsRemaining = watchCooldownSec,
                     adRewards = adRewards,
                     onLoadAd = {
                         onResetAdVerification()
-                        adMobManager.loadRewardedAd(adMobSettings.rewardedUnitId, forceReload = true)
+                        unifiedAdsManager.resetAdShowPhase()
+                        unifiedAdsManager.loadRewardedAd(adMobSettings, forceReload = true)
                     },
                     onWatchAd = {
-                        if (activity == null) {
+                        if (watchCooldownSec > 0L) {
+                            onShowMessage("Cooldown active: wait ${AdCooldownPolicy.formatCooldownSeconds(watchCooldownSec)}.")
+                        } else if (activity == null) {
                             onShowMessage("Unable to present ad without an active screen.")
                         } else {
                             onResetAdVerification()
-                            adMobManager.showRewardedAd(
+                            unifiedAdsManager.showRewardedAd(
                                 activity = activity,
                                 userId = currentUserId,
-                                configuredUnitId = adMobSettings.rewardedUnitId,
-                                onEarnedReward = { resolvedUnit, claimId ->
+                                settings = adMobSettings,
+                                onEarnedReward = { network, resolvedUnit, claimId ->
                                     ArenaFeedback.playTone(context, soundEnabled, ArenaFeedback.CueType.REWARD)
-                                    onAdRewardEarned(resolvedUnit, claimId)
+                                    onAdRewardEarned(network, resolvedUnit, claimId)
                                 },
                                 onDismissedWithoutReward = onAdDismissedWithoutReward,
                                 onFailedToShow = onAdFailedToShow
@@ -367,7 +413,7 @@ fun EarnScreen(
 
         if (campaigns.isNotEmpty()) {
             item {
-                SectionHeader(title = "Sponsored Campaigns", subtitle = "Independently funded partner promotions")
+                SectionHeader(title = "Sponsored Campaigns", subtitle = "Student partner promotions")
             }
             items(campaigns, key = { it.id }) { cmp ->
                 Arena3dCard(
@@ -397,15 +443,15 @@ fun EarnScreen(
             }
         }
 
-        item {
-            val showBanner = RemoveAdsPolicy.shouldShowPassiveAds(
-                placementEnabled = appConfig.adsEnabled && adMobSettings.adsEnabled && adMobSettings.bannerEnabled && adMobSettings.earnBannerEnabled,
-                userRemoveAdsUnlocked = removeAdsUnlocked
-            )
-            AdMobBannerBar(
-                unitId = adMobManager.resolveBannerUnitId(adMobSettings.bannerUnitId),
-                enabled = showBanner
-            )
+        if (appConfig.adsEnabled && adMobSettings.adsEnabled && adMobSettings.bannerEnabled && adMobSettings.earnBannerEnabled) {
+            item {
+                ArenaBannerAdSlot(
+                    settings = adMobSettings,
+                    unifiedAdsManager = unifiedAdsManager,
+                    placementTag = "earn_banner",
+                    modifier = Modifier.testTag("earn_banner_ad")
+                )
+            }
         }
     }
 }
@@ -418,6 +464,7 @@ private fun DailyCheckinModule(
     requireAd: Boolean,
     adState: AdLoadState,
     config: RewardConfig?,
+    checkinConfig: CheckinConfigPayload,
     checkins: List<DailyCheckinRecord>,
     onClaimCheckin: () -> Unit
 ) {
@@ -425,6 +472,7 @@ private fun DailyCheckinModule(
     val currentStreak = (checkins.firstOrNull()?.streakDay ?: 0L).toInt()
     val base = config?.baseRewardBcp ?: 20L
     val bonus = config?.streakBonusBcp ?: 5L
+    val budget = config?.dailyBudgetBcp ?: 1000L
 
     var remainingMs by remember { mutableLongStateOf(millisUntilNextLocalMidnight()) }
     LaunchedEffect(claimedToday) {
@@ -447,7 +495,7 @@ private fun DailyCheckinModule(
             Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text("Daily Check-In Streak", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                Text("7-day 3D bonus ladder", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("7-day recurring reward calendar", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             StatusPill(
                 text = "STREAK: $currentStreak",
@@ -459,7 +507,7 @@ private fun DailyCheckinModule(
         if (requireAd) {
             Spacer(Modifier.height(10.dp))
             StatusPill(
-                text = if (adState is AdLoadState.Ready) "AD-VERIFIED UNLOCK READY" else "REWARDED VIDEO REQUIRED",
+                text = if (adState is AdLoadState.Ready) "AD UNLOCK READY" else "REWARDED VIDEO REQUIRED",
                 containerColor = MaterialTheme.colorScheme.secondaryContainer,
                 contentColor = MaterialTheme.colorScheme.onSecondaryContainer
             )
@@ -472,7 +520,13 @@ private fun DailyCheckinModule(
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             (1..7).forEach { day ->
-                val dayReward = base + (day - 1) * bonus
+                val dayReward = RewardEngineLogic.computeCheckinRewardForDay(
+                    streakDay = day.toLong(),
+                    configPayload = checkinConfig,
+                    baseRewardBcp = base,
+                    streakBonusBcp = bonus,
+                    dailyBudgetBcp = budget
+                )
                 val completed = day <= (currentStreak % 7).let { if (it == 0 && currentStreak > 0 && claimedToday) 7 else it }
                 Box(
                     modifier = Modifier
@@ -600,6 +654,7 @@ private fun ScratchCardModule(
     val limit = (config?.dailyLimit ?: 3L).toInt()
     val totalLimit = (config?.perUserTotalLimit ?: 0L).toInt()
     val todayCount = sessions.count { it.dateKey == todayKey }
+    val remainingToday = (limit - todayCount).coerceAtLeast(0)
     val lifetimeExhausted = totalLimit > 0 && sessions.size >= totalLimit
     val scratchPoints = remember { mutableStateListOf<Offset>() }
     var revealedSession by remember { mutableStateOf<ScratchSession?>(null) }
@@ -628,17 +683,17 @@ private fun ScratchCardModule(
             Arena3dIconBadge(icon = Icons.Filled.TouchApp, accent = GoldDeepLight)
             Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
-                Text("3D Metallic Scratch Card", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                Text("Scratch Card", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                 Text(
-                    text = if (requireAd) "Complete quick Rewarded Ad to scratch & credit"
+                    text = if (requireAd) "Complete quick Rewarded Ad to reveal prize"
                     else if (scratchConfig.revealBeforeClaim) "Swipe foil across card or tap Reveal below"
-                    else "Instant reveal • Daily attempts",
+                    else "Tap Reveal to unlock daily BCP prize",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
             StatusPill(
-                text = "$todayCount / $limit TODAY",
+                text = "$remainingToday LEFT",
                 containerColor = MaterialTheme.colorScheme.secondaryContainer,
                 contentColor = MaterialTheme.colorScheme.onSecondaryContainer
             )
@@ -675,9 +730,10 @@ private fun ScratchCardModule(
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 val reward = revealedSession?.rewardBcp
                 Text(
-                    text = if (reward != null) "+$reward BCP" else if (isInFlight) "VERIFYING..." else "3D PRIZE FOIL",
-                    style = MaterialTheme.typography.displayLarge,
-                    color = GoldAccent
+                    text = if (reward != null) "+$reward BCP" else if (isInFlight) "VERIFYING..." else "SCRATCH TO REVEAL",
+                    style = if (reward != null) MaterialTheme.typography.displayLarge else MaterialTheme.typography.headlineMedium,
+                    color = GoldAccent,
+                    fontWeight = FontWeight.Bold
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
@@ -685,9 +741,9 @@ private fun ScratchCardModule(
                         !featureEnabled -> "Scratch Card paused by Admin"
                         reward != null -> "Verified & credited to your BCP Wallet!"
                         lifetimeExhausted -> "Account lifetime scratch cap reached"
-                        todayCount >= limit -> "Daily scratch limit reached"
+                        todayCount >= limit -> "Daily scratch limit ($limit) reached"
                         requireAd -> "Tap Watch Ad & Reveal below"
-                        else -> "Swipe across foil or tap Reveal below"
+                        else -> "Swipe across foil or tap Reveal below ($todayCount/$limit used)"
                     },
                     style = MaterialTheme.typography.bodyMedium,
                     color = Color.White
@@ -746,6 +802,22 @@ private fun ScratchCardModule(
                 .testTag("scratch_action_button")
         )
 
+        val weighted = scratchConfig.weightedPrizes.filter { it.enabled }
+        if (weighted.isNotEmpty()) {
+            Spacer(Modifier.height(12.dp))
+            Text("Possible Prizes", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(4.dp))
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(weighted, key = { it.id.ifBlank { "${it.rewardBcp}" } }) { opt ->
+                    StatusPill(
+                        text = "+${opt.rewardBcp} BCP",
+                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                    )
+                }
+            }
+        }
+
         if (sessions.isNotEmpty()) {
             Spacer(Modifier.height(14.dp))
             Text("Scratch History", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
@@ -770,6 +842,7 @@ private fun SpinWheelModule(
     isInFlight: Boolean,
     requireAd: Boolean,
     adState: AdLoadState,
+    cooldownSecondsRemaining: Long,
     config: RewardConfig?,
     segments: List<SpinSegment>,
     sessions: List<SpinSession>,
@@ -779,17 +852,19 @@ private fun SpinWheelModule(
     val totalLimit = (config?.perUserTotalLimit ?: 0L).toInt()
     val todayCount = sessions.count { it.dateKey == todayKey }
     val lifetimeExhausted = totalLimit > 0 && sessions.size >= totalLimit
-    val canSpin = featureEnabled && todayCount < limit && !lifetimeExhausted
+    val inCooldown = cooldownSecondsRemaining > 0L
+    val canSpin = featureEnabled && todayCount < limit && !lifetimeExhausted && !inCooldown
 
     val motionEnabled = rememberMotionEnabled()
     var targetRotation by remember { mutableFloatStateOf(0f) }
     var isWheelAnimating by remember { mutableStateOf(false) }
     var lastResult by remember { mutableStateOf<SpinSession?>(null) }
+    val textMeasurer = rememberTextMeasurer()
 
     val animatedRotation by animateFloatAsState(
         targetValue = targetRotation,
         animationSpec = tween(
-            durationMillis = if (motionEnabled) 2200 else 0,
+            durationMillis = if (motionEnabled) 2400 else 0,
             easing = FastOutSlowInEasing
         ),
         finishedListener = { isWheelAnimating = false },
@@ -815,9 +890,9 @@ private fun SpinWheelModule(
                 Arena3dIconBadge(icon = Icons.Filled.AutoAwesome, accent = MaterialTheme.colorScheme.tertiary)
                 Spacer(Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("3D Lucky Spin Wheel", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                    Text("Lucky Spin Wheel", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                     Text(
-                        text = if (requireAd) "Watch Rewarded Ad to spin" else "Disclosed weighted probabilities",
+                        text = if (requireAd) "Watch Rewarded Ad to spin" else "Weighted wheel with instant BCP rewards",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -829,19 +904,29 @@ private fun SpinWheelModule(
                 )
             }
 
+            if (inCooldown) {
+                Spacer(Modifier.height(10.dp))
+                StatusPill(
+                    text = "NEXT SPIN IN ${AdCooldownPolicy.formatCooldownSeconds(cooldownSecondsRemaining)}",
+                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    modifier = Modifier.testTag("spin_cooldown_pill")
+                )
+            }
+
             Spacer(Modifier.height(18.dp))
 
             Box(
-                modifier = Modifier.size(244.dp),
+                modifier = Modifier.size(258.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Canvas(modifier = Modifier.fillMaxSize()) {
-                    val sweep = 360f / segments.size.coerceAtLeast(1)
+                    val count = segments.size.coerceAtLeast(1)
+                    val sweep = 360f / count
                     val outerRadius = size.minDimension / 2f
-                    val wheelInset = 14f
+                    val wheelInset = 16f
                     val wheelRadius = outerRadius - wheelInset
 
-                    // 3D Outer Metallic Rim Shadow & Ring
                     drawCircle(
                         color = WalletNavyStart.copy(alpha = 0.25f),
                         radius = outerRadius,
@@ -855,37 +940,67 @@ private fun SpinWheelModule(
 
                     rotate(degrees = animatedRotation) {
                         segments.forEachIndexed { idx, seg ->
+                            val startAngle = idx * sweep - 90f - sweep / 2f
                             drawArc(
                                 color = Color(seg.colorHex),
-                                startAngle = idx * sweep - 90f,
+                                startAngle = startAngle,
                                 sweepAngle = sweep,
                                 useCenter = true,
                                 topLeft = Offset(wheelInset, wheelInset),
                                 size = Size(wheelRadius * 2f, wheelRadius * 2f)
                             )
-                            val midAngleRad = Math.toRadians((idx * sweep - 90f + sweep / 2f).toDouble())
+                            drawArc(
+                                color = Color.White.copy(alpha = 0.28f),
+                                startAngle = startAngle,
+                                sweepAngle = sweep,
+                                useCenter = true,
+                                topLeft = Offset(wheelInset, wheelInset),
+                                size = Size(wheelRadius * 2f, wheelRadius * 2f),
+                                style = Stroke(width = 2f)
+                            )
+
+                            val midAngleRad = Math.toRadians((idx * sweep - 90f).toDouble())
                             val pegX = center.x + ((wheelRadius - 10f) * cos(midAngleRad)).toFloat()
                             val pegY = center.y + ((wheelRadius - 10f) * sin(midAngleRad)).toFloat()
-                            drawCircle(color = Color.White, radius = 6.5f, center = Offset(pegX, pegY))
+                            drawCircle(color = Color.White, radius = 5.5f, center = Offset(pegX, pegY))
+
+                            // Draw BCP point label centered inside each wedge
+                            val labelText = seg.label.ifBlank { "${seg.rewardBcp} BCP" }
+                            val measured = textMeasurer.measure(
+                                text = labelText,
+                                style = TextStyle(
+                                    color = Color.White,
+                                    fontSize = if (count > 6) 10.sp else 12.sp,
+                                    fontWeight = FontWeight.ExtraBold
+                                )
+                            )
+                            rotate(degrees = idx * sweep, pivot = center) {
+                                drawText(
+                                    textLayoutResult = measured,
+                                    topLeft = Offset(
+                                        x = center.x - measured.size.width / 2f,
+                                        y = center.y - wheelRadius * 0.64f - measured.size.height / 2f
+                                    )
+                                )
+                            }
                         }
                     }
 
-                    // Glossy inner rim + sculpted center hub
                     drawCircle(
                         color = Color.White.copy(alpha = 0.28f),
                         radius = wheelRadius,
                         center = center,
                         style = Stroke(width = 4f)
                     )
-                    drawCircle(color = WalletNavyStart, radius = 38f, center = center)
+                    drawCircle(color = WalletNavyStart, radius = 34f, center = center)
                     drawCircle(
                         brush = Brush.radialGradient(listOf(Color.White, GoldAccent)),
-                        radius = 27f,
+                        radius = 24f,
                         center = center
                     )
                 }
 
-                // 3D Top Pointer Arrow
+                // Top Pointer Arrow pointing down at center (-90 deg)
                 Canvas(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
@@ -920,19 +1035,24 @@ private fun SpinWheelModule(
                     busy -> "Spinning Wheel..."
                     lifetimeExhausted -> "Lifetime Spin Limit Reached"
                     todayCount >= limit -> "Daily Spin Limit Reached"
+                    inCooldown -> "Wait ${AdCooldownPolicy.formatCooldownSeconds(cooldownSecondsRemaining)}"
                     requireAd && adState is AdLoadState.Ready -> "Watch Ad & Spin Wheel"
                     requireAd -> "Prepare Rewarded Ad to Spin"
-                    else -> "Spin 3D Wheel Now"
+                    else -> "Spin Wheel Now"
                 },
                 onClick = {
                     if (!busy && canSpin) {
                         onPlaySpin { res ->
                             res.onSuccess { session ->
                                 lastResult = session
-                                val idx = segments.indexOfFirst { it.label == session.segmentLabel }.coerceAtLeast(0)
-                                val sweep = 360f / segments.size.coerceAtLeast(1)
+                                val idx = session.segmentIndex.toInt().takeIf { it in segments.indices }
+                                    ?: segments.indexOfFirst { it.label == session.segmentLabel }.coerceAtLeast(0)
                                 if (motionEnabled) isWheelAnimating = true
-                                targetRotation += 1440f + (360f - (idx * sweep + sweep / 2f))
+                                targetRotation = SpinWheelPolicy.computeTargetSpinAngle(
+                                    currentAngle = targetRotation,
+                                    segmentIndex = idx,
+                                    totalSegments = segments.size.coerceAtLeast(1)
+                                )
                             }
                         }
                     }
@@ -948,7 +1068,7 @@ private fun SpinWheelModule(
             )
 
             Spacer(Modifier.height(14.dp))
-            Text("Disclosed Reward Probabilities", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.align(Alignment.Start))
+            Text("Wheel Segments & Odds", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.align(Alignment.Start))
             Spacer(Modifier.height(6.dp))
             segments.forEach { seg ->
                 Row(
@@ -959,7 +1079,7 @@ private fun SpinWheelModule(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Box(modifier = Modifier.size(10.dp).clip(CircleShape).background(Color(seg.colorHex)))
                         Spacer(Modifier.width(8.dp))
-                        Text(seg.label, style = MaterialTheme.typography.bodyMedium)
+                        Text("${seg.label} (+${seg.rewardBcp} BCP)", style = MaterialTheme.typography.bodyMedium)
                     }
                     Text("${seg.probabilityPercent}%", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
@@ -974,7 +1094,9 @@ private fun WatchAdModule(
     adsEnabled: Boolean,
     adMobSettings: AdMobSettingsPayload,
     adState: AdLoadState,
+    adShowPhase: AdShowPhase,
     adVerificationState: AdRewardVerificationState,
+    cooldownSecondsRemaining: Long,
     adRewards: List<AdRewardRecord>,
     onLoadAd: () -> Unit,
     onWatchAd: () -> Unit,
@@ -984,6 +1106,7 @@ private fun WatchAdModule(
     val totalLimit = adMobSettings.perUserTotalAdLimit.toInt()
     val lifetimeExhausted = totalLimit > 0 && adRewards.size >= totalLimit
     val isVerifying = adVerificationState is AdRewardVerificationState.Verifying
+    val inCooldown = cooldownSecondsRemaining > 0L
 
     Arena3dCard(
         cornerRadius = 24.dp,
@@ -996,7 +1119,11 @@ private fun WatchAdModule(
             Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text("Watch Rewarded Ad", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                Text("Google AdMob • +${adMobSettings.rewardBcpPerAd} Non-Cashable BCP", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    text = "${adMobSettings.rewardedNetworkEnum().label} • +${adMobSettings.rewardBcpPerAd} BCP Points",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
             StatusPill(
                 text = "$todayCount / ${adMobSettings.dailyAdLimit}",
@@ -1007,6 +1134,31 @@ private fun WatchAdModule(
 
         Spacer(Modifier.height(12.dp))
 
+        if (inCooldown) {
+            Surface(
+                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("watch_ad_cooldown_banner")
+            ) {
+                Row(
+                    modifier = Modifier.padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Filled.Schedule, contentDescription = null, tint = MaterialTheme.colorScheme.onSecondaryContainer, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "Next ad unlocks in ${AdCooldownPolicy.formatCooldownSeconds(cooldownSecondsRemaining)}",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+        }
+
         Surface(
             color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
             shape = RoundedCornerShape(14.dp),
@@ -1016,7 +1168,7 @@ private fun WatchAdModule(
                 Icon(Icons.Filled.Verified, contentDescription = null, tint = MaterialTheme.colorScheme.onSecondaryContainer, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    text = "Strict Ad Verification: Credits are awarded ONLY after completing the full video ad (`onUserEarnedReward`) — never on start, skip, or early close.",
+                    text = "Watch the complete rewarded video (+${adMobSettings.rewardBcpPerAd} BCP Points). Skipping or closing early grants no reward.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSecondaryContainer
                 )
@@ -1027,11 +1179,16 @@ private fun WatchAdModule(
 
         when (adVerificationState) {
             AdRewardVerificationState.Idle -> {
-                val statusLabel = when (adState) {
-                    AdLoadState.Idle -> "Tap Load Ad to prepare rewarded video."
-                    AdLoadState.Loading -> "Loading Google AdMob rewarded video..."
-                    AdLoadState.Ready -> "Rewarded Ad ready to watch!"
-                    is AdLoadState.Failed -> "Ad unavailable right now (${adState.reason}). Tap Reload Ad."
+                val statusLabel = when {
+                    adShowPhase is AdShowPhase.Loading -> "Preparing rewarded video..."
+                    adShowPhase is AdShowPhase.Playing -> "Playing rewarded video..."
+                    adShowPhase is AdShowPhase.Skipped -> "Video closed early — watch to completion to earn BCP."
+                    adShowPhase is AdShowPhase.Failed -> "Ad playback error: ${adShowPhase.message}"
+                    adState is AdLoadState.Idle -> "Tap Load Ad to prepare rewarded video."
+                    adState is AdLoadState.Loading -> "Loading ${adMobSettings.rewardedNetworkEnum().label} rewarded video..."
+                    adState is AdLoadState.Ready -> "Rewarded Ad ready (+${adMobSettings.rewardBcpPerAd} BCP Points)!"
+                    adState is AdLoadState.Failed -> "Ad unavailable right now (${adState.reason}). Tap Reload."
+                    else -> "Ready"
                 }
                 Text(statusLabel, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
@@ -1044,7 +1201,7 @@ private fun WatchAdModule(
                     Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                         CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                         Spacer(Modifier.width(10.dp))
-                        Text("Verifying completed ad reward with wallet ledger...", style = MaterialTheme.typography.bodyMedium)
+                        Text("Verifying completed ad reward...", style = MaterialTheme.typography.bodyMedium)
                     }
                 }
             }
@@ -1058,7 +1215,7 @@ private fun WatchAdModule(
                         Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = EmeraldPrimary)
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            text = "+${adVerificationState.amountBcp} Non-Cashable BCP credited!",
+                            text = "+${adVerificationState.amountBcp} BCP Points credited!",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onPrimaryContainer
@@ -1113,14 +1270,15 @@ private fun WatchAdModule(
                     !adsEnabled -> "Ads Paused by Admin"
                     lifetimeExhausted -> "Lifetime Ad Limit Reached"
                     todayCount >= adMobSettings.dailyAdLimit -> "Daily Ad Limit Reached"
+                    inCooldown -> "Cooldown ${AdCooldownPolicy.formatCooldownSeconds(cooldownSecondsRemaining)}"
                     isVerifying -> "Verifying Reward..."
-                    adState is AdLoadState.Ready -> "Watch Video (+${adMobSettings.rewardBcpPerAd} In-App BCP)"
+                    adState is AdLoadState.Ready -> "Watch Video (+${adMobSettings.rewardBcpPerAd} BCP)"
                     adState is AdLoadState.Loading -> "Loading Ad..."
                     adState is AdLoadState.Failed -> "Reload Rewarded Ad"
                     else -> "Load Rewarded Ad"
                 },
                 onClick = if (adState is AdLoadState.Ready) onWatchAd else onLoadAd,
-                enabled = adsEnabled && !lifetimeExhausted && todayCount < adMobSettings.dailyAdLimit && adState !is AdLoadState.Loading && !isVerifying,
+                enabled = adsEnabled && !lifetimeExhausted && todayCount < adMobSettings.dailyAdLimit && !inCooldown && adState !is AdLoadState.Loading && !isVerifying,
                 isLoading = isVerifying || adState is AdLoadState.Loading,
                 containerColor = MaterialTheme.colorScheme.primary,
                 skirtColor = BrandBlueSkirt,
@@ -1148,7 +1306,7 @@ private fun WatchAdModule(
                     modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text("${rec.dateKey} • Non-Cashable", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("${rec.dateKey} • ${rec.adNetwork}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text("+${rec.rewardBcp} BCP", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
                 }
             }

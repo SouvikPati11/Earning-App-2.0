@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -9,7 +10,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -19,12 +19,13 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.AssignmentTurnedIn
-import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.filled.CardGiftcard
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Payments
@@ -38,6 +39,7 @@ import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material.icons.filled.Tag
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material.icons.filled.Web
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -87,10 +89,13 @@ import com.example.ui.viewmodel.AdminViewModel
 
 private enum class AdminTab(val label: String, val icon: ImageVector) {
     OVERVIEW("Overview", Icons.Filled.Dashboard),
-    USERS("Users & Wallet", Icons.Filled.People),
-    TASKS("Tasks & Queue", Icons.Filled.AssignmentTurnedIn),
-    WITHDRAWALS("Withdrawals", Icons.Filled.Payments),
-    CONFIG("Config", Icons.Filled.Tune),
+    USERS("Users & Ledger", Icons.Filled.People),
+    TASKS("Tasks", Icons.Filled.AssignmentTurnedIn),
+    REWARDS("Rewards & Ref", Icons.Filled.CardGiftcard),
+    ADS("Ads & Limits", Icons.Filled.PlayCircle),
+    CONTESTS("Contests", Icons.Filled.EmojiEvents),
+    WITHDRAWALS("Payouts", Icons.Filled.Payments),
+    CMS("App & CMS", Icons.Filled.Web),
     OPS("Ops & RBAC", Icons.Filled.AdminPanelSettings)
 }
 
@@ -101,6 +106,8 @@ fun AdminPanelScreen(
     withdrawalSettings: WithdrawalSettingsPayload,
     onBack: () -> Unit
 ) {
+    BackHandler { onBack() }
+
     var selectedTab by remember { mutableStateOf(AdminTab.OVERVIEW) }
 
     val users by adminViewModel.users.collectAsState()
@@ -114,14 +121,16 @@ fun AdminPanelScreen(
     val adminRoles by adminViewModel.adminRoles.collectAsState()
     val auditLogs by adminViewModel.auditLogs.collectAsState()
     val adMobSettings by adminViewModel.adMobSettings.collectAsState()
+    val adCooldownConfig by adminViewModel.adCooldownConfig.collectAsState()
     val ludoSettings by adminViewModel.ludoSettings.collectAsState()
+    val gameContests by adminViewModel.gameContests.collectAsState()
     val appConfig by adminViewModel.appConfig.collectAsState()
+    val cmsConfig by adminViewModel.cmsConfig.collectAsState()
     val referralSettings by adminViewModel.referralSettings.collectAsState()
-    val removeAdsSettings by adminViewModel.removeAdsSettings.collectAsState()
     val allReferrals by adminViewModel.allReferrals.collectAsState()
+    val allReferralPayouts by adminViewModel.allReferralPayouts.collectAsState()
 
     var adjustTargetUser by remember { mutableStateOf<UserProfile?>(null) }
-    var adjustGpTargetUser by remember { mutableStateOf<UserProfile?>(null) }
     var inspectTargetUser by remember { mutableStateOf<UserProfile?>(null) }
     var editingTask by remember { mutableStateOf<EarningTask?>(null) }
     var deleteTaskConfirm by remember { mutableStateOf<EarningTask?>(null) }
@@ -142,7 +151,8 @@ fun AdminPanelScreen(
                     text = "Back to App",
                     icon = Icons.AutoMirrored.Filled.ArrowBack,
                     filled = false,
-                    onClick = onBack
+                    onClick = onBack,
+                    modifier = Modifier.testTag("admin_back_button")
                 )
                 StatusPill(
                     text = if (appConfig.maintenanceMode) "MAINTENANCE ON" else "SYSTEM LIVE",
@@ -161,7 +171,7 @@ fun AdminPanelScreen(
             Spacer(Modifier.height(10.dp))
             Arena3dPageHeroHeader(
                 title = "Admin Control Center",
-                subtitle = "Zero-Trust Operations, Economy & Audit",
+                subtitle = "Zero-Trust Operations, Mediation, Contests & CMS",
                 icon = Icons.Filled.Shield,
                 badgeText = "${users.size} Users",
                 badgeColor = AuthGoldBright
@@ -186,7 +196,7 @@ fun AdminPanelScreen(
                 val circulating = wallets.values.sumOf { it.totalBalance }
                 val totalEligible = wallets.values.sumOf { it.eligibleBalance }
                 val totalAdBcp = wallets.values.sumOf { it.nonCashableBalance }
-                val totalGamePoints = wallets.values.sumOf { it.gamePointsBalance }
+                val totalPending = wallets.values.sumOf { it.pendingReserved }
                 val approvedTasks = submissions.count { it.status == SubmissionStatus.APPROVED.name }
                 val pendingSubs = submissions.count { it.status == SubmissionStatus.PENDING.name }
                 val pendingWithdrawals = withdrawals.count {
@@ -198,15 +208,20 @@ fun AdminPanelScreen(
                     )
                 }
                 val paidWithdrawals = withdrawals.count { it.status == WithdrawalStatus.PAID.name }
-                val adMobTxList = recentTransactions.filter { it.source == TransactionSource.ADMOB_REWARD.name }
+                val adTxList = recentTransactions.filter {
+                    it.source == TransactionSource.ADMOB_REWARD.name ||
+                        it.source == TransactionSource.UNITY_AD_REWARD.name ||
+                        it.source == TransactionSource.WINNER_AD_BONUS.name
+                }
+                val activeContestsCount = gameContests.contests.count { it.enabled }
 
                 item {
                     AdminEconomyOverviewCanvasCard(
                         totalEligibleBcp = totalEligible,
                         totalNonCashableBcp = totalAdBcp,
-                        totalGamePoints = totalGamePoints,
+                        totalPendingReservedBcp = totalPending,
                         totalReferrals = allReferrals.size,
-                        adFreeUsersCount = users.count { it.removeAdsUnlocked }
+                        activeContestsCount = activeContestsCount
                     )
                 }
 
@@ -246,14 +261,14 @@ fun AdminPanelScreen(
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                             AdminMetricCard(
-                                title = "AdMob (Recent)",
-                                value = "${adMobTxList.size} (+${formatBcp(adMobTxList.sumOf { it.amount })})",
+                                title = "Ad Rewards (Recent)",
+                                value = "${adTxList.size} (+${formatBcp(adTxList.sumOf { it.amount })})",
                                 icon = Icons.Filled.PlayCircle,
                                 accent = IndigoAccent,
                                 modifier = Modifier.weight(1f)
                             )
                             AdminMetricCard(
-                                title = "Ludo / Tickets",
+                                title = "Rooms / Open Tickets",
                                 value = "${ludoRooms.size} / ${supportRequests.count { it.status != "RESOLVED" }}",
                                 icon = Icons.Filled.SportsEsports,
                                 accent = GamePointsTeal,
@@ -265,7 +280,7 @@ fun AdminPanelScreen(
 
                 item {
                     Arena3dCard(accentColor = EmeraldPrimary, contentPadding = PaddingValues(14.dp)) {
-                        SectionHeader(title = "Reward Distribution by Source", subtitle = "Latest ${recentTransactions.size} ledger events")
+                        SectionHeader(title = "BCP Distribution by Source", subtitle = "Latest ${recentTransactions.size} ledger events")
                         Spacer(Modifier.height(6.dp))
                         val sourceOrder = listOf(
                             TransactionSource.DAILY_CHECKIN.name,
@@ -273,12 +288,15 @@ fun AdminPanelScreen(
                             TransactionSource.SPIN_WHEEL.name,
                             TransactionSource.TASK_REWARD.name,
                             TransactionSource.ADMOB_REWARD.name,
+                            TransactionSource.UNITY_AD_REWARD.name,
+                            TransactionSource.WINNER_AD_BONUS.name,
                             TransactionSource.REFERRAL_BONUS.name,
                             TransactionSource.LUDO_MATCH.name
                         )
                         sourceOrder.forEach { src ->
-                            val matching = recentTransactions.filter { it.source == src && !it.type.contains("DEBIT") && !it.type.contains("RESERVE") }
-                            val unit = if (src == TransactionSource.LUDO_MATCH.name) "GP" else "BCP"
+                            val matching = recentTransactions.filter {
+                                it.source == src && !it.type.contains("DEBIT") && !it.type.contains("RESERVE")
+                            }
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -287,9 +305,9 @@ fun AdminPanelScreen(
                             ) {
                                 Text(src.replace("_", " "), style = MaterialTheme.typography.bodyMedium)
                                 Text(
-                                    text = "${matching.size} tx • ${formatBcp(matching.sumOf { it.amount })} $unit",
+                                    text = "${matching.size} tx • ${formatBcp(matching.sumOf { it.amount })} BCP",
                                     style = MaterialTheme.typography.labelLarge,
-                                    color = if (unit == "GP") GamePointsTeal else MaterialTheme.colorScheme.primary,
+                                    color = MaterialTheme.colorScheme.primary,
                                     fontWeight = FontWeight.SemiBold
                                 )
                             }
@@ -353,16 +371,13 @@ fun AdminPanelScreen(
                                 it.userId.contains(query, ignoreCase = true)
                         }
                         if (filtered.isEmpty()) {
-                            EmptyStateCard(
-                                title = "No Matching Users",
-                                message = "Try a different student name, email, or Firebase UID."
-                            )
+                            EmptyStateCard("No Matching Users", "Try a different student name, email, or Firebase UID.")
                         } else {
                             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 filtered.forEach { user ->
                                     val w = wallets[user.userId] ?: BcpWallet()
                                     Arena3dCard(
-                                        accentColor = if (user.removeAdsUnlocked) IndigoAccent else MaterialTheme.colorScheme.primary,
+                                        accentColor = MaterialTheme.colorScheme.primary,
                                         contentPadding = PaddingValues(14.dp)
                                     ) {
                                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -371,21 +386,16 @@ fun AdminPanelScreen(
                                                 Text(user.email, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                                 Text("UID: ${user.userId}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                             }
-                                            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                                StatusPill(user.accountStatus, MaterialTheme.colorScheme.primaryContainer, MaterialTheme.colorScheme.onPrimaryContainer)
-                                                if (user.removeAdsUnlocked) {
-                                                    StatusPill("AD-FREE", IndigoAccent.copy(alpha = 0.16f), IndigoAccent)
-                                                }
-                                            }
+                                            StatusPill(user.accountStatus, MaterialTheme.colorScheme.primaryContainer, MaterialTheme.colorScheme.onPrimaryContainer)
                                         }
                                         Spacer(Modifier.height(6.dp))
                                         Text(
-                                            text = "BCP: ${formatBcp(w.totalBalance)} (Eligible: ${formatBcp(w.eligibleBalance)} • Bonus: ${formatBcp(w.nonCashableBalance)})",
+                                            text = "BCP Points: ${formatBcp(w.totalBalance)} (Eligible: ${formatBcp(w.eligibleBalance)} • Non-Withdrawable: ${formatBcp(w.nonCashableBalance)})",
                                             style = MaterialTheme.typography.bodyMedium,
                                             color = MaterialTheme.colorScheme.primary
                                         )
                                         Text(
-                                            text = "Contest Game Points: ${formatBcp(w.gamePointsBalance)} GP • Invites: ${user.referralCount}",
+                                            text = "Ludo Wins: ${user.ludoWins} • Invites: ${user.referralCount}",
                                             style = MaterialTheme.typography.labelLarge,
                                             color = GamePointsTeal
                                         )
@@ -409,27 +419,6 @@ fun AdminPanelScreen(
                                                 )
                                             }
                                             item {
-                                                Arena3dCompactButton(
-                                                    text = "Adjust GP",
-                                                    icon = Icons.Filled.SportsEsports,
-                                                    filled = false,
-                                                    containerColor = GamePointsTeal,
-                                                    onClick = { adjustGpTargetUser = user }
-                                                )
-                                            }
-                                            item {
-                                                Arena3dCompactButton(
-                                                    text = if (user.removeAdsUnlocked) "Revoke Ad-Free" else "Grant Ad-Free",
-                                                    icon = Icons.Filled.Block,
-                                                    filled = false,
-                                                    containerColor = IndigoAccent,
-                                                    onClick = {
-                                                        val grant = !user.removeAdsUnlocked
-                                                        adminViewModel.setUserRemoveAds(user.userId, grant, if (grant) "Admin Ad-Free grant" else "Admin Ad-Free revoke")
-                                                    }
-                                                )
-                                            }
-                                            item {
                                                 val nextStatus = if (user.accountStatus == AccountStatus.ACTIVE.name) AccountStatus.SUSPENDED else AccountStatus.ACTIVE
                                                 Arena3dCompactButton(
                                                     text = if (nextStatus == AccountStatus.SUSPENDED) "Suspend" else "Activate",
@@ -449,27 +438,21 @@ fun AdminPanelScreen(
                     }
                 } else {
                     if (recentTransactions.isEmpty()) {
-                        item {
-                            EmptyStateCard(
-                                title = "No Ledger Entries",
-                                message = "Global reward, contest, and payout events appear here in real time."
-                            )
-                        }
+                        item { EmptyStateCard("No Ledger Entries", "Global reward, contest, and payout events appear here in real time.") }
                     } else {
                         items(recentTransactions.take(40), key = { "${it.userId}_${it.id}" }) { tx ->
-                            val unit = if (tx.currencyBucket == "GAME_POINTS") "GP" else "BCP"
                             Arena3dCard(accentColor = MaterialTheme.colorScheme.outline, contentPadding = PaddingValues(12.dp)) {
                                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                     Text(tx.description, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                                     Text(
-                                        text = "${tx.amount} $unit (${tx.type})",
+                                        text = "${tx.amount} BCP (${tx.type})",
                                         style = MaterialTheme.typography.labelLarge,
-                                        color = if (unit == "GP") GamePointsTeal else EmeraldPrimary,
+                                        color = EmeraldPrimary,
                                         fontWeight = FontWeight.Bold
                                     )
                                 }
                                 Text(
-                                    text = "User: ${tx.userId.take(12)} • Source: ${tx.source} • ${if (tx.withdrawableEligible) "Eligible" else "Non-Cashable"} • ${formatTimestamp(tx.createdAt)}",
+                                    text = "User: ${tx.userId.take(12)} • Source: ${tx.source} • ${if (tx.withdrawableEligible) "Eligible" else "Non-Withdrawable"} • ${formatTimestamp(tx.createdAt)}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -565,12 +548,7 @@ fun AdminPanelScreen(
                             Text(task.description, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Spacer(Modifier.height(10.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Arena3dCompactButton(
-                                    text = "Edit",
-                                    icon = Icons.Filled.Edit,
-                                    filled = false,
-                                    onClick = { editingTask = task }
-                                )
+                                Arena3dCompactButton(text = "Edit", icon = Icons.Filled.Edit, filled = false, onClick = { editingTask = task })
                                 Arena3dCompactButton(
                                     text = if (task.active) "Deactivate" else "Activate",
                                     icon = Icons.Filled.PowerSettingsNew,
@@ -639,6 +617,46 @@ fun AdminPanelScreen(
                 }
             }
 
+            AdminTab.REWARDS -> {
+                item {
+                    AdminRewardsConfigSection(
+                        rewardConfigs = rewardConfigs,
+                        onSaveRewardConfig = { adminViewModel.saveRewardConfig(it) }
+                    )
+                }
+                item {
+                    AdminReferralMultiLevelSection(
+                        referralSettings = referralSettings,
+                        allReferrals = allReferrals,
+                        allReferralPayouts = allReferralPayouts,
+                        onSaveReferralSettings = { adminViewModel.saveReferralSettings(it) }
+                    )
+                }
+            }
+
+            AdminTab.ADS -> {
+                item {
+                    AdminAdsMediationSection(
+                        adMobSettings = adMobSettings,
+                        adCooldownConfig = adCooldownConfig,
+                        onSaveAdMob = { adminViewModel.saveAdMobSettings(it) },
+                        onSaveAdCooldown = { adminViewModel.saveAdCooldownConfig(it) }
+                    )
+                }
+            }
+
+            AdminTab.CONTESTS -> {
+                item {
+                    AdminGameContestsSection(
+                        gameContests = gameContests,
+                        ludoSettings = ludoSettings,
+                        ludoRooms = ludoRooms,
+                        onSaveContests = { adminViewModel.saveGameContests(it) },
+                        onSaveLudoSettings = { adminViewModel.saveLudoSettings(it) }
+                    )
+                }
+            }
+
             AdminTab.WITHDRAWALS -> {
                 item {
                     AdminPaymentRailsEditor(
@@ -703,26 +721,13 @@ fun AdminPanelScreen(
                 }
             }
 
-            AdminTab.CONFIG -> {
+            AdminTab.CMS -> {
                 item {
-                    AdminRewardsAdMobLudoConfigSection(
-                        rewardConfigs = rewardConfigs,
-                        adMobSettings = adMobSettings,
-                        ludoSettings = ludoSettings,
+                    AdminAppAndCmsSection(
                         appConfig = appConfig,
-                        onSaveRewardConfig = { adminViewModel.saveRewardConfig(it) },
-                        onSaveAdMob = { adminViewModel.saveAdMobSettings(it) },
-                        onSaveLudo = { adminViewModel.saveLudoSettings(it) },
-                        onSaveAppConfig = { adminViewModel.saveAppConfig(it) }
-                    )
-                }
-                item {
-                    AdminRemoveAdsAndReferralSection(
-                        removeAdsSettings = removeAdsSettings,
-                        referralSettings = referralSettings,
-                        allReferrals = allReferrals,
-                        onSaveRemoveAdsSettings = { adminViewModel.saveRemoveAdsSettings(it) },
-                        onSaveReferralSettings = { adminViewModel.saveReferralSettings(it) }
+                        cmsConfig = cmsConfig,
+                        onSaveAppConfig = { adminViewModel.saveAppConfig(it) },
+                        onSaveCmsConfig = { adminViewModel.saveCmsConfig(it) }
                     )
                 }
             }
@@ -735,7 +740,8 @@ fun AdminPanelScreen(
                         onPublishAnnouncement = { t, b, p -> adminViewModel.publishAnnouncement(t, b, p) },
                         onCreateCampaign = { t, s, d, b, r, e -> adminViewModel.createCampaign(t, s, d, b, r, e) },
                         onReplySupport = { id, st, reply -> adminViewModel.replySupport(id, st, reply) },
-                        onGrantAdminRole = { uid, email, role -> adminViewModel.grantAdminRole(uid, email, role) }
+                        onGrantAdminRole = { uid, email, role -> adminViewModel.grantAdminRole(uid, email, role) },
+                        onToggleAdminRoleActive = { uid, active -> adminViewModel.toggleAdminRoleActive(uid, active) }
                     )
                 }
             }
@@ -766,17 +772,6 @@ fun AdminPanelScreen(
             onConfirm = { amt, isCredit, withdrawable, reason ->
                 adminViewModel.adjustWallet(target.userId, amt, isCredit, withdrawable, reason)
                 adjustTargetUser = null
-            }
-        )
-    }
-
-    adjustGpTargetUser?.let { target ->
-        AdminAdjustGpDialog(
-            target = target,
-            onDismiss = { adjustGpTargetUser = null },
-            onConfirm = { amt, isCredit, reason ->
-                adminViewModel.adjustGamePoints(target.userId, amt, isCredit, reason)
-                adjustGpTargetUser = null
             }
         )
     }

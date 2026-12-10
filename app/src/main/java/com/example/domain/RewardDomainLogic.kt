@@ -1,17 +1,24 @@
 package com.example.domain
 
+import com.example.data.model.AdCooldownTier
+import com.example.data.model.CheckinConfigPayload
 import com.example.data.model.EarningTask
+import com.example.data.model.GameContestConfig
 import com.example.data.model.LudoMode
 import com.example.data.model.LudoSettingsPayload
+import com.example.data.model.ReferralLevelRule
 import com.example.data.model.ReferralSettingsPayload
 import com.example.data.model.RemoveAdsSettingsPayload
 import com.example.data.model.ScratchConfigPayload
+import com.example.data.model.ScratchPrizeOption
+import com.example.data.model.SpinSegment
 import com.example.data.model.SubmissionStatus
 import com.example.data.model.TaskLifecycleStatus
 import com.example.data.model.TaskSubmission
 import com.example.data.model.TransactionSource
 import kotlinx.serialization.json.Json
 import java.util.Locale
+import kotlin.math.abs
 
 object AdminAccessPolicy {
     const val BOOTSTRAP_ADMIN_EMAIL = "souvikpati22@gmail.com"
@@ -43,6 +50,8 @@ object WalletLedgerPolicy {
     ): Boolean {
         return when (source) {
             TransactionSource.ADMOB_REWARD,
+            TransactionSource.UNITY_AD_REWARD,
+            TransactionSource.WINNER_AD_BONUS,
             TransactionSource.LUDO_MATCH,
             TransactionSource.GAME_POINTS_BONUS -> false
             else -> requestedWithdrawable
@@ -65,13 +74,13 @@ object WalletLedgerPolicy {
         if (isCredit && withdrawableEligible) {
             val lower = normalizedReason.lowercase()
             val forbiddenTerms = listOf(
-                "admob", "watch ad", "ad reward", "non-cashable", "noncashable",
-                "convert ad", "game point", "ludo win", "ludo prize", "convert game"
+                "admob", "unity", "watch ad", "ad reward", "winner ad", "non-cashable",
+                "noncashable", "convert ad", "game point", "ludo win", "ludo prize", "convert game"
             )
             if (forbiddenTerms.any { lower.contains(it) }) {
                 return Result.failure(
                     IllegalStateException(
-                        "Policy Violation: AdMob / Game Points / non-cashable rewards can never be converted or credited as withdrawable balance."
+                        "Policy Violation: Ad rewards, Winner Ad Bonus, and Ludo prizes can never be credited or converted as withdrawable balance."
                     )
                 )
             }
@@ -80,10 +89,6 @@ object WalletLedgerPolicy {
     }
 }
 
-/**
- * Strict Separation Guarantee for Ludo Competitive Contests:
- * Game Points live in their own non-cashable pool and NEVER convert into withdrawable BCP.
- */
 object GamePointsPolicy {
     fun isConversionToWithdrawableAllowed(): Boolean = false
 
@@ -112,18 +117,56 @@ object GamePointsPolicy {
     }
 
     fun validateContestEntry(
-        gamePointsBalance: Long,
-        entryGamePoints: Long
+        bcpTotalBalance: Long,
+        entryBcp: Long
     ): Result<Unit> {
-        if (entryGamePoints < 0L) {
-            return Result.failure(IllegalArgumentException("Contest entry cost cannot be negative."))
+        if (entryBcp < 0L) {
+            return Result.failure(IllegalArgumentException("Contest entry fee cannot be negative."))
         }
-        if (entryGamePoints > 0L && gamePointsBalance < entryGamePoints) {
+        if (entryBcp > 0L && bcpTotalBalance < entryBcp) {
             return Result.failure(
                 IllegalStateException(
-                    "Insufficient Game Points. Need $entryGamePoints GP, available $gamePointsBalance GP. Claim daily starter Game Points!"
+                    "Insufficient BCP Points. Need $entryBcp BCP, available $bcpTotalBalance BCP."
                 )
             )
+        }
+        return Result.success(Unit)
+    }
+
+    fun validateWinnerAdBonusClaim(
+        requesterUid: String,
+        winnerUid: String?,
+        bonusBcp: Long,
+        alreadyClaimed: Boolean,
+        verifiedAdClaimId: String?
+    ): Result<Unit> {
+        if (winnerUid.isNullOrBlank() || winnerUid != requesterUid) {
+            return Result.failure(IllegalStateException("Only the verified match winner can claim the Winner Ad Bonus."))
+        }
+        if (bonusBcp <= 0L) {
+            return Result.failure(IllegalStateException("No Winner Ad Bonus is configured for this contest."))
+        }
+        if (alreadyClaimed) {
+            return Result.failure(IllegalStateException("Winner Ad Bonus for this match has already been claimed."))
+        }
+        if (verifiedAdClaimId.isNullOrBlank()) {
+            return Result.failure(IllegalStateException("Complete the rewarded video ad to unlock the Winner Ad Bonus."))
+        }
+        return Result.success(Unit)
+    }
+
+    fun validateContestConfig(contest: GameContestConfig): Result<Unit> {
+        if (contest.title.trim().length < 2) {
+            return Result.failure(IllegalArgumentException("Contest name must be at least 2 characters."))
+        }
+        if (contest.entryFeeBcp < 0L) {
+            return Result.failure(IllegalArgumentException("Entry fee cannot be negative."))
+        }
+        if (contest.winningPrizeBcp <= 0L) {
+            return Result.failure(IllegalArgumentException("Winning prize must be greater than 0 BCP."))
+        }
+        if (contest.winnerAdBonusBcp < 0L) {
+            return Result.failure(IllegalArgumentException("Winner Ad Bonus cannot be negative."))
         }
         return Result.success(Unit)
     }
@@ -156,6 +199,35 @@ object ReferralPolicy {
             return Result.failure(IllegalStateException("This referrer has reached the maximum invite cap."))
         }
         return Result.success(Unit)
+    }
+
+    /**
+     * Resolves multi-level referral rewards given an ordered ancestor chain [directReferrerUid, level2Uid, level3Uid, ...].
+     * Prevents loops, duplicate recipients, and self-crediting.
+     */
+    fun resolveMultiLevelRewards(
+        requesterUid: String,
+        ancestorChainUids: List<String>,
+        settings: ReferralSettingsPayload
+    ): List<Pair<Int, Pair<String, Long>>> {
+        if (!settings.enabled || ancestorChainUids.isEmpty()) return emptyList()
+        val activeRules: List<ReferralLevelRule> = if (settings.multiLevelEnabled && settings.levels.isNotEmpty()) {
+            settings.levels.filter { it.enabled && it.rewardBcp > 0L }.sortedBy { it.level }
+        } else {
+            listOf(ReferralLevelRule(level = 1, rewardBcp = settings.referrerRewardBcp, enabled = settings.referrerRewardBcp > 0L))
+        }
+        val seen = hashSetOf(requesterUid)
+        val payouts = mutableListOf<Pair<Int, Pair<String, Long>>>()
+        activeRules.forEach { rule ->
+            val idx = rule.level - 1
+            if (idx in ancestorChainUids.indices) {
+                val uid = ancestorChainUids[idx].trim()
+                if (uid.isNotBlank() && seen.add(uid) && rule.rewardBcp > 0L) {
+                    payouts += rule.level to (uid to rule.rewardBcp)
+                }
+            }
+        }
+        return payouts
     }
 }
 
@@ -192,10 +264,147 @@ object AdGatePolicy {
     }
 }
 
+object AdCooldownPolicy {
+    fun validateTiers(tiers: List<AdCooldownTier>): Result<Unit> {
+        tiers.forEachIndexed { idx, tier ->
+            if (tier.startAdNumber < 1L) {
+                return Result.failure(IllegalArgumentException("Tier ${idx + 1}: Start ad number must be at least 1."))
+            }
+            if (tier.endAdNumber != 0L && tier.endAdNumber < tier.startAdNumber) {
+                return Result.failure(
+                    IllegalArgumentException("Tier ${idx + 1}: End ad number (${tier.endAdNumber}) cannot be less than start (${tier.startAdNumber}). Use 0 for unlimited.")
+                )
+            }
+            if (tier.cooldownSeconds < 0L || tier.cooldownSeconds > 86_400L) {
+                return Result.failure(IllegalArgumentException("Tier ${idx + 1}: Cooldown seconds must be between 0 and 86,400."))
+            }
+        }
+        return Result.success(Unit)
+    }
+
+    /**
+     * Finds the cooldown duration (in seconds) that applies AFTER watching `adNumber` (1-based).
+     * Example: if a user just finished their 1st ad, `adNumber = 1`.
+     * If `endAdNumber <= 0`, the tier acts as an open-ended upper bound (e.g. "7+ ads").
+     */
+    fun cooldownSecondsForAdNumber(
+        adNumber: Long,
+        featureCooldownEnabled: Boolean,
+        tiers: List<AdCooldownTier>
+    ): Long {
+        if (!featureCooldownEnabled || adNumber <= 0L) return 0L
+        val enabledTiers = tiers.filter { it.enabled }.sortedBy { it.startAdNumber }
+        if (enabledTiers.isEmpty()) return 0L
+        val exact = enabledTiers.firstOrNull { tier ->
+            adNumber >= tier.startAdNumber && (tier.endAdNumber <= 0L || adNumber <= tier.endAdNumber)
+        }
+        if (exact != null) return exact.cooldownSeconds.coerceAtLeast(0L)
+        val fallbackOpen = enabledTiers.lastOrNull { adNumber >= it.startAdNumber }
+        return fallbackOpen?.cooldownSeconds?.coerceAtLeast(0L) ?: 0L
+    }
+
+    fun remainingCooldownMillis(
+        cooldownUntilMillis: Long,
+        serverNowMillis: Long
+    ): Long = (cooldownUntilMillis - serverNowMillis).coerceAtLeast(0L)
+
+    fun formatCooldownSeconds(totalSeconds: Long): String {
+        val safe = totalSeconds.coerceAtLeast(0L)
+        val mins = safe / 60L
+        val secs = safe % 60L
+        return if (mins > 0L) String.format(Locale.US, "%02dm %02ds", mins, secs) else "${secs}s"
+    }
+}
+
+object SpinWheelPolicy {
+    const val PROBABILITY_TOLERANCE = 0.05
+
+    fun defaultSegments(): List<SpinSegment> = listOf(
+        SpinSegment(id = "seg_1", label = "5 BCP", rewardBcp = 5L, probabilityPercent = 35.0, enabled = true, colorHex = 0xFF2563EB),
+        SpinSegment(id = "seg_2", label = "10 BCP", rewardBcp = 10L, probabilityPercent = 25.0, enabled = true, colorHex = 0xFF059669),
+        SpinSegment(id = "seg_3", label = "15 BCP", rewardBcp = 15L, probabilityPercent = 20.0, enabled = true, colorHex = 0xFF7C3AED),
+        SpinSegment(id = "seg_4", label = "25 BCP", rewardBcp = 25L, probabilityPercent = 12.0, enabled = true, colorHex = 0xFFD97706),
+        SpinSegment(id = "seg_5", label = "50 BCP", rewardBcp = 50L, probabilityPercent = 8.0, enabled = true, colorHex = 0xFF0EA5E9)
+    )
+
+    fun validateSegments(segments: List<SpinSegment>): Result<Unit> {
+        val enabled = segments.filter { it.enabled }
+        if (enabled.size < 2) {
+            return Result.failure(IllegalArgumentException("At least 2 Spin Wheel segments must be enabled."))
+        }
+        enabled.forEachIndexed { idx, seg ->
+            if (seg.label.trim().isBlank()) {
+                return Result.failure(IllegalArgumentException("Enabled segment #${idx + 1} needs a label."))
+            }
+            if (seg.rewardBcp < 0L) {
+                return Result.failure(IllegalArgumentException("Segment '${seg.label}' reward cannot be negative."))
+            }
+            if (seg.probabilityPercent <= 0.0) {
+                return Result.failure(IllegalArgumentException("Enabled segment '${seg.label}' probability must be > 0%."))
+            }
+        }
+        val totalPct = enabled.sumOf { it.probabilityPercent }
+        if (abs(totalPct - 100.0) > PROBABILITY_TOLERANCE) {
+            return Result.failure(
+                IllegalArgumentException(
+                    "Enabled Spin Wheel probabilities must equal 100.0% (currently ${String.format(Locale.US, "%.2f", totalPct)}%)."
+                )
+            )
+        }
+        return Result.success(Unit)
+    }
+
+    data class SelectedSpinOutcome(
+        val enabledIndex: Int,
+        val segment: SpinSegment
+    )
+
+    /**
+     * Selects an enabled segment given [fraction01] in [0.0, 1.0).
+     */
+    fun selectWeightedSegment(
+        segments: List<SpinSegment>,
+        fraction01: Double
+    ): SelectedSpinOutcome {
+        val enabled = segments.filter { it.enabled && it.probabilityPercent > 0.0 }
+            .ifEmpty { defaultSegments() }
+        val total = enabled.sumOf { it.probabilityPercent }.coerceAtLeast(0.0001)
+        val clamped = fraction01.coerceIn(0.0, 0.99999999)
+        var target = clamped * total
+        enabled.forEachIndexed { idx, seg ->
+            target -= seg.probabilityPercent
+            if (target <= 0.0) {
+                return SelectedSpinOutcome(idx, seg)
+            }
+        }
+        return SelectedSpinOutcome(enabled.lastIndex, enabled.last())
+    }
+
+    /**
+     * Computes exact clockwise rotation angle so the top fixed pointer (-90 deg)
+     * stops dead-center inside [segmentIndex] among [totalSegments], regardless of [currentAngle].
+     * Canvas draws segment `i` starting at `i * sweep - 90f - sweep / 2f`.
+     */
+    fun computeTargetSpinAngle(
+        currentAngle: Float,
+        segmentIndex: Int,
+        totalSegments: Int,
+        extraFullRotations: Int = 5
+    ): Float {
+        if (totalSegments <= 0) return currentAngle + extraFullRotations * 360f
+        val safeIdx = ((segmentIndex % totalSegments) + totalSegments) % totalSegments
+        val sweep = 360f / totalSegments.toFloat()
+        val desiredMod = ((360f - (safeIdx * sweep) % 360f) % 360f + 360f) % 360f
+        val currentMod = ((currentAngle % 360f) + 360f) % 360f
+        val deltaMod = ((desiredMod - currentMod) + 360f) % 360f
+        return currentAngle + (extraFullRotations.coerceAtLeast(1) * 360f) + deltaMod
+    }
+}
+
 object RemoveAdsPolicy {
     fun shouldShowPassiveAds(
         placementEnabled: Boolean,
-        userRemoveAdsUnlocked: Boolean
+        userRemoveAdsUnlocked: Boolean = false
     ): Boolean = placementEnabled && !userRemoveAdsUnlocked
 
     fun validateUnlockPurchase(
@@ -207,13 +416,11 @@ object RemoveAdsPolicy {
             return Result.failure(IllegalStateException("Ad-Free Experience is already active on your account."))
         }
         if (!settings.enabled || !settings.allowSelfUnlockWithBcp) {
-            return Result.failure(IllegalStateException("Self-unlock with BCP is currently disabled by Admin."))
+            return Result.failure(IllegalStateException("Ad-Free self-unlock is disabled."))
         }
         val cost = settings.unlockCostBcp.coerceAtLeast(1L)
         if (walletTotalBcp < cost) {
-            return Result.failure(
-                IllegalStateException("Insufficient BCP balance. Need $cost BCP (available: $walletTotalBcp BCP).")
-            )
+            return Result.failure(IllegalStateException("Insufficient BCP balance."))
         }
         return Result.success(Unit)
     }
@@ -222,6 +429,43 @@ object RemoveAdsPolicy {
 object RewardEngineLogic {
     fun computeCheckinStreakDay(lastStreakDay: Long?): Long =
         ((lastStreakDay ?: 0L).coerceAtLeast(0L) % 7L) + 1L
+
+    fun parseCheckinConfig(
+        optionsJson: String?,
+        fallbackBase: Long,
+        fallbackBonus: Long,
+        fallbackBudget: Long,
+        json: Json = Json { ignoreUnknownKeys = true }
+    ): CheckinConfigPayload {
+        if (!optionsJson.isNullOrBlank()) {
+            try {
+                val decoded = json.decodeFromString<CheckinConfigPayload>(optionsJson)
+                if (decoded.dailyRewards.size == 7 && decoded.dailyRewards.all { it >= 0L }) {
+                    return decoded
+                }
+            } catch (_: Exception) {
+            }
+        }
+        val generated = (1L..7L).map { day ->
+            computeCheckinReward(fallbackBase, fallbackBonus, day, fallbackBudget)
+        }
+        return CheckinConfigPayload(dailyRewards = generated)
+    }
+
+    fun computeCheckinRewardForDay(
+        streakDay: Long,
+        configPayload: CheckinConfigPayload?,
+        baseRewardBcp: Long,
+        streakBonusBcp: Long,
+        dailyBudgetBcp: Long
+    ): Long {
+        val dayIdx = (streakDay.coerceIn(1L, 7L) - 1L).toInt()
+        val configured = configPayload?.dailyRewards?.getOrNull(dayIdx)
+        if (configured != null && configured > 0L) {
+            return configured.coerceAtMost(dailyBudgetBcp.coerceAtLeast(configured))
+        }
+        return computeCheckinReward(baseRewardBcp, streakBonusBcp, streakDay, dailyBudgetBcp)
+    }
 
     fun computeCheckinReward(
         baseRewardBcp: Long,
@@ -283,7 +527,10 @@ object RewardEngineLogic {
             if (trimmed.startsWith("{")) {
                 try {
                     val cfg = json.decodeFromString<ScratchConfigPayload>(trimmed)
-                    if (cfg.prizes.isNotEmpty()) return cfg
+                    if (cfg.weightedPrizes.isNotEmpty() || cfg.prizes.isNotEmpty()) {
+                        val normalizedPrizes = if (cfg.prizes.isNotEmpty()) cfg.prizes else cfg.weightedPrizes.filter { it.enabled }.map { it.rewardBcp }
+                        return cfg.copy(prizes = normalizedPrizes)
+                    }
                 } catch (_: Exception) {
                 }
             }
@@ -296,6 +543,39 @@ object RewardEngineLogic {
             }
         }
         return ScratchConfigPayload()
+    }
+
+    fun selectScratchPrize(
+        config: ScratchConfigPayload,
+        fraction01: Double
+    ): Long {
+        val weighted = config.weightedPrizes.filter { it.enabled && it.probabilityPercent > 0.0 && it.rewardBcp >= 0L }
+        if (weighted.isNotEmpty()) {
+            val total = weighted.sumOf { it.probabilityPercent }.coerceAtLeast(0.0001)
+            var target = fraction01.coerceIn(0.0, 0.99999999) * total
+            weighted.forEach { opt ->
+                target -= opt.probabilityPercent
+                if (target <= 0.0) return opt.rewardBcp
+            }
+            return weighted.last().rewardBcp
+        }
+        val list = config.prizes.ifEmpty { listOf(10L) }
+        val idx = (fraction01.coerceIn(0.0, 0.99999999) * list.size).toInt().coerceIn(0, list.lastIndex)
+        return list[idx].coerceAtLeast(0L)
+    }
+
+    fun normalizedWeightedPrizes(config: ScratchConfigPayload): List<ScratchPrizeOption> {
+        if (config.weightedPrizes.isNotEmpty()) return config.weightedPrizes
+        val list = config.prizes.ifEmpty { listOf(5L, 10L, 15L, 20L, 25L, 50L) }
+        val eq = 100.0 / list.size.toDouble()
+        return list.mapIndexed { idx, amt ->
+            ScratchPrizeOption(
+                id = "scratch_${idx + 1}",
+                rewardBcp = amt,
+                probabilityPercent = eq,
+                enabled = true
+            )
+        }
     }
 }
 

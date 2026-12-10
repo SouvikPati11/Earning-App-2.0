@@ -22,6 +22,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.core.AdMobManager
 import com.example.core.PreferencesManager
 import com.example.core.ThemePreference
+import com.example.core.UnifiedAdsManager
 import com.example.core.UserPreferences
 import com.example.data.model.AppConfigPayload
 import com.example.data.repository.AdminRepository
@@ -54,6 +55,7 @@ class MainActivity : ComponentActivity() {
 
         val preferencesManager = PreferencesManager(applicationContext)
         val adMobManager = AdMobManager(applicationContext)
+        val unifiedAdsManager = UnifiedAdsManager(applicationContext, adMobManager)
         val firestoreDbId = getString(R.string.firestore_database_id)
         val db = FirebaseFirestore.getInstance(firestoreDbId)
         val auth = Firebase.auth
@@ -155,6 +157,7 @@ class MainActivity : ComponentActivity() {
                                     db = db,
                                     auth = auth,
                                     adMobManager = adMobManager,
+                                    unifiedAdsManager = unifiedAdsManager,
                                     mainViewModel = mainVm,
                                     initialDeepLink = deepLinkRouteState.value,
                                     onClearDeepLink = { deepLinkRouteState.value = null },

@@ -14,17 +14,25 @@ inline fun <reified T : Enum<T>> safeEnumValueOf(raw: String?, default: T): T {
 
 enum class AccountStatus { ACTIVE, SUSPENDED, BANNED }
 enum class AdminRoleType { SUPER_ADMIN, MODERATOR, FINANCE_ADMIN }
+enum class AdNetworkType(val label: String) {
+    ADMOB("Google AdMob"),
+    UNITY("Unity Ads")
+}
+
 enum class TransactionType {
     CREDIT, DEBIT, REVERSAL, ADJUSTMENT,
     WITHDRAWAL_RESERVE, WITHDRAWAL_RELEASE, WITHDRAWAL_PAID,
     LUDO_ENTRY, LUDO_REWARD,
     GAME_POINTS_CREDIT, GAME_POINTS_DEBIT
 }
+
 enum class TransactionSource {
     DAILY_CHECKIN, SCRATCH_CARD, SPIN_WHEEL, TASK_REWARD,
-    ADMOB_REWARD, WITHDRAWAL, LUDO_MATCH, ADMIN_ADJUSTMENT, CAMPAIGN,
+    ADMOB_REWARD, UNITY_AD_REWARD, WINNER_AD_BONUS,
+    WITHDRAWAL, LUDO_MATCH, ADMIN_ADJUSTMENT, CAMPAIGN,
     REFERRAL_BONUS, REMOVE_ADS, GAME_POINTS_BONUS
 }
+
 enum class TransactionStatus { PENDING, COMPLETED, REVERSED, FAILED }
 enum class SubmissionStatus { PENDING, APPROVED, REJECTED }
 enum class TaskLifecycleStatus { AVAILABLE, PENDING, APPROVED, REJECTED, COMPLETED }
@@ -32,16 +40,19 @@ enum class WithdrawalMethod { UPI, IMPS, BINANCE, USDT, GIFT_CARD }
 enum class WithdrawalStatus {
     REQUESTED, PENDING, UNDER_REVIEW, APPROVED, PAID, REJECTED, CANCELLED, FAILED
 }
+
 enum class NotificationCategory {
     TASK_APPROVED, TASK_REJECTED, REWARD_CREDITED,
     WITHDRAWAL_SUBMITTED, WITHDRAWAL_APPROVED, WITHDRAWAL_REJECTED, WITHDRAWAL_PAID,
     DAILY_REMINDER, NEW_TASK, ANNOUNCEMENT, LUDO_INVITE, MATCH_UPDATE, ADMIN_ANNOUNCEMENT
 }
+
 enum class LudoMode(val playerCount: Int, val label: String) {
     TWO_PLAYER(2, "2 Players"),
     THREE_PLAYER(3, "3 Players"),
     FOUR_PLAYER(4, "4 Players")
 }
+
 enum class LudoVisibility { PUBLIC, PRIVATE }
 enum class LudoRoomStatus { WAITING, ACTIVE, FINISHED, CANCELLED }
 enum class SupportStatus { OPEN, IN_PROGRESS, RESOLVED, CLOSED }
@@ -58,6 +69,7 @@ data class UserProfile(
     val referralCode: String = "",
     val referredBy: String = "",
     val referredByCode: String = "",
+    val referralChain: List<String> = emptyList(),
     val referralCount: Long = 0L,
     val removeAdsUnlocked: Boolean = false,
     val accountStatus: String = AccountStatus.ACTIVE.name,
@@ -202,6 +214,7 @@ data class SpinSession(
     val userId: String = "",
     val dateKey: String = "",
     val segmentLabel: String = "",
+    val segmentIndex: Long = 0L,
     val rewardBcp: Long = 0L,
     val probabilityPercent: Double = 0.0,
     val verifiedByBackend: Boolean = false,
@@ -214,11 +227,29 @@ data class AdRewardRecord(
     @DocumentId val id: String = "",
     val userId: String = "",
     val dateKey: String = "",
+    val adNetwork: String = AdNetworkType.ADMOB.name,
     val adUnitId: String = "",
+    val featureKey: String = "watch_ad",
     val rewardBcp: Long = 0L,
     val withdrawableEligible: Boolean = false,
     val idempotencyKey: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class AdCooldownRecord(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val featureKey: String = "watch_ad",
+    val dateKey: String = "",
+    val dailyCount: Long = 0L,
+    val totalCount: Long = 0L,
+    val lastAdNumber: Long = 0L,
+    val cooldownSecondsApplied: Long = 0L,
+    @ServerTimestamp val lastAdWatchedAt: Timestamp? = null,
+    val cooldownUntilMillis: Long = 0L,
+    @ServerTimestamp val updatedAt: Timestamp? = null
 )
 
 @Keep
@@ -275,11 +306,15 @@ data class Announcement(
 data class LudoRoom(
     @DocumentId val id: String = "",
     val roomCode: String = "",
+    val contestId: String = "",
+    val contestTitle: String = "",
     val hostUserId: String = "",
     val mode: String = LudoMode.TWO_PLAYER.name,
     val visibility: String = LudoVisibility.PUBLIC.name,
     val entryFeeBcp: Long = 0L,
     val rewardBcp: Long = 0L,
+    val winnerAdBonusBcp: Long = 10L,
+    val winnerAdBonusClaimed: Boolean = false,
     val freePlay: Boolean = true,
     val status: String = LudoRoomStatus.WAITING.name,
     val playerUids: List<String> = emptyList(),
@@ -299,12 +334,15 @@ data class LudoRoom(
 data class LudoMatchRecord(
     @DocumentId val id: String = "",
     val roomId: String = "",
+    val contestId: String = "",
     val playerUids: List<String> = emptyList(),
     val winnerUserId: String = "",
     val winnerName: String = "",
     val mode: String = LudoMode.TWO_PLAYER.name,
     val entryFeeBcp: Long = 0L,
     val rewardBcp: Long = 0L,
+    val winnerAdBonusBcp: Long = 0L,
+    val winnerAdBonusClaimed: Boolean = false,
     val freePlay: Boolean = true,
     @ServerTimestamp val createdAt: Timestamp? = null
 )
@@ -377,10 +415,32 @@ data class AuditLog(
 // --- PARSED CONFIGURATION PAYLOADS ---
 @Serializable
 data class SpinSegment(
+    val id: String = "",
     val label: String,
     val rewardBcp: Long,
     val probabilityPercent: Double,
+    val enabled: Boolean = true,
     val colorHex: Long = 0xFF00C882
+)
+
+@Serializable
+data class CheckinConfigPayload(
+    val dailyRewards: List<Long> = listOf(10L, 15L, 20L, 25L, 30L, 40L, 50L)
+)
+
+@Serializable
+data class ScratchPrizeOption(
+    val id: String = "",
+    val rewardBcp: Long,
+    val probabilityPercent: Double = 20.0,
+    val enabled: Boolean = true
+)
+
+@Serializable
+data class ScratchConfigPayload(
+    val prizes: List<Long> = listOf(5L, 10L, 15L, 20L, 25L, 50L),
+    val weightedPrizes: List<ScratchPrizeOption> = emptyList(),
+    val revealBeforeClaim: Boolean = true
 )
 
 @Serializable
@@ -420,6 +480,7 @@ data class ReferralRecord(
     val referredUserId: String = "",
     val referredUserName: String = "",
     val referralCode: String = "",
+    val level: Long = 1L,
     val referrerRewardBcp: Long = 0L,
     val refereeRewardBcp: Long = 0L,
     val withdrawableEligible: Boolean = false,
@@ -445,13 +506,58 @@ data class AdMobSettingsPayload(
     val earnBannerEnabled: Boolean = true,
     val interstitialEnabled: Boolean = true,
     val ludoInterstitialEnabled: Boolean = true,
+    val bannerNetwork: String = AdNetworkType.ADMOB.name,
+    val interstitialNetwork: String = AdNetworkType.ADMOB.name,
+    val rewardedNetwork: String = AdNetworkType.ADMOB.name,
+    val unityGameId: String = "800500675",
+    val unityTestMode: Boolean = false,
+    val unityBannerPlacement: String = "BP_Banner_Android",
+    val unityInterstitialPlacement: String = "BP_Interstitial_Android",
+    val unityRewardedPlacement: String = "BP_Rewarded_Android",
     val rewardedUnitId: String = "",
     val bannerUnitId: String = "",
     val interstitialUnitId: String = "",
     val rewardBcpPerAd: Long = 20L,
     val dailyAdLimit: Long = 5L,
-    val perUserTotalAdLimit: Long = 0L
+    val perUserTotalAdLimit: Long = 0L,
+    val ssvEnabled: Boolean = false,
+    val ssvNote: String = ""
+) {
+    fun bannerNetworkEnum(): AdNetworkType = safeEnumValueOf(bannerNetwork, AdNetworkType.ADMOB)
+    fun interstitialNetworkEnum(): AdNetworkType = safeEnumValueOf(interstitialNetwork, AdNetworkType.ADMOB)
+    fun rewardedNetworkEnum(): AdNetworkType = safeEnumValueOf(rewardedNetwork, AdNetworkType.ADMOB)
+}
+
+@Serializable
+data class AdCooldownTier(
+    val id: String = "",
+    val startAdNumber: Long = 1L,
+    val endAdNumber: Long = 3L, // 0 or >= startAdNumber; 0 means open-ended (e.g. 7+)
+    val cooldownSeconds: Long = 30L,
+    val enabled: Boolean = true
 )
+
+@Serializable
+data class AdCooldownConfigPayload(
+    val spinCooldownEnabled: Boolean = true,
+    val spinTiers: List<AdCooldownTier> = defaultSpinTiers(),
+    val watchAdCooldownEnabled: Boolean = true,
+    val watchAdTiers: List<AdCooldownTier> = defaultWatchAdTiers()
+) {
+    companion object {
+        fun defaultSpinTiers(): List<AdCooldownTier> = listOf(
+            AdCooldownTier("spin_t1", 1L, 3L, 15L, true),
+            AdCooldownTier("spin_t2", 4L, 6L, 45L, true),
+            AdCooldownTier("spin_t3", 7L, 0L, 90L, true)
+        )
+
+        fun defaultWatchAdTiers(): List<AdCooldownTier> = listOf(
+            AdCooldownTier("ad_t1", 1L, 3L, 20L, true),
+            AdCooldownTier("ad_t2", 4L, 6L, 60L, true),
+            AdCooldownTier("ad_t3", 7L, 0L, 120L, true)
+        )
+    }
+}
 
 @Serializable
 data class LudoSettingsPayload(
@@ -471,27 +577,231 @@ data class LudoSettingsPayload(
 )
 
 @Serializable
+data class GameContestConfig(
+    val id: String = "",
+    val title: String = "",
+    val mode: String = LudoMode.TWO_PLAYER.name,
+    val entryFeeBcp: Long = 0L,
+    val winningPrizeBcp: Long = 20L,
+    val winningChanceLabel: String = "Balanced",
+    val winnerAdBonusBcp: Long = 10L,
+    val rules: String = "Standard Ludo rules. Capture opponents on non-safe squares and finish all 4 tokens.",
+    val enabled: Boolean = true,
+    val displayOrder: Int = 0
+)
+
+@Serializable
+data class GameContestsPayload(
+    val contests: List<GameContestConfig> = defaultContests()
+) {
+    companion object {
+        fun defaultContests(): List<GameContestConfig> = listOf(
+            GameContestConfig(
+                id = "contest_practice_2p",
+                title = "Starter 2P Sprint",
+                mode = LudoMode.TWO_PLAYER.name,
+                entryFeeBcp = 0L,
+                winningPrizeBcp = 15L,
+                winningChanceLabel = "50% • Easy",
+                winnerAdBonusBcp = 10L,
+                rules = "Free 2-player match. Win 15 BCP Points and watch an optional ad for +10 bonus BCP.",
+                enabled = true,
+                displayOrder = 0
+            ),
+            GameContestConfig(
+                id = "contest_clash_2p",
+                title = "Campus Clash 2P",
+                mode = LudoMode.TWO_PLAYER.name,
+                entryFeeBcp = 10L,
+                winningPrizeBcp = 20L,
+                winningChanceLabel = "50% • Standard",
+                winnerAdBonusBcp = 15L,
+                rules = "Entry 10 BCP Points. Winner takes 20 BCP Points plus optional +15 Winner Ad Bonus.",
+                enabled = true,
+                displayOrder = 1
+            ),
+            GameContestConfig(
+                id = "contest_triple_3p",
+                title = "Triple Cup 3P",
+                mode = LudoMode.THREE_PLAYER.name,
+                entryFeeBcp = 15L,
+                winningPrizeBcp = 40L,
+                winningChanceLabel = "33% • Competitive",
+                winnerAdBonusBcp = 20L,
+                rules = "3 players battle on full board. First to bring all 4 tokens home wins 40 BCP Points.",
+                enabled = true,
+                displayOrder = 2
+            ),
+            GameContestConfig(
+                id = "contest_royal_4p",
+                title = "Grand Quad 4P",
+                mode = LudoMode.FOUR_PLAYER.name,
+                entryFeeBcp = 20L,
+                winningPrizeBcp = 70L,
+                winningChanceLabel = "25% • Pro",
+                winnerAdBonusBcp = 25L,
+                rules = "4-player championship table. Winner claims 70 BCP Points + optional Winner Ad Bonus.",
+                enabled = true,
+                displayOrder = 3
+            )
+        )
+    }
+}
+
+@Serializable
+data class ReferralLevelRule(
+    val level: Int = 1,
+    val rewardBcp: Long = 30L,
+    val enabled: Boolean = true
+)
+
+@Serializable
 data class ReferralSettingsPayload(
     val enabled: Boolean = true,
     val referrerRewardBcp: Long = 30L,
     val refereeRewardBcp: Long = 20L,
     val rewardWithdrawableEligible: Boolean = false,
-    val maxReferralsPerUser: Long = 25L
-)
+    val maxReferralsPerUser: Long = 25L,
+    val multiLevelEnabled: Boolean = true,
+    val levels: List<ReferralLevelRule> = defaultLevels(),
+    val eligibilityRuleNote: String = "New users only. Self-referrals and duplicate claims are blocked."
+) {
+    companion object {
+        fun defaultLevels(): List<ReferralLevelRule> = listOf(
+            ReferralLevelRule(1, 30L, true),
+            ReferralLevelRule(2, 15L, true),
+            ReferralLevelRule(3, 5L, true)
+        )
+    }
+}
 
 @Serializable
 data class RemoveAdsSettingsPayload(
-    val enabled: Boolean = true,
+    val enabled: Boolean = false,
     val unlockCostBcp: Long = 500L,
-    val allowSelfUnlockWithBcp: Boolean = true,
-    val featureDescription: String = "Removes passive Banner & Interstitial ads across BCP Arena. Rewarded Video bonuses remain optional."
+    val allowSelfUnlockWithBcp: Boolean = false,
+    val featureDescription: String = ""
 )
 
 @Serializable
-data class ScratchConfigPayload(
-    val prizes: List<Long> = listOf(5L, 10L, 15L, 20L, 25L, 50L),
-    val revealBeforeClaim: Boolean = true
+data class CmsPageConfig(
+    val pageKey: String = "",
+    val title: String = "",
+    val heading: String = "",
+    val description: String = "",
+    val buttonLabel: String = "",
+    val buttonVisible: Boolean = true,
+    val bannerTitle: String = "",
+    val bannerSubtitle: String = "",
+    val enabled: Boolean = true
 )
+
+@Serializable
+data class CustomCmsPage(
+    val id: String = "",
+    val title: String = "",
+    val heading: String = "",
+    val body: String = "",
+    val buttonLabel: String = "Explore",
+    val targetRoute: String = "earn",
+    val showInNav: Boolean = true,
+    val enabled: Boolean = true,
+    val displayOrder: Int = 0
+)
+
+@Serializable
+data class CmsFaqItem(
+    val id: String = "",
+    val question: String = "",
+    val answer: String = ""
+)
+
+@Serializable
+data class CmsConfigPayload(
+    val pages: Map<String, CmsPageConfig> = defaultPages(),
+    val customPages: List<CustomCmsPage> = emptyList(),
+    val navOrder: List<String> = listOf("home", "earn", "ludo", "wallet", "profile"),
+    val supportEmail: String = "support@bcparena.app",
+    val supportSubtitle: String = "Questions about rewards, contests, or payouts? Send a ticket to our team.",
+    val faqItems: List<CmsFaqItem> = defaultFaqs(),
+    val termsText: String = "BCP Arena is a student rewards and skill-gaming app. Rewarded video ad points are non-withdrawable in-app BCP Points used for contests and platform activities. Verified tasks and eligible bonuses are subject to review and payout rules.",
+    val privacyText: String = "We store your Google profile essentials, BCP Point ledger, task proofs, and contest history securely in Firebase Firestore to prevent fraud and preserve your rewards."
+) {
+    companion object {
+        fun defaultPages(): Map<String, CmsPageConfig> = linkedMapOf(
+            "home" to CmsPageConfig(
+                pageKey = "home",
+                title = "Home",
+                heading = "Student Rewards Hub",
+                description = "Complete daily activities, join Ludo contests, and grow your BCP Points.",
+                buttonLabel = "Claim Rewards",
+                buttonVisible = true,
+                bannerTitle = "Daily Student Highlights",
+                bannerSubtitle = "Check in daily and climb the Game leaderboard",
+                enabled = true
+            ),
+            "earn" to CmsPageConfig(
+                pageKey = "earn",
+                title = "Earn",
+                heading = "Earn BCP Points",
+                description = "Daily Check-in, Scratch Cards, Spin Wheel, and Sponsored Tasks.",
+                buttonLabel = "Start Earning",
+                buttonVisible = true,
+                bannerTitle = "Daily Reward Boosts",
+                bannerSubtitle = "Watch completed ads or finish tasks to grow your wallet",
+                enabled = true
+            ),
+            "ludo" to CmsPageConfig(
+                pageKey = "ludo",
+                title = "Game",
+                heading = "Ludo Game Contests",
+                description = "Pick a contest, challenge classmates or bots, and earn BCP Points.",
+                buttonLabel = "Join Contest",
+                buttonVisible = true,
+                bannerTitle = "Fair Play Tabletop",
+                bannerSubtitle = "Win contests and unlock an optional Winner Ad Bonus",
+                enabled = true
+            ),
+            "wallet" to CmsPageConfig(
+                pageKey = "wallet",
+                title = "Wallet",
+                heading = "Your BCP Wallet",
+                description = "Track your unified BCP Points balance, history, and payout requests.",
+                buttonLabel = "Withdraw",
+                buttonVisible = true,
+                bannerTitle = "Transparent Ledger",
+                bannerSubtitle = "Every reward and match entry is recorded automatically",
+                enabled = true
+            ),
+            "referral" to CmsPageConfig(
+                pageKey = "referral",
+                title = "Referral",
+                heading = "Invite Classmates",
+                description = "Share your code to earn multi-level BCP Points when friends join.",
+                buttonLabel = "Share Code",
+                buttonVisible = true,
+                bannerTitle = "Multi-Level Invites",
+                bannerSubtitle = "Earn Level 1, Level 2, and Level 3 bonuses",
+                enabled = true
+            ),
+            "profile" to CmsPageConfig(
+                pageKey = "profile",
+                title = "Profile",
+                heading = "Student Account",
+                description = "Manage appearance, alerts, help tickets, and legal policies.",
+                buttonLabel = "Open Support",
+                buttonVisible = true,
+                enabled = true
+            )
+        )
+
+        fun defaultFaqs(): List<CmsFaqItem> = listOf(
+            CmsFaqItem("faq1", "How do BCP Points work?", "All rewards, tasks, referrals, and Ludo contests credit into your unified BCP Points balance."),
+            CmsFaqItem("faq2", "Why are some BCP Points non-withdrawable?", "Rewarded video ad points are in-app points for entertainment and Ludo contests, while verified tasks support eligible redemptions."),
+            CmsFaqItem("faq3", "How does Winner Ad Bonus work?", "After winning a Ludo match, you can optionally watch one rewarded video ad to claim extra BCP Points once per match.")
+        )
+    }
+}
 
 @Serializable
 data class AppConfigPayload(
@@ -507,5 +817,3 @@ data class AppConfigPayload(
     val ludoEnabled: Boolean = true,
     val referralsEnabled: Boolean = true
 )
-
-

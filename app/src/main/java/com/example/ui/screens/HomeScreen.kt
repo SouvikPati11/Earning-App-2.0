@@ -24,6 +24,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.CallMade
 import androidx.compose.material.icons.automirrored.filled.CallReceived
+import androidx.compose.material.icons.filled.Article
 import androidx.compose.material.icons.filled.Assignment
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CalendarToday
@@ -58,11 +59,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.core.ArenaBannerAdSlot
 import com.example.core.UiState
+import com.example.core.UnifiedAdsManager
+import com.example.data.model.AdMobSettingsPayload
 import com.example.data.model.Announcement
 import com.example.data.model.AppConfigPayload
 import com.example.data.model.BcpWallet
 import com.example.data.model.Campaign
+import com.example.data.model.CmsPageConfig
+import com.example.data.model.CustomCmsPage
 import com.example.data.model.EarningTask
 import com.example.data.model.LudoMode
 import com.example.data.model.ReferralSettingsPayload
@@ -73,6 +79,7 @@ import com.example.data.model.UserProfile
 import com.example.data.model.WalletTransaction
 import com.example.domain.TaskFilterLogic
 import com.example.ui.components.Arena3dCard
+import com.example.ui.components.Arena3dCompactButton
 import com.example.ui.components.Arena3dIconBadge
 import com.example.ui.components.Arena3dSecondaryButton
 import com.example.ui.components.ArenaRadialRingCanvas
@@ -112,6 +119,10 @@ fun HomeScreen(
     appConfig: AppConfigPayload,
     rewardConfigs: Map<String, RewardConfig>,
     referralSettings: ReferralSettingsPayload = ReferralSettingsPayload(),
+    adMobSettings: AdMobSettingsPayload = AdMobSettingsPayload(),
+    unifiedAdsManager: UnifiedAdsManager? = null,
+    cmsPage: CmsPageConfig = CmsPageConfig(),
+    customPages: List<CustomCmsPage> = emptyList(),
     checkedInToday: Boolean,
     scratchUsedToday: Int,
     spinUsedToday: Int,
@@ -126,6 +137,7 @@ fun HomeScreen(
     onStartLocalPassAndPlay: (LudoMode) -> Unit,
     onNavigateWallet: () -> Unit,
     onNavigateNotifications: () -> Unit,
+    onOpenCustomPage: (String) -> Unit = {},
     onQuickCheckin: () -> Unit
 ) {
     val profile = (profileState as? UiState.Success)?.data
@@ -154,7 +166,7 @@ fun HomeScreen(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp)
     ) {
-        // 3D Welcome Header
+        // Welcome Header
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -247,10 +259,10 @@ fun HomeScreen(
             }
         }
 
-        // 3D Metallic BCP Wallet Vault Card
+        // Unified BCP Wallet Hero Card
         item {
             if (walletState is UiState.Loading) {
-                ShimmerPlaceholder(height = 220.dp, cornerRadius = 28.dp)
+                ShimmerPlaceholder(height = 200.dp, cornerRadius = 28.dp)
             } else {
                 BcpWalletHeroCard(
                     wallet = wallet,
@@ -261,7 +273,7 @@ fun HomeScreen(
             }
         }
 
-        // Asymmetric 3D Bento Row: Daily Quest Ring + Invite & Earn Referral Card
+        // Asymmetric Bento Row: Daily Quest Ring + Invite & Earn Referral Card
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -389,18 +401,21 @@ fun HomeScreen(
             }
         }
 
-        // 3D Extruded Quick Launch Grid (6 Core Modules)
+        // Quick Launch Grid (6 Core Modules)
         item {
             val scratchLimit = rewardConfigs["scratch_card"]?.dailyLimit ?: 3L
             val spinLimit = rewardConfigs["spin_wheel"]?.dailyLimit ?: 3L
-            SectionHeader(title = "Daily Earning Hub", subtitle = "Consistent student rewards across all modules")
+            SectionHeader(
+                title = cmsPage.heading.ifBlank { "Daily Earning Hub" },
+                subtitle = cmsPage.description.ifBlank { "Complete daily activities and play contests to earn BCP Points" }
+            )
             Spacer(Modifier.height(10.dp))
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    QuickAction3dTile(
+                    QuickActionTile(
                         icon = if (checkedInToday) Icons.Filled.CheckCircle else Icons.Filled.CalendarToday,
                         label = if (checkedInToday) "Checked In" else "Check-In",
                         badge = when {
@@ -413,7 +428,7 @@ fun HomeScreen(
                         modifier = Modifier.weight(1f).testTag("home_checkin_tile"),
                         onClick = { if (checkedInToday) onNavigateEarnTab(EarnTab.CHECKIN) else onQuickCheckin() }
                     )
-                    QuickAction3dTile(
+                    QuickActionTile(
                         icon = Icons.Filled.TouchApp,
                         label = "Scratch",
                         badge = if (!appConfig.scratchEnabled) "Paused" else "$scratchUsedToday/$scratchLimit used",
@@ -421,7 +436,7 @@ fun HomeScreen(
                         modifier = Modifier.weight(1f).testTag("home_scratch_tile"),
                         onClick = { onNavigateEarnTab(EarnTab.SCRATCH) }
                     )
-                    QuickAction3dTile(
+                    QuickActionTile(
                         icon = Icons.Filled.AutoAwesome,
                         label = "Spin Wheel",
                         badge = if (!appConfig.spinEnabled) "Paused" else "$spinUsedToday/$spinLimit spun",
@@ -434,7 +449,7 @@ fun HomeScreen(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    QuickAction3dTile(
+                    QuickActionTile(
                         icon = Icons.Filled.Assignment,
                         label = "Tasks",
                         badge = if (!appConfig.tasksEnabled) "Paused" else "${openTasks.size} open",
@@ -442,7 +457,7 @@ fun HomeScreen(
                         modifier = Modifier.weight(1f).testTag("home_tasks_tile"),
                         onClick = onNavigateTasks
                     )
-                    QuickAction3dTile(
+                    QuickActionTile(
                         icon = Icons.Filled.OndemandVideo,
                         label = "Watch Ads",
                         badge = if (!appConfig.adsEnabled) "Paused" else "$adsWatchedToday watched",
@@ -450,14 +465,64 @@ fun HomeScreen(
                         modifier = Modifier.weight(1f).testTag("home_ads_tile"),
                         onClick = { onNavigateEarnTab(EarnTab.WATCH_AD) }
                     )
-                    QuickAction3dTile(
+                    QuickActionTile(
                         icon = Icons.Filled.Casino,
-                        label = "Ludo 3D",
-                        badge = "${formatBcp(wallet.gamePointsBalance)} GP",
+                        label = "Game",
+                        badge = if (!appConfig.ludoEnabled) "Paused" else "Play & Win",
                         accent = GamePointsTeal,
                         modifier = Modifier.weight(1f).testTag("home_ludo_tile"),
                         onClick = onNavigateLudo
                     )
+                }
+            }
+        }
+
+        // Admin-created Custom CMS Pages quick-access carousel
+        val visibleCustomPages = customPages.filter { it.enabled && it.showInNav }
+        if (visibleCustomPages.isNotEmpty()) {
+            item {
+                SectionHeader(title = "Explore Highlights", subtitle = "Guides, updates & campus events")
+                Spacer(Modifier.height(10.dp))
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    items(visibleCustomPages, key = { it.id }) { page ->
+                        Arena3dCard(
+                            modifier = Modifier
+                                .width(236.dp)
+                                .testTag("home_custom_page_${page.id}"),
+                            cornerRadius = 18.dp,
+                            elevation = 4.dp,
+                            accentColor = MaterialTheme.colorScheme.primary,
+                            contentPadding = PaddingValues(14.dp),
+                            onClick = { onOpenCustomPage(page.id) }
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Arena3dIconBadge(
+                                    icon = Icons.Filled.Article,
+                                    accent = MaterialTheme.colorScheme.primary,
+                                    size = 36.dp,
+                                    iconSize = 18.dp
+                                )
+                                Spacer(Modifier.width(10.dp))
+                                Text(
+                                    text = page.title,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            if (page.heading.isNotBlank()) {
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    text = page.heading,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -509,7 +574,7 @@ fun HomeScreen(
             }
         }
 
-        // 3D Ludo Contest Hero Banner + Quick Modes
+        // Ludo Game Contest Hero Banner + Quick Modes
         item {
             Arena3dCard(
                 cornerRadius = 24.dp,
@@ -526,7 +591,7 @@ fun HomeScreen(
                 ) {
                     Image(
                         painter = painterResource(id = R.drawable.img_ludo_contest_3d_1796726237105),
-                        contentDescription = "3D Ludo Contest Arena",
+                        contentDescription = "Ludo Game Contests",
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
                     )
@@ -554,12 +619,12 @@ fun HomeScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             StatusPill(
-                                text = "CONTESTS • AI • PASS & PLAY",
+                                text = "CONTESTS • BOT • PASS & PLAY",
                                 containerColor = EmeraldBright.copy(alpha = 0.28f),
                                 contentColor = Color.White
                             )
                             StatusPill(
-                                text = "${formatBcp(wallet.gamePointsBalance)} GP",
+                                text = "${formatBcp(wallet.totalBalance)} BCP",
                                 containerColor = GamePointsTeal,
                                 contentColor = Color.White
                             )
@@ -571,20 +636,20 @@ fun HomeScreen(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "3D Ludo Arena",
+                                    text = cmsPage.bannerTitle.ifBlank { "Ludo Game" },
                                     style = MaterialTheme.typography.headlineMedium,
                                     color = Color.White,
                                     fontWeight = FontWeight.Bold
                                 )
                                 Text(
-                                    text = "Play Game Points contests or free practice vs AI.",
+                                    text = cmsPage.bannerSubtitle.ifBlank { "Join BCP Point contests or practice vs AI bots." },
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = VaultTextLight
                                 )
                             }
                             Icon(
                                 imageVector = Icons.Filled.PlayCircle,
-                                contentDescription = "Open Ludo",
+                                contentDescription = "Open Game",
                                 tint = GoldAccent,
                                 modifier = Modifier.size(42.dp)
                             )
@@ -599,7 +664,7 @@ fun HomeScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Arena3dSecondaryButton(
-                        text = "Play vs AI",
+                        text = "Play vs Bot",
                         icon = Icons.Filled.SmartToy,
                         onClick = {
                             onStartLocalPractice(LudoMode.TWO_PLAYER)
@@ -687,8 +752,8 @@ fun HomeScreen(
         item {
             SectionHeader(
                 title = "Recent Activity",
-                subtitle = "Latest audited BCP & Game Points entries",
-                actionText = "Full Ledger",
+                subtitle = "Latest audited BCP Points entries",
+                actionText = "View All",
                 onActionClick = onNavigateWallet
             )
         }
@@ -697,14 +762,13 @@ fun HomeScreen(
             item {
                 EmptyStateCard(
                     title = "Your Ledger Is Fresh",
-                    message = "Claim your Daily Check-in or play a Scratch Card to create your first auditable ledger entry.",
+                    message = "Claim your Daily Check-in or play a Scratch Card to create your first ledger entry.",
                     showArtwork = true
                 )
             }
         } else {
             items(recentTx, key = { it.id }) { tx ->
                 val isDebit = tx.type.contains("DEBIT") || tx.type.contains("RESERVE") || tx.type.contains("ENTRY") || tx.type == "REVERSAL"
-                val unit = if (tx.currencyBucket == "GAME_POINTS") "GP" else "BCP"
                 Arena3dCard(
                     cornerRadius = 18.dp,
                     elevation = 3.dp,
@@ -729,9 +793,9 @@ fun HomeScreen(
                             )
                         }
                         Text(
-                            text = "${if (isDebit) "-" else "+"}${formatBcp(tx.amount)} $unit",
+                            text = "${if (isDebit) "-" else "+"}${formatBcp(tx.amount)} BCP",
                             style = MaterialTheme.typography.labelLarge,
-                            color = if (isDebit) MaterialTheme.colorScheme.error else if (unit == "GP") GamePointsTeal else EmeraldPrimary,
+                            color = if (isDebit) MaterialTheme.colorScheme.error else EmeraldPrimary,
                             fontWeight = FontWeight.Bold
                         )
                     }
@@ -741,15 +805,26 @@ fun HomeScreen(
 
         item {
             StudentTipBanner(
-                title = "Smart Student Tip",
-                tip = "Approved Tasks grow withdrawal-eligible BCP, Daily Starter GP lets you enter Ludo Contests free every day, and Referral invites build bonus rewards."
+                title = "Student Tip",
+                tip = "Completed tasks, daily rewards, and Ludo contest wins all grow your unified BCP Points balance."
             )
+        }
+
+        if (unifiedAdsManager != null && appConfig.adsEnabled && adMobSettings.adsEnabled && adMobSettings.bannerEnabled && adMobSettings.homeBannerEnabled) {
+            item {
+                ArenaBannerAdSlot(
+                    settings = adMobSettings,
+                    unifiedAdsManager = unifiedAdsManager,
+                    placementTag = "home_banner",
+                    modifier = Modifier.testTag("home_banner_ad")
+                )
+            }
         }
     }
 }
 
 @Composable
-private fun QuickAction3dTile(
+private fun QuickActionTile(
     icon: ImageVector,
     label: String,
     badge: String,

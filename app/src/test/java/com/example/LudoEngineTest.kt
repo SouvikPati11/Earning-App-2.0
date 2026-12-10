@@ -41,8 +41,6 @@ class LudoEngineTest {
     @Test
     fun `capturing opponent on non-safe tile returns opponent token to yard`() {
         val players = listOf("u1", "u2")
-        // In 2P mode seats are 0 and 2. Seat 2 step 0 -> global 26.
-        // Seat 0 step 27 -> global 27. Seat 2 step 1 -> global 27 (not safe!).
         val tokens = mapOf(
             "u1" to listOf(27, LudoEngine.YARD, LudoEngine.YARD, LudoEngine.YARD),
             "u2" to listOf(0, LudoEngine.YARD, LudoEngine.YARD, LudoEngine.YARD)
@@ -62,14 +60,12 @@ class LudoEngineTest {
         assertEquals("u1", outcome.capturedUserId)
         assertEquals(0, outcome.capturedTokenIndex)
         assertEquals(LudoEngine.YARD, outcome.updatedTokens["u1"]?.get(0))
-        assertEquals(1, outcome.nextTurnIndex) // u2 gets extra turn on capture
+        assertEquals(1, outcome.nextTurnIndex)
     }
 
     @Test
     fun `safe star tiles protect opponent tokens from capture`() {
         val players = listOf("u1", "u2")
-        // Global index 34 is a safe star! For seat 2 (offset 26), step 8 = global 34.
-        // For seat 0 (offset 0), step 34 = global 34.
         val tokens = mapOf(
             "u1" to listOf(34, LudoEngine.YARD, LudoEngine.YARD, LudoEngine.YARD),
             "u2" to listOf(5, LudoEngine.YARD, LudoEngine.YARD, LudoEngine.YARD)
@@ -111,5 +107,22 @@ class LudoEngineTest {
         assertTrue(winOutcome.reachedHome)
         assertTrue(winOutcome.playerWon)
         assertNotNull(LudoEngine.encodeTokens(winOutcome.updatedTokens))
+    }
+
+    @Test
+    fun `grid coordinates keep all yard, track, home column, and goal tokens cleanly inside 15x15 board`() {
+        for (seat in 0..3) {
+            for (tokenIdx in 0..3) {
+                val (yx, yy) = LudoEngine.gridCoordinate(seat, LudoEngine.YARD, tokenIdx)
+                assertTrue(yx in 0.5f..14.0f && yy in 0.5f..14.0f)
+
+                val (gx, gy) = LudoEngine.gridCoordinate(seat, LudoEngine.HOME_GOAL, tokenIdx)
+                assertTrue(gx in 5.5f..8.5f && gy in 5.5f..8.5f)
+            }
+            for (step in 0..55) {
+                val (tx, ty) = LudoEngine.gridCoordinate(seat, step, 0)
+                assertTrue(tx in 0f..14f && ty in 0f..14f)
+            }
+        }
     }
 }
