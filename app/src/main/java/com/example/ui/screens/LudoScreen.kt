@@ -3,7 +3,6 @@ package com.example.ui.screens
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,11 +25,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.EmojiEvents
-import androidx.compose.material.icons.filled.Group
-import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.OndemandVideo
-import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.Vibration
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -46,7 +42,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -65,7 +60,6 @@ import com.example.data.model.GameContestConfig
 import com.example.data.model.LeaderboardEntry
 import com.example.data.model.LudoMatchRecord
 import com.example.data.model.LudoMode
-import com.example.data.model.LudoRoom
 import com.example.data.model.LudoSettingsPayload
 import com.example.ludo.LudoBoardView
 import com.example.ui.components.Arena3dCard
@@ -74,7 +68,6 @@ import com.example.ui.components.Arena3dDialog
 import com.example.ui.components.Arena3dIconBadge
 import com.example.ui.components.Arena3dPillTab
 import com.example.ui.components.Arena3dSecondaryButton
-import com.example.ui.components.Arena3dTextField
 import com.example.ui.components.ArenaOverlayChipBox
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.SectionHeader
@@ -90,12 +83,11 @@ import com.example.ui.theme.GamePointsTealBright
 import com.example.ui.theme.GoldAccent
 import com.example.ui.theme.GoldDeepLight
 import com.example.ui.theme.GoldSkirt
-import com.example.ui.theme.IndigoAccent
 import com.example.ui.theme.WalletNavyStart
 import com.example.ui.viewmodel.LocalLudoState
 
 private enum class LudoTab(val label: String) {
-    CONTESTS("Contests & Play"),
+    CONTESTS("Contests"),
     HISTORY("Match History"),
     LEADERBOARD("Leaderboard")
 }
@@ -108,8 +100,6 @@ fun LudoScreen(
     contests: List<GameContestConfig> = emptyList(),
     ludoEnabled: Boolean = true,
     bcpBalance: Long = 0L,
-    publicRooms: List<LudoRoom>,
-    myRooms: List<LudoRoom>,
     matchHistory: List<LudoMatchRecord>,
     leaderboard: List<LeaderboardEntry>,
     localLudo: LocalLudoState,
@@ -121,11 +111,6 @@ fun LudoScreen(
     onToggleSound: (Boolean) -> Unit,
     onToggleHaptics: (Boolean) -> Unit,
     onStartContestMatch: (GameContestConfig) -> Unit = {},
-    onJoinByCode: (String, (String) -> Unit) -> Unit,
-    onJoinPublicRoom: (LudoRoom, (String) -> Unit) -> Unit,
-    onOpenOnlineRoom: (String) -> Unit,
-    onStartLocalPractice: (LudoMode) -> Unit,
-    onStartLocalMultiplayer: (LudoMode) -> Unit,
     onRollLocalDice: () -> Unit,
     onMoveLocalToken: (Int) -> Unit,
     onClaimLocalWinnerAdBonus: (AdNetworkType, String, String) -> Unit = { _, _, _ -> },
@@ -135,7 +120,6 @@ fun LudoScreen(
     val context = LocalContext.current
     var selectedTab by remember { mutableStateOf(LudoTab.CONTESTS) }
     var selectedContestRules by remember { mutableStateOf<GameContestConfig?>(null) }
-    var joinCode by remember { mutableStateOf("") }
 
     if (localLudo.active) {
         BackHandler { onExitLocalPractice() }
@@ -171,17 +155,15 @@ fun LudoScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = localLudo.contestTitle.ifBlank {
-                                if (localLudo.isPassAndPlay) "Pass & Play Ludo" else "Play vs Bot"
-                            },
+                            text = localLudo.contestTitle.ifBlank { "Ludo Contest" },
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold
                         )
                         StatusPill(
-                            text = when {
-                                localLudo.isPassAndPlay -> "PASS & PLAY (${localLudo.mode.label})"
-                                localLudo.entryFeeBcp > 0L -> "CONTEST (${localLudo.entryFeeBcp} BCP -> ${localLudo.rewardBcp} BCP)"
-                                else -> "VS BOT (${localLudo.mode.label})"
+                            text = if (localLudo.entryFeeBcp > 0L) {
+                                "CONTEST (${localLudo.entryFeeBcp} BCP -> ${localLudo.rewardBcp} BCP)"
+                            } else {
+                                "FREE CONTEST (${localLudo.mode.label})"
                             },
                             containerColor = MaterialTheme.colorScheme.secondaryContainer,
                             contentColor = MaterialTheme.colorScheme.onSecondaryContainer
@@ -327,9 +309,7 @@ fun LudoScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(166.dp)
-                    .shadow(10.dp, RoundedCornerShape(24.dp))
                     .clip(RoundedCornerShape(24.dp))
-                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(24.dp))
             ) {
                 Image(
                     painter = painterResource(id = R.drawable.img_ludo_contest_3d_1796726237105),
@@ -359,7 +339,7 @@ fun LudoScreen(
                     ) {
                         ArenaOverlayChipBox {
                             Text(
-                                text = if (ludoSettings.contestModeEnabled) "CONTESTS • BOT • PASS & PLAY" else "FREE PLAY & ONLINE",
+                                text = if (ludoSettings.contestModeEnabled) "CONTESTS" else "LUDO ARENA",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = GamePointsTealBright,
                                 fontWeight = FontWeight.Bold
@@ -380,7 +360,7 @@ fun LudoScreen(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = cmsPage.description.ifBlank { "Play contests or practice matches to win BCP." },
+                            text = cmsPage.description.ifBlank { "Join Ludo contests to win BCP Points." },
                             style = MaterialTheme.typography.bodySmall,
                             color = Color.White.copy(alpha = 0.85f)
                         )
@@ -397,7 +377,7 @@ fun LudoScreen(
                     contentPadding = PaddingValues(14.dp)
                 ) {
                     Text(
-                        text = "Online contests are paused by Admin. Local Pass & Play and Bot practice remain active.",
+                        text = "Ludo contests are temporarily paused by Admin.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSecondaryContainer
                     )
@@ -420,7 +400,14 @@ fun LudoScreen(
 
         when (selectedTab) {
             LudoTab.CONTESTS -> {
-                if (contests.isNotEmpty()) {
+                if (contests.isEmpty()) {
+                    item {
+                        EmptyStateCard(
+                            title = "No Active Contests",
+                            message = "New Ludo contests will appear here as soon as they are published by Admin."
+                        )
+                    }
+                } else {
                     item {
                         SectionHeader(
                             title = "Ludo Contests",
@@ -505,8 +492,8 @@ fun LudoScreen(
                             }
                             Spacer(Modifier.height(12.dp))
                             Tactile3dButton(
-                                text = "Play vs Bot",
-                                icon = Icons.Filled.SmartToy,
+                                text = "Join Contest",
+                                icon = Icons.Filled.EmojiEvents,
                                 onClick = { onStartContestMatch(contest) },
                                 enabled = ludoEnabled,
                                 containerColor = MaterialTheme.colorScheme.primary,
@@ -517,186 +504,6 @@ fun LudoScreen(
                                     .testTag("contest_bot_${contest.id}")
                             )
                         }
-                    }
-                }
-
-                // Join Online Room by Code
-                item {
-                    Arena3dCard(
-                        accentColor = MaterialTheme.colorScheme.primary,
-                        contentPadding = PaddingValues(16.dp)
-                    ) {
-                        Text("Join Online Room", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                        Spacer(Modifier.height(10.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Arena3dTextField(
-                                value = joinCode,
-                                onValueChange = { joinCode = it.uppercase().take(8) },
-                                label = "Room Code",
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("ludo_join_code_input")
-                            )
-                            Arena3dCompactButton(
-                                text = "Join",
-                                onClick = { onJoinByCode(joinCode, onOpenOnlineRoom) },
-                                enabled = ludoEnabled && joinCode.length >= 4,
-                                modifier = Modifier.testTag("ludo_join_code_button")
-                            )
-                        }
-                    }
-                }
-
-                // Local Pass & Play
-                item {
-                    Arena3dCard(
-                        accentColor = IndigoAccent,
-                        contentPadding = PaddingValues(16.dp)
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Arena3dIconBadge(
-                                icon = Icons.Filled.Groups,
-                                accent = IndigoAccent,
-                                contentDescription = "Pass and Play"
-                            )
-                            Spacer(Modifier.width(12.dp))
-                            Column {
-                                Text("Pass & Play", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                                Text(
-                                    "2, 3, or 4 players on one device.",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                        Spacer(Modifier.height(10.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            if (ludoSettings.twoPlayerEnabled) {
-                                Arena3dSecondaryButton(
-                                    text = "2P Friends",
-                                    onClick = { onStartLocalMultiplayer(LudoMode.TWO_PLAYER) },
-                                    accentColor = IndigoAccent,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .testTag("ludo_pass_play_2p")
-                                )
-                            }
-                            if (ludoSettings.threePlayerEnabled) {
-                                Arena3dSecondaryButton(
-                                    text = "3P Friends",
-                                    onClick = { onStartLocalMultiplayer(LudoMode.THREE_PLAYER) },
-                                    accentColor = IndigoAccent,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .testTag("ludo_pass_play_3p")
-                                )
-                            }
-                            if (ludoSettings.fourPlayerEnabled) {
-                                Arena3dSecondaryButton(
-                                    text = "4P Friends",
-                                    onClick = { onStartLocalMultiplayer(LudoMode.FOUR_PLAYER) },
-                                    accentColor = IndigoAccent,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .testTag("ludo_pass_play_4p")
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // Play vs Bot Free Practice
-                item {
-                    Arena3dCard(
-                        accentColor = GoldAccent,
-                        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.48f),
-                        contentPadding = PaddingValues(16.dp)
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Arena3dIconBadge(
-                                icon = Icons.Filled.SmartToy,
-                                accent = GoldAccent,
-                                contentDescription = "Bot Practice"
-                            )
-                            Spacer(Modifier.width(12.dp))
-                            Column {
-                                Text("Play vs Bot", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                                Text(
-                                    "Free offline practice against bots.",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                        Spacer(Modifier.height(10.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            if (ludoSettings.twoPlayerEnabled) {
-                                Arena3dSecondaryButton(
-                                    text = "2P Bot",
-                                    onClick = { onStartLocalPractice(LudoMode.TWO_PLAYER) },
-                                    accentColor = GoldAccent,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .testTag("ludo_local_2p")
-                                )
-                            }
-                            if (ludoSettings.threePlayerEnabled) {
-                                Arena3dSecondaryButton(
-                                    text = "3P Bot",
-                                    onClick = { onStartLocalPractice(LudoMode.THREE_PLAYER) },
-                                    accentColor = GoldAccent,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .testTag("ludo_local_3p")
-                                )
-                            }
-                            if (ludoSettings.fourPlayerEnabled) {
-                                Arena3dSecondaryButton(
-                                    text = "4P Bot",
-                                    onClick = { onStartLocalPractice(LudoMode.FOUR_PLAYER) },
-                                    accentColor = GoldAccent,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .testTag("ludo_local_4p")
-                                )
-                            }
-                        }
-                    }
-                }
-
-                if (myRooms.isNotEmpty()) {
-                    item { SectionHeader(title = "My Rooms", subtitle = "Reconnect to active or waiting rooms") }
-                    items(myRooms.take(5), key = { it.id }) { room ->
-                        RoomCard(
-                            room = room,
-                            isMember = currentUserId in room.playerUids,
-                            onAction = { onOpenOnlineRoom(room.id) }
-                        )
-                    }
-                }
-
-                item { SectionHeader(title = "Public Rooms", subtitle = "Join active matches") }
-                if (publicRooms.isEmpty()) {
-                    item {
-                        EmptyStateCard(
-                            title = "No Public Rooms Waiting",
-                            message = "Join a room by code above, or start Pass & Play / Bot practice."
-                        )
-                    }
-                } else {
-                    items(publicRooms, key = { it.id }) { room ->
-                        RoomCard(
-                            room = room,
-                            isMember = currentUserId in room.playerUids,
-                            onAction = {
-                                if (currentUserId in room.playerUids) onOpenOnlineRoom(room.id)
-                                else onJoinPublicRoom(room, onOpenOnlineRoom)
-                            }
-                        )
                     }
                 }
             }
@@ -812,56 +619,6 @@ fun LudoScreen(
                 text = "Entry: ${c.entryFeeBcp} BCP • Winner Prize: ${c.winningPrizeBcp} BCP • Optional Winner Ad Bonus: +${c.winnerAdBonusBcp} BCP",
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.primary
-            )
-        }
-    }
-}
-
-@Composable
-private fun RoomCard(
-    room: LudoRoom,
-    isMember: Boolean,
-    onAction: () -> Unit
-) {
-    val mode = LudoMode.entries.firstOrNull { it.name == room.mode } ?: LudoMode.TWO_PLAYER
-    Arena3dCard(
-        accentColor = if (room.freePlay) MaterialTheme.colorScheme.primary else GamePointsTeal,
-        contentPadding = PaddingValues(14.dp),
-        onClick = onAction
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                Arena3dIconBadge(
-                    icon = Icons.Filled.Group,
-                    accent = if (room.freePlay) MaterialTheme.colorScheme.primary else GamePointsTeal,
-                    contentDescription = null
-                )
-                Spacer(Modifier.width(10.dp))
-                Column {
-                    Text(
-                        text = if (room.contestTitle.isNotBlank()) "${room.contestTitle} (${room.roomCode})" else "Room ${room.roomCode} (${mode.label})",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Text(
-                        text = if (room.freePlay || room.entryFeeBcp <= 0L) {
-                            "${room.playerUids.size}/${mode.playerCount} Players • Free-Play (0 BCP)"
-                        } else {
-                            "${room.playerUids.size}/${mode.playerCount} Players • Entry ${room.entryFeeBcp} BCP -> Win ${room.rewardBcp} BCP"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (room.freePlay) MaterialTheme.colorScheme.onSurfaceVariant else GamePointsTeal
-                    )
-                }
-            }
-            Arena3dCompactButton(
-                text = if (isMember) "Open" else "Join",
-                onClick = onAction,
-                containerColor = if (room.freePlay) MaterialTheme.colorScheme.primary else GamePointsTeal
             )
         }
     }

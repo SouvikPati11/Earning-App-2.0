@@ -14,7 +14,10 @@ import com.example.data.model.SpinSegment
 import com.example.data.model.SubmissionStatus
 import com.example.data.model.TaskLifecycleStatus
 import com.example.data.model.TaskSubmission
+import com.example.data.model.TaskVerificationMode
 import com.example.data.model.TransactionSource
+import com.example.data.model.WithdrawalMethod
+import com.example.data.model.WithdrawalSystemStatus
 import com.example.domain.AdCooldownPolicy
 import com.example.domain.AdGatePolicy
 import com.example.domain.GamePointsPolicy
@@ -23,6 +26,7 @@ import com.example.domain.RewardEngineLogic
 import com.example.domain.SpinWheelPolicy
 import com.example.domain.TaskFilterLogic
 import com.example.domain.WalletLedgerPolicy
+import com.example.domain.WithdrawalPolicy
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -177,20 +181,25 @@ class RewardSystemAndPolicyTest {
     }
 
     @Test
-    fun `tiered ad cooldown policy validates ranges and picks correct cooldown seconds`() {
+    fun `tiered ad cooldown policy validates ranges, cooldown seconds, and tier reward bcp`() {
         val tiers = listOf(
-            AdCooldownTier("t1", 1L, 3L, 15L, true),
-            AdCooldownTier("t2", 4L, 6L, 45L, true),
-            AdCooldownTier("t3", 7L, 0L, 90L, true)
+            AdCooldownTier("t1", 1L, 3L, 20L, 15L, true),
+            AdCooldownTier("t2", 4L, 6L, 15L, 45L, true),
+            AdCooldownTier("t3", 7L, 0L, 10L, 90L, true)
         )
         assertTrue(AdCooldownPolicy.validateTiers(tiers).isSuccess)
-        assertTrue(AdCooldownPolicy.validateTiers(listOf(AdCooldownTier("bad", 5L, 2L, 30L, true))).isFailure)
+        assertTrue(AdCooldownPolicy.validateTiers(listOf(AdCooldownTier("bad", 5L, 2L, 10L, 30L, true))).isFailure)
 
         assertEquals(15L, AdCooldownPolicy.cooldownSecondsForAdNumber(1L, true, tiers))
         assertEquals(45L, AdCooldownPolicy.cooldownSecondsForAdNumber(5L, true, tiers))
         assertEquals(90L, AdCooldownPolicy.cooldownSecondsForAdNumber(9L, true, tiers))
         assertEquals(0L, AdCooldownPolicy.cooldownSecondsForAdNumber(2L, false, tiers))
         assertEquals("01m 30s", AdCooldownPolicy.formatCooldownSeconds(90L))
+
+        assertEquals(20L, AdCooldownPolicy.rewardBcpForAdNumber(2L, tiers, 5L))
+        assertEquals(15L, AdCooldownPolicy.rewardBcpForAdNumber(4L, tiers, 5L))
+        assertEquals(10L, AdCooldownPolicy.rewardBcpForAdNumber(8L, tiers, 5L))
+        assertEquals(5L, AdCooldownPolicy.rewardBcpForAdNumber(1L, emptyList(), 5L))
     }
 
     @Test
@@ -202,5 +211,71 @@ class RewardSystemAndPolicyTest {
 
         assertTrue(AdGatePolicy.canWatchRewardedAd(true, 5L, 2, 10L, 10).isFailure)
         assertTrue(AdGatePolicy.canWatchRewardedAd(true, 5L, 2, 10L, 5).isSuccess)
+    }
+
+    @Test
+    fun `task verification modes validate automatic and manual screenshot or text proofs`() {
+        val autoTask = EarningTask(
+            id = "auto1",
+            title = "Instant Task",
+            verificationMode = TaskVerificationMode.AUTOMATIC.name
+        )
+        assertTrue(TaskFilterLogic.validateSubmissionInputs(autoTask, "", "").isSuccess)
+
+        val screenshotTask = EarningTask(
+            id = "man1",
+            title = "Upload Proof",
+            verificationMode = TaskVerificationMode.MANUAL.name,
+            requiresScreenshot = true,
+            requiresText = false
+        )
+        assertTrue(TaskFilterLogic.validateSubmissionInputs(screenshotTask, "", "").isFailure)
+        assertTrue(TaskFilterLogic.validateSubmissionInputs(screenshotTask, "", "data:image/jpeg;base64,abc").isSuccess)
+
+        val bothTask = EarningTask(
+            id = "man2",
+            title = "Full Proof",
+            verificationMode = TaskVerificationMode.MANUAL.name,
+            requiresScreenshot = true,
+            requiresText = true
+        )
+        assertTrue(TaskFilterLogic.validateSubmissionInputs(bothTask, "done", "").isFailure)
+        assertTrue(TaskFilterLogic.validateSubmissionInputs(bothTask, "done", "data:image/jpeg;base64,abc").isSuccess)
+    }
+
+    @Test
+    fun `withdrawal policy computes breakdown, gift card bcp target, and validates upi imps gift card details`() {
+        val bd = WithdrawalPolicy.calculateBreakdown(1000L, 0.10, 2.0, "INR")
+        assertEquals(1000L, bd.requiredBcp)
+        assertEquals(20L, bd.feeBcp)
+        assertEquals(980L, bd.netBcp)
+        assertEquals(98.0, bd.finalPayable, 0.01)
+
+        val requiredGiftBcp = WithdrawalPolicy.requiredBcpForFiatTarget(100L, 0.10, 0.0)
+        assertEquals(1000L, requiredGiftBcp)
+
+        assertTrue(
+            WithdrawalPolicy.validateAndFormatDetails(
+                WithdrawalMethod.UPI, "", "Asha", "asha@upi", "", "", "", "", null, "INR", ""
+            ).isSuccess
+        )
+        assertTrue(
+            WithdrawalPolicy.validateAndFormatDetails(
+                WithdrawalMethod.UPI, "", "Asha", "invalid", "", "", "", "", null, "INR", ""
+            ).isFailure
+        )
+        assertTrue(
+            WithdrawalPolicy.validateAndFormatDetails(
+                WithdrawalMethod.IMPS, "", "", "", "Asha", "SBI", "1234567890", "SBIN0001234", null, "INR", ""
+            ).isSuccess
+        )
+        assertTrue(
+            WithdrawalPolicy.validateAndFormatDetails(
+                WithdrawalMethod.GIFT_CARD, "", "", "", "", "", "", "", 100L, "INR", "student@bcp.app"
+            ).isSuccess
+        )
+        assertEquals("Active", WithdrawalSystemStatus.ACTIVE.label)
+        assertEquals("Hold", WithdrawalSystemStatus.HOLD.label)
+        assertEquals("Deactivated", WithdrawalSystemStatus.DEACTIVATED.label)
     }
 }

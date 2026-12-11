@@ -39,6 +39,7 @@ import com.example.data.model.ScratchConfigPayload
 import com.example.data.model.ScratchSession
 import com.example.data.model.SpinSegment
 import com.example.data.model.SpinSession
+import com.example.data.model.SubmissionStatus
 import com.example.data.model.SupportRequest
 import com.example.data.model.TaskSubmission
 import com.example.data.model.TransactionSource
@@ -379,6 +380,7 @@ class MainViewModel(
     fun remainingCooldownSeconds(featureKey: String, nowLocalMillis: Long = System.currentTimeMillis()): Long {
         val record = adCooldowns.value[featureKey] ?: return 0L
         val enabled = when (featureKey) {
+            "scratch" -> adCooldownConfig.value.scratchCooldownEnabled
             "spin" -> adCooldownConfig.value.spinCooldownEnabled
             "watch_ad" -> adCooldownConfig.value.watchAdCooldownEnabled
             else -> false
@@ -511,6 +513,8 @@ class MainViewModel(
                 todayCount = count,
                 totalCount = scratchSessions.value.size,
                 verifiedAdClaimId = verifiedAdClaimId,
+                cooldownConfig = adCooldownConfig.value,
+                currentScratchCooldown = adCooldowns.value["scratch"],
                 serverClockOffsetMillis = _serverClockOffsetMillis.value
             )
             res.onSuccess {
@@ -525,6 +529,7 @@ class MainViewModel(
 
     fun playSpinWheel(
         verifiedAdClaimId: String? = null,
+        preferredSegmentIndex: Int? = null,
         onResult: (Result<SpinSession>) -> Unit
     ) = viewModelScope.launch {
         if (!appConfig.value.spinEnabled) {
@@ -543,6 +548,7 @@ class MainViewModel(
                 todayCount = count,
                 totalCount = spinSessions.value.size,
                 verifiedAdClaimId = verifiedAdClaimId,
+                preferredSegmentIndex = preferredSegmentIndex,
                 cooldownConfig = adCooldownConfig.value,
                 currentSpinCooldown = adCooldowns.value["spin"],
                 serverClockOffsetMillis = _serverClockOffsetMillis.value
@@ -659,8 +665,13 @@ class MainViewModel(
         if (!acquireActionLock("task_${task.id}")) return@launch
         try {
             earningRepo.submitTask(currentUserId, task, mySubmissions.value, answer, referenceNumber, proofUrl)
-                .onSuccess {
-                    emitMessage("Task submitted for admin review!")
+                .onSuccess { status ->
+                    if (status == SubmissionStatus.APPROVED) {
+                        walletRepo.fetchWalletSnapshot(currentUserId)
+                        emitMessage("Task verified! +${task.rewardBcp} BCP Points credited!")
+                    } else {
+                        emitMessage("Task submitted for admin review!")
+                    }
                     onDone()
                 }
                 .onFailure { emitMessage(it.localizedMessage ?: "Submission failed.") }
@@ -682,7 +693,7 @@ class MainViewModel(
         }
         if (!acquireActionLock("withdraw")) return@launch
         try {
-            withdrawalRepo.requestWithdrawal(currentUserId, methodRule, amountBcp, paymentDetails)
+            withdrawalRepo.requestWithdrawal(currentUserId, withdrawalSettings.value, methodRule, amountBcp, paymentDetails)
                 .onSuccess {
                     emitMessage("Withdrawal request submitted (${it.amountBcp} BCP reserved).")
                     onDone()

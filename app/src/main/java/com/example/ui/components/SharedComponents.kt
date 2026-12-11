@@ -232,33 +232,20 @@ fun BcpWalletHeroCard(
         formatBcp(animatedTotal.toLong())
     }
 
-    val shape = RoundedCornerShape(28.dp)
+    val shape = RoundedCornerShape(26.dp)
 
-    Box(
+    Surface(
+        shape = shape,
+        color = Color.Transparent,
+        shadowElevation = 4.dp,
+        border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
         modifier = modifier
             .fillMaxWidth()
-            .shadow(
-                elevation = 14.dp,
-                shape = shape,
-                ambientColor = WalletNavyMid.copy(alpha = 0.35f),
-                spotColor = EmeraldBright.copy(alpha = 0.25f)
-            )
             .clip(shape)
             .background(
                 Brush.linearGradient(
                     colors = listOf(WalletNavyStart, WalletNavyMid, WalletNavyEnd)
                 )
-            )
-            .border(
-                width = 1.25.dp,
-                brush = Brush.linearGradient(
-                    colors = listOf(
-                        Color.White.copy(alpha = 0.42f),
-                        EmeraldBright.copy(alpha = 0.45f),
-                        Color.White.copy(alpha = 0.14f)
-                    )
-                ),
-                shape = shape
             )
     ) {
         Column(
@@ -391,11 +378,7 @@ fun StatusPill(
     Surface(
         color = containerColor,
         shape = RoundedCornerShape(999.dp),
-        modifier = modifier.border(
-            width = 0.85.dp,
-            color = contentColor.copy(alpha = 0.25f),
-            shape = RoundedCornerShape(999.dp)
-        )
+        modifier = modifier
     ) {
         Text(
             text = text,
@@ -422,34 +405,19 @@ fun SectionHeader(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Row(
-            modifier = Modifier.weight(1f),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box(
-                modifier = Modifier
-                    .width(4.dp)
-                    .height(24.dp)
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(
-                        Brush.verticalGradient(listOf(AuthRoyalBlueBright, AuthGoldBright))
-                    )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleLarge,
+                color = MaterialTheme.colorScheme.onBackground,
+                fontWeight = FontWeight.Bold
             )
-            Spacer(Modifier.width(10.dp))
-            Column(modifier = Modifier.weight(1f)) {
+            if (!subtitle.isNullOrBlank()) {
                 Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleLarge,
-                    color = MaterialTheme.colorScheme.onBackground,
-                    fontWeight = FontWeight.Bold
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                if (!subtitle.isNullOrBlank()) {
-                    Text(
-                        text = subtitle,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
             }
         }
         if (actionText != null && onActionClick != null) {

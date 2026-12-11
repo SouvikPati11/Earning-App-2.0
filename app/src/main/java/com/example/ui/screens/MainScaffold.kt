@@ -404,13 +404,7 @@ fun AuthenticatedAppScaffold(
                                         Surface(
                                             color = MaterialTheme.colorScheme.primaryContainer,
                                             shape = RoundedCornerShape(999.dp),
-                                            shadowElevation = 3.dp,
                                             modifier = Modifier
-                                                .border(
-                                                    1.dp,
-                                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.32f),
-                                                    RoundedCornerShape(999.dp)
-                                                )
                                                 .clip(RoundedCornerShape(999.dp))
                                                 .clickable {
                                                     openWalletInWithdrawMode = false
@@ -438,21 +432,9 @@ fun AuthenticatedAppScaffold(
                                             }
                                         }
 
-                                        Spacer(Modifier.width(4.dp))
-
                                         IconButton(
                                             onClick = { navController.navigate(AppRoute.Notifications) },
-                                            modifier = Modifier
-                                                .padding(end = 2.dp)
-                                                .clip(CircleShape)
-                                                .background(MaterialTheme.colorScheme.surface)
-                                                .border(
-                                                    1.dp,
-                                                    MaterialTheme.colorScheme.outline,
-                                                    CircleShape
-                                                )
-                                                .size(40.dp)
-                                                .testTag("topbar_notifications_button")
+                                            modifier = Modifier.testTag("topbar_notifications_button")
                                         ) {
                                             BadgedBox(
                                                 badge = {
@@ -464,33 +446,20 @@ fun AuthenticatedAppScaffold(
                                                 Icon(
                                                     imageVector = Icons.Filled.Notifications,
                                                     contentDescription = "Notifications",
-                                                    tint = MaterialTheme.colorScheme.onSurface,
-                                                    modifier = Modifier.size(20.dp)
+                                                    tint = MaterialTheme.colorScheme.onSurface
                                                 )
                                             }
                                         }
 
                                         if (isAdmin) {
-                                            Spacer(Modifier.width(4.dp))
                                             IconButton(
                                                 onClick = { navController.navigate(AppRoute.Admin) },
-                                                modifier = Modifier
-                                                    .padding(end = 6.dp)
-                                                    .clip(CircleShape)
-                                                    .background(MaterialTheme.colorScheme.primaryContainer)
-                                                    .border(
-                                                        1.dp,
-                                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.4f),
-                                                        CircleShape
-                                                    )
-                                                    .size(40.dp)
-                                                    .testTag("topbar_admin_button")
+                                                modifier = Modifier.testTag("topbar_admin_button")
                                             ) {
                                                 Icon(
                                                     imageVector = Icons.Filled.AdminPanelSettings,
                                                     contentDescription = "Admin Panel",
-                                                    tint = MaterialTheme.colorScheme.primary,
-                                                    modifier = Modifier.size(20.dp)
+                                                    tint = MaterialTheme.colorScheme.primary
                                                 )
                                             }
                                         }
@@ -520,50 +489,43 @@ fun AuthenticatedAppScaffold(
                     },
                     bottomBar = {
                         if (!useRail && showPrimaryChrome) {
-                            val navDockShape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
                             Surface(
                                 color = MaterialTheme.colorScheme.surface,
-                                shape = navDockShape,
-                                shadowElevation = 14.dp,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .border(
-                                        width = 1.dp,
-                                        brush = Brush.verticalGradient(
-                                            colors = listOf(
-                                                if (isDark) MaterialTheme.colorScheme.outline else AuthCardBorderLight,
-                                                Color.Transparent
-                                            )
-                                        ),
-                                        shape = navDockShape
-                                    )
+                                tonalElevation = 2.dp,
+                                modifier = Modifier.fillMaxWidth()
                             ) {
-                                NavigationBar(
-                                    containerColor = Color.Transparent,
-                                    tonalElevation = 0.dp
-                                ) {
-                                    topLevelNavItems.forEach { item ->
-                                        val selected = currentDestination?.hasRoute(item.route::class) == true
-                                        NavigationBarItem(
-                                            selected = selected,
-                                            onClick = { navigateTopLevel(item.route) },
-                                            icon = { Icon(item.icon, contentDescription = item.label) },
-                                            label = {
-                                                Text(
-                                                    item.label,
-                                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                                    maxLines = 1
-                                                )
-                                            },
-                                            colors = NavigationBarItemDefaults.colors(
-                                                selectedIconColor = MaterialTheme.colorScheme.primary,
-                                                selectedTextColor = MaterialTheme.colorScheme.primary,
-                                                unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                indicatorColor = MaterialTheme.colorScheme.primaryContainer
-                                            ),
-                                            modifier = Modifier.testTag(item.tag)
-                                        )
+                                Column {
+                                    androidx.compose.material3.HorizontalDivider(
+                                        thickness = 0.8.dp,
+                                        color = MaterialTheme.colorScheme.outlineVariant
+                                    )
+                                    NavigationBar(
+                                        containerColor = Color.Transparent,
+                                        tonalElevation = 0.dp
+                                    ) {
+                                        topLevelNavItems.forEach { item ->
+                                            val selected = currentDestination?.hasRoute(item.route::class) == true
+                                            NavigationBarItem(
+                                                selected = selected,
+                                                onClick = { navigateTopLevel(item.route) },
+                                                icon = { Icon(item.icon, contentDescription = item.label) },
+                                                label = {
+                                                    Text(
+                                                        item.label,
+                                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                                        maxLines = 1
+                                                    )
+                                                },
+                                                colors = NavigationBarItemDefaults.colors(
+                                                    selectedIconColor = MaterialTheme.colorScheme.primary,
+                                                    selectedTextColor = MaterialTheme.colorScheme.primary,
+                                                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    indicatorColor = MaterialTheme.colorScheme.primaryContainer
+                                                ),
+                                                modifier = Modifier.testTag(item.tag)
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -614,14 +576,6 @@ fun AuthenticatedAppScaffold(
                                         navigateTopLevel(AppRoute.Wallet)
                                     },
                                     onNavigateLudo = { navigateTopLevel(AppRoute.Ludo) },
-                                    onStartLocalPractice = { mode ->
-                                        mainViewModel.startLocalPractice(mode)
-                                        navigateTopLevel(AppRoute.Ludo)
-                                    },
-                                    onStartLocalPassAndPlay = { mode ->
-                                        mainViewModel.startLocalMultiplayer(mode)
-                                        navigateTopLevel(AppRoute.Ludo)
-                                    },
                                     onNavigateWallet = {
                                         openWalletInWithdrawMode = false
                                         navigateTopLevel(AppRoute.Wallet)
@@ -667,7 +621,9 @@ fun AuthenticatedAppScaffold(
                                     hapticsEnabled = prefs.hapticsEnabled,
                                     onClaimCheckin = { claimId -> mainViewModel.claimDailyCheckin(claimId) },
                                     onPlayScratch = { claimId, cb -> mainViewModel.playScratchCard(claimId, cb) },
-                                    onPlaySpin = { claimId, cb -> mainViewModel.playSpinWheel(claimId, cb) },
+                                    onPlaySpin = { claimId, preferredIdx, cb ->
+                                        mainViewModel.playSpinWheel(claimId, preferredIdx, cb)
+                                    },
                                     onAdRewardEarned = { network, unitId, claimId ->
                                         mainViewModel.recordAdMobReward(unitId, claimId, network)
                                     },
@@ -739,8 +695,6 @@ fun AuthenticatedAppScaffold(
                                     contests = gameContests.contests.filter { it.enabled }.sortedBy { it.displayOrder },
                                     ludoEnabled = appConfig.ludoEnabled,
                                     bcpBalance = wallet.totalBalance,
-                                    publicRooms = publicRooms,
-                                    myRooms = myRooms,
                                     matchHistory = matchHistory,
                                     leaderboard = leaderboard,
                                     localLudo = localLudo,
@@ -752,17 +706,6 @@ fun AuthenticatedAppScaffold(
                                     onToggleSound = { mainViewModel.setSoundEffectsEnabled(it) },
                                     onToggleHaptics = { mainViewModel.setHapticsEnabled(it) },
                                     onStartContestMatch = { contest -> mainViewModel.startLocalContestMatch(contest) },
-                                    onJoinByCode = { code, onJoined ->
-                                        mainViewModel.joinRoomByCode(code, onJoined)
-                                    },
-                                    onJoinPublicRoom = { room, onJoined ->
-                                        mainViewModel.joinPublicRoom(room, onJoined)
-                                    },
-                                    onOpenOnlineRoom = { roomId ->
-                                        navController.navigate(AppRoute.LudoMatch(roomId))
-                                    },
-                                    onStartLocalPractice = { mode -> mainViewModel.startLocalPractice(mode) },
-                                    onStartLocalMultiplayer = { mode -> mainViewModel.startLocalMultiplayer(mode) },
                                     onRollLocalDice = { mainViewModel.rollLocalDice() },
                                     onMoveLocalToken = { idx -> mainViewModel.moveLocalToken(idx) },
                                     onClaimLocalWinnerAdBonus = { net, unitId, claimId ->

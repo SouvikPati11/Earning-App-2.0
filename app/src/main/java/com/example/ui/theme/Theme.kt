@@ -115,7 +115,7 @@ private fun buildDarkScheme(preset: AccentThemePreset): ColorScheme = darkColorS
     surfaceContainerHigh = DarkSurfaceElevated,
     surfaceContainerHighest = Color(0xFF324261),
     outline = DarkOutline,
-    outlineVariant = Color(0xFF334155)
+    outlineVariant = Color(0xFF2B3A55)
 )
 
 private fun buildLightScheme(preset: AccentThemePreset): ColorScheme = lightColorScheme(
@@ -146,8 +146,8 @@ private fun buildLightScheme(preset: AccentThemePreset): ColorScheme = lightColo
     surfaceContainer = LightSurfaceVariant,
     surfaceContainerHigh = LightSurfaceElevated,
     surfaceContainerHighest = Color(0xFFE2E8F0),
-    outline = LightOutline,
-    outlineVariant = LightOutlineStrong
+    outline = LightOutlineStrong,
+    outlineVariant = LightOutline
 )
 
 val BcpShapes = Shapes(

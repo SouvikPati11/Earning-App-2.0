@@ -15,10 +15,13 @@ import com.example.data.model.SpinSegment
 import com.example.data.model.SubmissionStatus
 import com.example.data.model.TaskLifecycleStatus
 import com.example.data.model.TaskSubmission
+import com.example.data.model.TaskVerificationMode
 import com.example.data.model.TransactionSource
+import com.example.data.model.WithdrawalMethod
 import kotlinx.serialization.json.Json
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.ceil
 
 object AdminAccessPolicy {
     const val BOOTSTRAP_ADMIN_EMAIL = "souvikpati22@gmail.com"
@@ -275,6 +278,9 @@ object AdCooldownPolicy {
                     IllegalArgumentException("Tier ${idx + 1}: End ad number (${tier.endAdNumber}) cannot be less than start (${tier.startAdNumber}). Use 0 for unlimited.")
                 )
             }
+            if (tier.rewardBcp !in 0L..1000L) {
+                return Result.failure(IllegalArgumentException("Tier ${idx + 1}: Reward BCP must be between 0 and 1,000."))
+            }
             if (tier.cooldownSeconds < 0L || tier.cooldownSeconds > 86_400L) {
                 return Result.failure(IllegalArgumentException("Tier ${idx + 1}: Cooldown seconds must be between 0 and 86,400."))
             }
@@ -303,6 +309,21 @@ object AdCooldownPolicy {
         return fallbackOpen?.cooldownSeconds?.coerceAtLeast(0L) ?: 0L
     }
 
+    fun rewardBcpForAdNumber(
+        adNumber: Long,
+        tiers: List<AdCooldownTier>,
+        fallbackRewardBcp: Long
+    ): Long {
+        if (adNumber <= 0L) return fallbackRewardBcp
+        val enabledTiers = tiers.filter { it.enabled }.sortedBy { it.startAdNumber }
+        if (enabledTiers.isEmpty()) return fallbackRewardBcp
+        val exact = enabledTiers.firstOrNull { tier ->
+            adNumber >= tier.startAdNumber && (tier.endAdNumber <= 0L || adNumber <= tier.endAdNumber)
+        } ?: enabledTiers.lastOrNull { adNumber >= it.startAdNumber }
+        val candidate = exact?.rewardBcp ?: 0L
+        return if (candidate > 0L) candidate else fallbackRewardBcp
+    }
+
     fun remainingCooldownMillis(
         cooldownUntilMillis: Long,
         serverNowMillis: Long
@@ -313,6 +334,114 @@ object AdCooldownPolicy {
         val mins = safe / 60L
         val secs = safe % 60L
         return if (mins > 0L) String.format(Locale.US, "%02dm %02ds", mins, secs) else "${secs}s"
+    }
+}
+
+data class WithdrawalBreakdown(
+    val requiredBcp: Long,
+    val feeBcp: Long,
+    val netBcp: Long,
+    val exchangeRatePerBcp: Double,
+    val currencyCode: String,
+    val grossValue: Double,
+    val feeValue: Double,
+    val finalPayable: Double
+)
+
+object WithdrawalPolicy {
+    fun calculateBreakdown(
+        amountBcp: Long,
+        exchangeRatePerBcp: Double,
+        feePercent: Double,
+        currencyCode: String
+    ): WithdrawalBreakdown {
+        val safeBcp = amountBcp.coerceAtLeast(0L)
+        val safeRate = exchangeRatePerBcp.coerceAtLeast(0.0)
+        val safeFeePct = feePercent.coerceIn(0.0, 50.0)
+        val feeBcp = if (safeBcp <= 1L) 0L else ((safeBcp * safeFeePct) / 100.0).toLong().coerceIn(0L, safeBcp - 1L)
+        val netBcp = (safeBcp - feeBcp).coerceAtLeast(0L)
+        return WithdrawalBreakdown(
+            requiredBcp = safeBcp,
+            feeBcp = feeBcp,
+            netBcp = netBcp,
+            exchangeRatePerBcp = safeRate,
+            currencyCode = currencyCode,
+            grossValue = safeBcp * safeRate,
+            feeValue = feeBcp * safeRate,
+            finalPayable = netBcp * safeRate
+        )
+    }
+
+    fun requiredBcpForFiatTarget(
+        targetFiat: Long,
+        exchangeRatePerBcp: Double,
+        feePercent: Double
+    ): Long {
+        if (targetFiat <= 0L || exchangeRatePerBcp <= 0.0) return 0L
+        val feeFraction = (feePercent.coerceIn(0.0, 50.0) / 100.0).coerceAtMost(0.95)
+        val netBcpNeeded = targetFiat.toDouble() / exchangeRatePerBcp
+        return ceil(netBcpNeeded / (1.0 - feeFraction)).toLong().coerceAtLeast(10L)
+    }
+
+    fun validateAndFormatDetails(
+        method: WithdrawalMethod,
+        rawDetails: String,
+        upiHolderName: String,
+        upiId: String,
+        impsHolderName: String,
+        impsBankName: String,
+        impsAccountNumber: String,
+        impsIfscCode: String,
+        giftDenomination: Long?,
+        giftCurrencyCode: String,
+        giftEmail: String
+    ): Result<String> {
+        return when (method) {
+            WithdrawalMethod.UPI -> {
+                val name = upiHolderName.trim()
+                val id = upiId.trim()
+                if (name.length < 2) {
+                    Result.failure(IllegalArgumentException("Enter account holder name."))
+                } else if (!id.contains("@") || id.length < 5) {
+                    Result.failure(IllegalArgumentException("Enter a valid UPI ID (e.g., name@upi)."))
+                } else {
+                    Result.success("UPI: $name | $id".take(300))
+                }
+            }
+            WithdrawalMethod.IMPS -> {
+                val holder = impsHolderName.trim()
+                val bank = impsBankName.trim()
+                val acct = impsAccountNumber.trim().replace(" ", "")
+                val ifsc = impsIfscCode.trim().uppercase(Locale.US)
+                when {
+                    holder.length < 2 -> Result.failure(IllegalArgumentException("Enter Account Holder Name."))
+                    bank.length < 2 -> Result.failure(IllegalArgumentException("Enter Bank Name."))
+                    acct.length < 6 || !acct.all { it.isDigit() } ->
+                        Result.failure(IllegalArgumentException("Enter a valid numeric Account Number."))
+                    ifsc.length != 11 -> Result.failure(IllegalArgumentException("Enter a valid 11-character IFSC Code."))
+                    else -> Result.success("IMPS: $holder | $bank | $acct | $ifsc".take(300))
+                }
+            }
+            WithdrawalMethod.GIFT_CARD -> {
+                val email = giftEmail.trim()
+                if (giftDenomination == null || giftDenomination <= 0L) {
+                    Result.failure(IllegalArgumentException("Select a Gift Card denomination."))
+                } else if (!email.contains("@") || !email.contains(".") || email.length < 5) {
+                    Result.failure(IllegalArgumentException("Enter a valid Email ID for voucher delivery."))
+                } else {
+                    val symbol = if (giftCurrencyCode.equals("USD", true) || giftCurrencyCode.equals("USDT", true)) "$" else "₹"
+                    Result.success("Gift Card ($symbol$giftDenomination) | $email".take(300))
+                }
+            }
+            WithdrawalMethod.BINANCE, WithdrawalMethod.USDT -> {
+                val cleaned = rawDetails.trim()
+                if (cleaned.length < 4) {
+                    Result.failure(IllegalArgumentException("Enter valid payout destination (min 4 chars)."))
+                } else {
+                    Result.success(cleaned.take(300))
+                }
+            }
+        }
     }
 }
 
@@ -613,5 +742,22 @@ object TaskFilterLogic {
             TaskLifecycleStatus.AVAILABLE, TaskLifecycleStatus.REJECTED ->
                 Result.success(Unit)
         }
+    }
+
+    fun validateSubmissionInputs(
+        task: EarningTask,
+        answerText: String,
+        proofUrl: String
+    ): Result<Unit> {
+        if (task.verificationModeEnum() == TaskVerificationMode.AUTOMATIC) {
+            return Result.success(Unit)
+        }
+        if (task.requiresText && answerText.trim().isEmpty()) {
+            return Result.failure(IllegalArgumentException("Please enter your text proof / answer."))
+        }
+        if (task.requiresScreenshot && proofUrl.trim().isEmpty()) {
+            return Result.failure(IllegalArgumentException("Please attach a screenshot proof."))
+        }
+        return Result.success(Unit)
     }
 }

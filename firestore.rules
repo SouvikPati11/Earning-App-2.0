@@ -319,6 +319,9 @@ service cloud.firestore {
                d.category is string && d.category.size() >= 2 && d.category.size() <= 40 &&
                d.rewardBcp is int && d.rewardBcp >= 1 && d.rewardBcp <= 1000000 &&
                d.withdrawableEligible is bool &&
+               (!('verificationMode' in d) || d.verificationMode in ['MANUAL', 'AUTOMATIC']) &&
+               (!('requiresScreenshot' in d) || d.requiresScreenshot is bool) &&
+               (!('requiresText' in d) || d.requiresText is bool) &&
                (!('requiresReference' in d) || d.requiresReference is bool) &&
                (!('requiresUrl' in d) || d.requiresUrl is bool) &&
                (!('externalUrl' in d) || (d.externalUrl is string && d.externalUrl.size() <= 500)) &&
@@ -331,10 +334,10 @@ service cloud.firestore {
       allow list: if request.auth != null;
       allow create: if isValidId(taskId) && isAdmin() && isValidTask(request.resource.data) &&
                        request.resource.data.keys().hasAll(['title', 'description', 'instructions', 'category', 'rewardBcp', 'withdrawableEligible', 'active', 'createdAt', 'updatedAt']) &&
-                       request.resource.data.keys().hasOnly(['title', 'description', 'instructions', 'category', 'rewardBcp', 'withdrawableEligible', 'requiresReference', 'requiresUrl', 'externalUrl', 'active', 'createdAt', 'updatedAt']);
+                       request.resource.data.keys().hasOnly(['title', 'description', 'instructions', 'category', 'rewardBcp', 'withdrawableEligible', 'verificationMode', 'requiresScreenshot', 'requiresText', 'requiresReference', 'requiresUrl', 'externalUrl', 'active', 'createdAt', 'updatedAt']);
       allow update: if isValidId(taskId) && isAdmin() && isValidTask(request.resource.data) &&
                        request.resource.data.createdAt == resource.data.createdAt &&
-                       request.resource.data.diff(resource.data).affectedKeys().hasOnly(['title', 'description', 'instructions', 'category', 'rewardBcp', 'withdrawableEligible', 'requiresReference', 'requiresUrl', 'externalUrl', 'active', 'updatedAt']);
+                       request.resource.data.diff(resource.data).affectedKeys().hasOnly(['title', 'description', 'instructions', 'category', 'rewardBcp', 'withdrawableEligible', 'verificationMode', 'requiresScreenshot', 'requiresText', 'requiresReference', 'requiresUrl', 'externalUrl', 'active', 'updatedAt']);
       allow delete: if isValidId(taskId) && isAdmin();
     }
 
@@ -345,9 +348,10 @@ service cloud.firestore {
                d.taskTitle is string && d.taskTitle.size() >= 1 && d.taskTitle.size() <= 120 &&
                d.rewardBcp is int && d.rewardBcp >= 1 && d.rewardBcp <= 1000000 &&
                d.withdrawableEligible is bool &&
-               d.answerText is string && d.answerText.size() >= 1 && d.answerText.size() <= 1000 &&
+               (!('verificationMode' in d) || d.verificationMode in ['MANUAL', 'AUTOMATIC']) &&
+               d.answerText is string && d.answerText.size() <= 1000 &&
                (!('referenceNumber' in d) || (d.referenceNumber is string && d.referenceNumber.size() <= 120)) &&
-               (!('proofUrl' in d) || (d.proofUrl is string && d.proofUrl.size() <= 500)) &&
+               (!('proofUrl' in d) || (d.proofUrl is string && d.proofUrl.size() <= 150000)) &&
                d.status in ['PENDING', 'APPROVED', 'REJECTED'] &&
                (!('reviewNote' in d) || (d.reviewNote is string && d.reviewNote.size() <= 300)) &&
                (!('reviewedBy' in d) || (d.reviewedBy is string && d.reviewedBy.size() <= 128)) &&
@@ -359,10 +363,15 @@ service cloud.firestore {
       allow list: if request.auth != null && (resource.data.userId == request.auth.uid || isAdmin());
       allow create: if isValidId(submissionId) && request.auth != null &&
                        request.resource.data.userId == request.auth.uid &&
-                       request.resource.data.status == 'PENDING' &&
                        exists(/databases/$(database)/documents/tasks/$(request.resource.data.taskId)) &&
+                       (request.resource.data.status == 'PENDING' ||
+                        (request.resource.data.status == 'APPROVED' &&
+                         submissionId == ('auto_' + request.auth.uid + '_' + request.resource.data.taskId) &&
+                         get(/databases/$(database)/documents/tasks/$(request.resource.data.taskId)).data.active == true &&
+                         get(/databases/$(database)/documents/tasks/$(request.resource.data.taskId)).data.verificationMode == 'AUTOMATIC' &&
+                         request.resource.data.rewardBcp == get(/databases/$(database)/documents/tasks/$(request.resource.data.taskId)).data.rewardBcp)) &&
                        request.resource.data.keys().hasAll(['userId', 'taskId', 'taskTitle', 'rewardBcp', 'withdrawableEligible', 'answerText', 'status', 'createdAt', 'updatedAt']) &&
-                       request.resource.data.keys().hasOnly(['userId', 'taskId', 'taskTitle', 'rewardBcp', 'withdrawableEligible', 'answerText', 'referenceNumber', 'proofUrl', 'status', 'reviewNote', 'reviewedBy', 'createdAt', 'updatedAt']) &&
+                       request.resource.data.keys().hasOnly(['userId', 'taskId', 'taskTitle', 'rewardBcp', 'withdrawableEligible', 'verificationMode', 'answerText', 'referenceNumber', 'proofUrl', 'status', 'reviewNote', 'reviewedBy', 'createdAt', 'updatedAt']) &&
                        isValidSub(request.resource.data);
       allow update: if isValidId(submissionId) && isAdmin() && isValidSub(request.resource.data) &&
                        request.resource.data.userId == resource.data.userId &&
@@ -626,10 +635,11 @@ service cloud.firestore {
       function isValidCampaign(d) {
         return d.title is string && d.title.size() >= 2 && d.title.size() <= 120 &&
                d.description is string && d.description.size() >= 2 && d.description.size() <= 500 &&
-               d.sponsorName is string && d.sponsorName.size() >= 2 && d.sponsorName.size() <= 80 &&
-               d.budgetBcp is int && d.budgetBcp >= 0 &&
-               d.rewardPerUserBcp is int && d.rewardPerUserBcp >= 1 &&
-               d.withdrawableEligible is bool &&
+               (!('externalUrl' in d) || (d.externalUrl is string && d.externalUrl.size() <= 500)) &&
+               (!('sponsorName' in d) || (d.sponsorName is string && d.sponsorName.size() <= 80)) &&
+               (!('budgetBcp' in d) || (d.budgetBcp is int && d.budgetBcp >= 0)) &&
+               (!('rewardPerUserBcp' in d) || (d.rewardPerUserBcp is int && d.rewardPerUserBcp >= 0)) &&
+               (!('withdrawableEligible' in d) || d.withdrawableEligible is bool) &&
                d.active is bool &&
                d.createdAt is timestamp && d.createdAt <= request.time &&
                d.updatedAt is timestamp && d.updatedAt <= request.time;
@@ -638,11 +648,11 @@ service cloud.firestore {
       allow get: if isValidId(campaignId) && request.auth != null;
       allow list: if request.auth != null;
       allow create: if isValidId(campaignId) && isAdmin() && isValidCampaign(request.resource.data) &&
-                       request.resource.data.keys().hasAll(['title', 'description', 'sponsorName', 'budgetBcp', 'rewardPerUserBcp', 'withdrawableEligible', 'active', 'createdAt', 'updatedAt']) &&
-                       request.resource.data.keys().hasOnly(['title', 'description', 'sponsorName', 'budgetBcp', 'rewardPerUserBcp', 'withdrawableEligible', 'active', 'createdAt', 'updatedAt']);
+                       request.resource.data.keys().hasAll(['title', 'description', 'active', 'createdAt', 'updatedAt']) &&
+                       request.resource.data.keys().hasOnly(['title', 'description', 'externalUrl', 'sponsorName', 'budgetBcp', 'rewardPerUserBcp', 'withdrawableEligible', 'active', 'createdAt', 'updatedAt']);
       allow update: if isValidId(campaignId) && isAdmin() && isValidCampaign(request.resource.data) &&
                        request.resource.data.createdAt == resource.data.createdAt &&
-                       request.resource.data.diff(resource.data).affectedKeys().hasOnly(['title', 'description', 'sponsorName', 'budgetBcp', 'rewardPerUserBcp', 'withdrawableEligible', 'active', 'updatedAt']);
+                       request.resource.data.diff(resource.data).affectedKeys().hasOnly(['title', 'description', 'externalUrl', 'sponsorName', 'budgetBcp', 'rewardPerUserBcp', 'withdrawableEligible', 'active', 'updatedAt']);
       allow delete: if isValidId(campaignId) && isAdmin();
     }
 

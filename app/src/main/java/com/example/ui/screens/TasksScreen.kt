@@ -1,5 +1,14 @@
 package com.example.ui.screens
 
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.util.Base64
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -19,6 +28,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Assignment
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -28,9 +38,15 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -41,6 +57,7 @@ import com.example.data.model.EarningTask
 import com.example.data.model.SubmissionStatus
 import com.example.data.model.TaskLifecycleStatus
 import com.example.data.model.TaskSubmission
+import com.example.data.model.TaskVerificationMode
 import com.example.domain.TaskFilterLogic
 import com.example.ui.components.Arena3dCard
 import com.example.ui.components.Arena3dCompactButton
@@ -56,8 +73,14 @@ import com.example.ui.components.StatusPill
 import com.example.ui.components.Tactile3dButton
 import com.example.ui.components.formatTimestamp
 import com.example.ui.theme.BrandBlueSkirt
+import com.example.ui.theme.CoralDanger
 import com.example.ui.theme.EmeraldPrimary
+import com.example.ui.theme.EmeraldSkirt
 import com.example.ui.theme.GoldAccent
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 
 private enum class TaskFilter(val label: String) {
     AVAILABLE("Available"),
@@ -65,6 +88,48 @@ private enum class TaskFilter(val label: String) {
     APPROVED("Approved"),
     REJECTED("Rejected"),
     COMPLETED("Completed")
+}
+
+internal fun decodeProofImageBitmap(proofUrl: String): ImageBitmap? {
+    if (!proofUrl.startsWith("data:image")) return null
+    val commaIdx = proofUrl.indexOf(',')
+    if (commaIdx < 0 || commaIdx >= proofUrl.lastIndex) return null
+    return try {
+        val rawBytes = Base64.decode(proofUrl.substring(commaIdx + 1), Base64.DEFAULT)
+        BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size)?.asImageBitmap()
+    } catch (_: Exception) {
+        null
+    }
+}
+
+private fun encodeProofImageToDataUri(context: Context, uri: Uri): String? {
+    return try {
+        val resolver = context.contentResolver
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+        val maxSide = maxOf(bounds.outWidth, bounds.outHeight).coerceAtLeast(1)
+        var sample = 1
+        while (maxSide / sample > 720) sample *= 2
+        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+        val decoded = resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
+            ?: return null
+        val scaled = if (maxOf(decoded.width, decoded.height) > 720) {
+            val scale = 720f / maxOf(decoded.width, decoded.height).toFloat()
+            Bitmap.createScaledBitmap(
+                decoded,
+                (decoded.width * scale).toInt().coerceAtLeast(1),
+                (decoded.height * scale).toInt().coerceAtLeast(1),
+                true
+            ).also { if (it !== decoded) decoded.recycle() }
+        } else decoded
+        val out = ByteArrayOutputStream()
+        scaled.compress(Bitmap.CompressFormat.JPEG, 72, out)
+        scaled.recycle()
+        val b64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+        "data:image/jpeg;base64,$b64"
+    } catch (_: Exception) {
+        null
+    }
 }
 
 @Composable
@@ -79,6 +144,8 @@ fun TasksScreen(
     var selectedFilter by remember { mutableStateOf(TaskFilter.AVAILABLE) }
     var activeTask by remember { mutableStateOf<EarningTask?>(null) }
     val uriHandler = LocalUriHandler.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
 
     val allTasks = (tasksState as? UiState.Success)?.data ?: emptyList()
 
@@ -127,7 +194,7 @@ fun TasksScreen(
                     contentPadding = PaddingValues(12.dp)
                 ) {
                     Text(
-                        text = "Task submissions are temporarily paused by Admin.",
+                        text = "Tasks are temporarily paused by Admin.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSecondaryContainer
                     )
@@ -160,14 +227,15 @@ fun TasksScreen(
                 } else if (availableTasks.isEmpty()) {
                     item {
                         EmptyStateCard(
-                            title = "No Open Tasks Available",
-                            message = "All current missions are completed or under review. Check Completed or Pending tabs for updates."
+                            title = "No Open Tasks",
+                            message = "Check back soon for new tasks, or check Pending and Completed tabs."
                         )
                     }
                 } else {
                     items(availableTasks, key = { it.id }) { task ->
                         val lifecycleStatus = TaskFilterLogic.classifyTaskStatus(task.id, submissions)
                         val wasRejected = lifecycleStatus == TaskLifecycleStatus.REJECTED
+                        val isAuto = task.verificationModeEnum() == TaskVerificationMode.AUTOMATIC
                         Arena3dCard(
                             cornerRadius = 20.dp,
                             elevation = 5.dp,
@@ -184,9 +252,9 @@ fun TasksScreen(
                             ) {
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     StatusPill(
-                                        text = task.category,
-                                        containerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                                        contentColor = MaterialTheme.colorScheme.onTertiaryContainer
+                                        text = if (isAuto) "INSTANT" else "REVIEW",
+                                        containerColor = if (isAuto) EmeraldPrimary.copy(alpha = 0.14f) else MaterialTheme.colorScheme.tertiaryContainer,
+                                        contentColor = if (isAuto) EmeraldPrimary else MaterialTheme.colorScheme.onTertiaryContainer
                                     )
                                     if (wasRejected) {
                                         StatusPill(
@@ -223,11 +291,15 @@ fun TasksScreen(
                             }
                             Spacer(Modifier.height(12.dp))
                             Tactile3dButton(
-                                text = if (wasRejected) "Resubmit" else cmsPage.buttonLabel.ifBlank { "View & Submit" },
+                                text = when {
+                                    wasRejected -> "Resubmit"
+                                    isAuto -> "Complete (+${task.rewardBcp} BCP)"
+                                    else -> cmsPage.buttonLabel.ifBlank { "Open Task" }
+                                },
                                 onClick = { activeTask = task },
                                 enabled = tasksEnabled,
-                                containerColor = MaterialTheme.colorScheme.primary,
-                                skirtColor = BrandBlueSkirt,
+                                containerColor = if (isAuto) EmeraldPrimary else MaterialTheme.colorScheme.primary,
+                                skirtColor = if (isAuto) EmeraldSkirt else BrandBlueSkirt,
                                 height = 42.dp,
                                 cornerRadius = 12.dp,
                                 modifier = Modifier.fillMaxWidth()
@@ -242,7 +314,7 @@ fun TasksScreen(
                     item {
                         EmptyStateCard(
                             title = "No Completed Tasks Yet",
-                            message = "Once an admin approves your task submission, it moves here as Completed & Credited and cannot be re-submitted."
+                            message = "Completed and credited tasks appear here."
                         )
                     }
                 } else {
@@ -263,7 +335,7 @@ fun TasksScreen(
                     item {
                         EmptyStateCard(
                             title = "No ${selectedFilter.label} Submissions",
-                            message = "Complete available tasks to track review progress, approvals, or rejection notes here."
+                            message = "Track your task review updates here."
                         )
                     }
                 } else {
@@ -283,37 +355,71 @@ fun TasksScreen(
     }
 
     activeTask?.let { task ->
-        var answer by remember { mutableStateOf("") }
-        var refNumber by remember { mutableStateOf("") }
-        var proofUrl by remember { mutableStateOf("") }
+        val isAuto = task.verificationModeEnum() == TaskVerificationMode.AUTOMATIC
+        var answer by remember(task.id) { mutableStateOf("") }
+        var screenshotDataUri by remember(task.id) { mutableStateOf("") }
+        var isEncodingImage by remember(task.id) { mutableStateOf(false) }
+        var imageError by remember(task.id) { mutableStateOf<String?>(null) }
         val isSubmitting = "task_${task.id}" in inFlightActions
+
+        val photoPickerLauncher = rememberLauncherForActivityResult(
+            contract = ActivityResultContracts.PickVisualMedia()
+        ) { uri ->
+            if (uri != null) {
+                isEncodingImage = true
+                imageError = null
+                scope.launch {
+                    val encoded = withContext(Dispatchers.IO) {
+                        encodeProofImageToDataUri(context, uri)
+                    }
+                    if (encoded != null) {
+                        screenshotDataUri = encoded
+                    } else {
+                        imageError = "Unable to process selected screenshot."
+                    }
+                    isEncodingImage = false
+                }
+            }
+        }
+
+        val inputValidation = remember(task, answer, screenshotDataUri) {
+            TaskFilterLogic.validateSubmissionInputs(task, answer, screenshotDataUri)
+        }
+        val previewBitmap = remember(screenshotDataUri) {
+            decodeProofImageBitmap(screenshotDataUri)
+        }
 
         Arena3dDialog(
             title = task.title,
-            subtitle = "+${task.rewardBcp} BCP • ${task.category}",
+            subtitle = "+${task.rewardBcp} BCP • ${if (isAuto) "Automatic Verification" else "Manual Verification"}",
             icon = Icons.Filled.Assignment,
-            accentColor = MaterialTheme.colorScheme.primary,
-            onDismissRequest = { if (!isSubmitting) activeTask = null },
+            accentColor = if (isAuto) EmeraldPrimary else MaterialTheme.colorScheme.primary,
+            onDismissRequest = { if (!isSubmitting && !isEncodingImage) activeTask = null },
             dismissContent = {
                 Arena3dSecondaryButton(
                     text = "Cancel",
                     onClick = { activeTask = null },
-                    enabled = !isSubmitting
+                    enabled = !isSubmitting && !isEncodingImage
                 )
             },
             confirmContent = {
                 Tactile3dButton(
-                    text = if (isSubmitting) "Submitting..." else "Submit (+${task.rewardBcp} BCP)",
+                    text = when {
+                        isSubmitting -> "Submitting..."
+                        isAuto -> "Complete (+${task.rewardBcp} BCP)"
+                        else -> "Submit Proof"
+                    },
                     onClick = {
-                        onSubmitTask(task, answer, refNumber, proofUrl) {
+                        val finalAnswer = if (isAuto) "Completed" else answer.trim()
+                        onSubmitTask(task, finalAnswer, "", screenshotDataUri) {
                             activeTask = null
-                            selectedFilter = TaskFilter.PENDING
+                            selectedFilter = if (isAuto) TaskFilter.COMPLETED else TaskFilter.PENDING
                         }
                     },
-                    enabled = !isSubmitting,
+                    enabled = !isSubmitting && !isEncodingImage && inputValidation.isSuccess,
                     isLoading = isSubmitting,
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    skirtColor = BrandBlueSkirt,
+                    containerColor = if (isAuto) EmeraldPrimary else MaterialTheme.colorScheme.primary,
+                    skirtColor = if (isAuto) EmeraldSkirt else BrandBlueSkirt,
                     height = 44.dp,
                     modifier = Modifier
                         .widthIn(min = 160.dp)
@@ -321,11 +427,14 @@ fun TasksScreen(
                 )
             }
         ) {
-            Text(
-                text = task.instructions,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            val detailCopy = task.instructions.ifBlank { task.description }
+            if (detailCopy.isNotBlank()) {
+                Text(
+                    text = detailCopy,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
             if (task.externalUrl.isNotBlank()) {
                 Arena3dSecondaryButton(
                     text = "Open Task Link",
@@ -333,32 +442,67 @@ fun TasksScreen(
                     onClick = {
                         try { uriHandler.openUri(task.externalUrl) } catch (_: Exception) { }
                     },
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("task_open_link_button")
                 )
             }
-            Arena3dTextField(
-                value = answer,
-                onValueChange = { answer = it },
-                label = "Your Answer / Completion Notes *",
-                singleLine = false,
-                minLines = 2,
-                modifier = Modifier.testTag("task_answer_input")
-            )
-            if (task.requiresReference) {
-                Arena3dTextField(
-                    value = refNumber,
-                    onValueChange = { refNumber = it },
-                    label = "Reference / Confirmation Number *",
-                    modifier = Modifier.testTag("task_ref_input")
-                )
-            }
-            if (task.requiresUrl) {
-                Arena3dTextField(
-                    value = proofUrl,
-                    onValueChange = { proofUrl = it },
-                    label = "External Proof URL *",
-                    modifier = Modifier.testTag("task_url_input")
-                )
+
+            if (!isAuto) {
+                if (task.requiresScreenshot) {
+                    Arena3dSecondaryButton(
+                        text = when {
+                            isEncodingImage -> "Processing Screenshot..."
+                            screenshotDataUri.isNotBlank() -> "Change Screenshot"
+                            else -> "Upload Screenshot Proof *"
+                        },
+                        icon = Icons.Filled.Image,
+                        onClick = {
+                            photoPickerLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        },
+                        enabled = !isEncodingImage && !isSubmitting,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("task_pick_screenshot_button")
+                    )
+                    if (previewBitmap != null) {
+                        Image(
+                            bitmap = previewBitmap,
+                            contentDescription = "Selected Screenshot Proof",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(150.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                        )
+                    }
+                    if (imageError != null) {
+                        Text(
+                            text = imageError!!,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = CoralDanger
+                        )
+                    }
+                }
+                if (task.requiresText) {
+                    Arena3dTextField(
+                        value = answer,
+                        onValueChange = { answer = it },
+                        label = "Text Proof / Answer *",
+                        singleLine = false,
+                        minLines = 2,
+                        modifier = Modifier.testTag("task_answer_input")
+                    )
+                }
+                if (inputValidation.isFailure) {
+                    Text(
+                        text = inputValidation.exceptionOrNull()?.message.orEmpty(),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
         }
     }
@@ -375,6 +519,8 @@ private fun SubmissionCard(
         SubmissionStatus.REJECTED.name -> MaterialTheme.colorScheme.errorContainer to MaterialTheme.colorScheme.onErrorContainer
         else -> MaterialTheme.colorScheme.secondaryContainer to MaterialTheme.colorScheme.onSecondaryContainer
     }
+    val proofBitmap = remember(sub.proofUrl) { decodeProofImageBitmap(sub.proofUrl) }
+
     Arena3dCard(
         cornerRadius = 18.dp,
         elevation = 4.dp,
@@ -401,9 +547,25 @@ private fun SubmissionCard(
                     )
                 }
             }
-            Text("Answer: ${sub.answerText}", style = MaterialTheme.typography.bodyMedium)
-            if (sub.referenceNumber.isNotBlank()) {
-                Text("Ref: ${sub.referenceNumber}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (sub.answerText.isNotBlank()) {
+                Text("Answer: ${sub.answerText}", style = MaterialTheme.typography.bodyMedium)
+            }
+            if (proofBitmap != null) {
+                Image(
+                    bitmap = proofBitmap,
+                    contentDescription = "Screenshot Proof",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(120.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                )
+            } else if (sub.proofUrl.isNotBlank()) {
+                Text(
+                    text = "Proof attached",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary
+                )
             }
             if (sub.reviewNote.isNotBlank()) {
                 Surface(

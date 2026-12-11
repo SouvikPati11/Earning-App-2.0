@@ -35,8 +35,14 @@ enum class TransactionSource {
 
 enum class TransactionStatus { PENDING, COMPLETED, REVERSED, FAILED }
 enum class SubmissionStatus { PENDING, APPROVED, REJECTED }
+enum class TaskVerificationMode { MANUAL, AUTOMATIC }
 enum class TaskLifecycleStatus { AVAILABLE, PENDING, APPROVED, REJECTED, COMPLETED }
 enum class WithdrawalMethod { UPI, IMPS, BINANCE, USDT, GIFT_CARD }
+enum class WithdrawalSystemStatus(val label: String) {
+    ACTIVE("Active"),
+    HOLD("Hold"),
+    DEACTIVATED("Deactivated")
+}
 enum class WithdrawalStatus {
     REQUESTED, PENDING, UNDER_REVIEW, APPROVED, PAID, REJECTED, CANCELLED, FAILED
 }
@@ -140,13 +146,19 @@ data class EarningTask(
     val category: String = "SPONSORED",
     val rewardBcp: Long = 0L,
     val withdrawableEligible: Boolean = true,
+    val verificationMode: String = TaskVerificationMode.MANUAL.name,
+    val requiresScreenshot: Boolean = false,
+    val requiresText: Boolean = false,
     val requiresReference: Boolean = false,
     val requiresUrl: Boolean = false,
     val externalUrl: String = "",
     val active: Boolean = true,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
-)
+) {
+    fun verificationModeEnum(): TaskVerificationMode =
+        safeEnumValueOf(verificationMode, TaskVerificationMode.MANUAL)
+}
 
 @Keep
 @IgnoreExtraProperties
@@ -157,6 +169,7 @@ data class TaskSubmission(
     val taskTitle: String = "",
     val rewardBcp: Long = 0L,
     val withdrawableEligible: Boolean = true,
+    val verificationMode: String = TaskVerificationMode.MANUAL.name,
     val answerText: String = "",
     val referenceNumber: String = "",
     val proofUrl: String = "",
@@ -376,10 +389,11 @@ data class Campaign(
     @DocumentId val id: String = "",
     val title: String = "",
     val description: String = "",
+    val externalUrl: String = "",
     val sponsorName: String = "",
     val budgetBcp: Long = 0L,
     val rewardPerUserBcp: Long = 0L,
-    val withdrawableEligible: Boolean = true,
+    val withdrawableEligible: Boolean = false,
     val active: Boolean = true,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
@@ -459,15 +473,22 @@ data class PaymentMethodRule(
 
 @Serializable
 data class WithdrawalSettingsPayload(
+    val withdrawalStatus: String = WithdrawalSystemStatus.ACTIVE.name,
+    val bcpToInrRate: Double = 0.10,
+    val bcpToUsdRate: Double = 0.0012,
+    val giftCardDenominations: List<Long> = listOf(10L, 20L, 50L, 100L, 1000L),
     val methods: List<PaymentMethodRule> = defaultMethods()
 ) {
+    fun systemStatusEnum(): WithdrawalSystemStatus =
+        safeEnumValueOf(withdrawalStatus, WithdrawalSystemStatus.ACTIVE)
+
     companion object {
         fun defaultMethods(): List<PaymentMethodRule> = listOf(
             PaymentMethodRule("UPI", "UPI Instant", true, "Verified INR UPI payout rail", "INR", 0.10, 2.0, 500, 50000, "Enter UPI ID (e.g., name@upi)"),
-            PaymentMethodRule("IMPS", "IMPS / Bank Transfer", false, "Disabled pending banking KYC & tax compliance", "INR", 0.10, 3.0, 1000, 100000, "Account No + IFSC"),
-            PaymentMethodRule("BINANCE", "Binance Pay", false, "Disabled pending regional crypto compliance check", "USDT", 0.0012, 1.5, 1000, 100000, "Binance Pay ID"),
-            PaymentMethodRule("USDT", "USDT (TRC20/BEP20)", false, "Disabled pending regulatory compliance review", "USDT", 0.0012, 2.0, 2000, 100000, "USDT Wallet Address"),
-            PaymentMethodRule("GIFT_CARD", "Digital Gift Voucher", true, "Verified digital voucher redemption", "INR", 0.10, 0.0, 500, 25000, "Delivery Email")
+            PaymentMethodRule("IMPS", "IMPS / Bank Transfer", true, "Verified INR IMPS bank transfer", "INR", 0.10, 3.0, 1000, 100000, "Account No + IFSC"),
+            PaymentMethodRule("BINANCE", "Binance Pay", false, "Disabled pending regional crypto compliance check", "USD", 0.0012, 1.5, 1000, 100000, "Binance Pay ID"),
+            PaymentMethodRule("USDT", "USDT (TRC20/BEP20)", false, "Disabled pending regulatory compliance review", "USD", 0.0012, 2.0, 2000, 100000, "USDT Wallet Address"),
+            PaymentMethodRule("GIFT_CARD", "Digital Gift Voucher", true, "Verified digital voucher redemption", "INR", 0.10, 0.0, 100, 50000, "Delivery Email")
         )
     }
 }
@@ -534,28 +555,37 @@ data class AdCooldownTier(
     val id: String = "",
     val startAdNumber: Long = 1L,
     val endAdNumber: Long = 3L, // 0 or >= startAdNumber; 0 means open-ended (e.g. 7+)
+    val rewardBcp: Long = 0L,   // 0 = fall back to base/segment reward
     val cooldownSeconds: Long = 30L,
     val enabled: Boolean = true
 )
 
 @Serializable
 data class AdCooldownConfigPayload(
+    val scratchCooldownEnabled: Boolean = true,
+    val scratchTiers: List<AdCooldownTier> = defaultScratchTiers(),
     val spinCooldownEnabled: Boolean = true,
     val spinTiers: List<AdCooldownTier> = defaultSpinTiers(),
     val watchAdCooldownEnabled: Boolean = true,
     val watchAdTiers: List<AdCooldownTier> = defaultWatchAdTiers()
 ) {
     companion object {
+        fun defaultScratchTiers(): List<AdCooldownTier> = listOf(
+            AdCooldownTier("scr_t1", 1L, 3L, 15L, 15L, true),
+            AdCooldownTier("scr_t2", 4L, 6L, 10L, 45L, true),
+            AdCooldownTier("scr_t3", 7L, 0L, 5L, 90L, true)
+        )
+
         fun defaultSpinTiers(): List<AdCooldownTier> = listOf(
-            AdCooldownTier("spin_t1", 1L, 3L, 15L, true),
-            AdCooldownTier("spin_t2", 4L, 6L, 45L, true),
-            AdCooldownTier("spin_t3", 7L, 0L, 90L, true)
+            AdCooldownTier("spin_t1", 1L, 3L, 0L, 15L, true),
+            AdCooldownTier("spin_t2", 4L, 6L, 0L, 45L, true),
+            AdCooldownTier("spin_t3", 7L, 0L, 0L, 90L, true)
         )
 
         fun defaultWatchAdTiers(): List<AdCooldownTier> = listOf(
-            AdCooldownTier("ad_t1", 1L, 3L, 20L, true),
-            AdCooldownTier("ad_t2", 4L, 6L, 60L, true),
-            AdCooldownTier("ad_t3", 7L, 0L, 120L, true)
+            AdCooldownTier("ad_t1", 1L, 3L, 20L, 20L, true),
+            AdCooldownTier("ad_t2", 4L, 6L, 15L, 60L, true),
+            AdCooldownTier("ad_t3", 7L, 0L, 10L, 120L, true)
         )
     }
 }

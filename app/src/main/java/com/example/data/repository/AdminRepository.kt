@@ -29,6 +29,7 @@ import com.example.data.model.SubmissionStatus
 import com.example.data.model.SupportRequest
 import com.example.data.model.SupportStatus
 import com.example.data.model.TaskSubmission
+import com.example.data.model.TaskVerificationMode
 import com.example.data.model.TransactionSource
 import com.example.data.model.TransactionStatus
 import com.example.data.model.TransactionType
@@ -223,6 +224,14 @@ class AdminRepository(
             if (setting != null && setting.payloadJson.isNotBlank()) {
                 try { json.decodeFromString<CmsConfigPayload>(setting.payloadJson) } catch (_: Exception) { CmsConfigPayload() }
             } else CmsConfigPayload()
+        }
+
+    fun observeWithdrawalSettings(): Flow<WithdrawalSettingsPayload> =
+        db.collection("app_settings").document("withdrawal").snapshots().map { snap ->
+            val setting = snap.toObject(AppSetting::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            if (setting != null && setting.payloadJson.isNotBlank()) {
+                try { json.decodeFromString<WithdrawalSettingsPayload>(setting.payloadJson) } catch (_: Exception) { WithdrawalSettingsPayload() }
+            } else WithdrawalSettingsPayload()
         }
 
     private suspend fun writeAuditLog(
@@ -431,6 +440,9 @@ class AdminRepository(
         category: String,
         rewardBcp: Long,
         withdrawableEligible: Boolean,
+        verificationMode: String,
+        requiresScreenshot: Boolean,
+        requiresText: Boolean,
         requiresReference: Boolean,
         requiresUrl: Boolean,
         externalUrl: String,
@@ -441,6 +453,11 @@ class AdminRepository(
         val resolvedInstructions = instructions.trim().ifBlank { description.trim() }
         if (resolvedInstructions.length < 2) return Result.failure(IllegalArgumentException("Instructions must be at least 2 characters."))
         if (rewardBcp !in 1L..1_000_000L) return Result.failure(IllegalArgumentException("Reward must be between 1 and 1,000,000 BCP."))
+        val normalizedMode = if (verificationMode == TaskVerificationMode.AUTOMATIC.name) {
+            TaskVerificationMode.AUTOMATIC.name
+        } else {
+            TaskVerificationMode.MANUAL.name
+        }
         val taskId = existingId ?: "task_${UUID.randomUUID().toString().replace("-", "").take(12)}"
         val ref = db.collection("tasks").document(taskId)
         return try {
@@ -451,9 +468,12 @@ class AdminRepository(
                     "title" to title.trim().take(120),
                     "description" to description.trim().take(500),
                     "instructions" to resolvedInstructions.take(1500),
-                    "category" to category.trim().ifBlank { "SPONSORED" }.take(40),
+                    "category" to category.trim().ifBlank { "GENERAL" }.take(40),
                     "rewardBcp" to rewardBcp,
                     "withdrawableEligible" to withdrawableEligible,
+                    "verificationMode" to normalizedMode,
+                    "requiresScreenshot" to requiresScreenshot,
+                    "requiresText" to requiresText,
                     "requiresReference" to requiresReference,
                     "requiresUrl" to requiresUrl,
                     "externalUrl" to cleanedUrl,
@@ -462,15 +482,18 @@ class AdminRepository(
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
                 ref.set(payload).await()
-                writeAuditLog("TASK_CREATE", "TASK", taskId, "Created task ${title.trim()} ($rewardBcp BCP)")
+                writeAuditLog("TASK_CREATE", "TASK", taskId, "Created task ${title.trim()} ($rewardBcp BCP, $normalizedMode)")
             } else {
                 val payload = mapOf<String, Any>(
                     "title" to title.trim().take(120),
                     "description" to description.trim().take(500),
                     "instructions" to resolvedInstructions.take(1500),
-                    "category" to category.trim().ifBlank { "SPONSORED" }.take(40),
+                    "category" to category.trim().ifBlank { "GENERAL" }.take(40),
                     "rewardBcp" to rewardBcp,
                     "withdrawableEligible" to withdrawableEligible,
+                    "verificationMode" to normalizedMode,
+                    "requiresScreenshot" to requiresScreenshot,
+                    "requiresText" to requiresText,
                     "requiresReference" to requiresReference,
                     "requiresUrl" to requiresUrl,
                     "externalUrl" to cleanedUrl,
@@ -968,7 +991,23 @@ class AdminRepository(
     }
 
     suspend fun saveWithdrawalSettings(settings: WithdrawalSettingsPayload): Result<Unit> {
-        settings.methods.forEach { rule ->
+        if (settings.bcpToInrRate <= 0.0) {
+            return Result.failure(IllegalArgumentException("BCP to INR exchange rate must be > 0."))
+        }
+        if (settings.bcpToUsdRate <= 0.0) {
+            return Result.failure(IllegalArgumentException("BCP to USD exchange rate must be > 0."))
+        }
+        if (settings.giftCardDenominations.any { it <= 0L }) {
+            return Result.failure(IllegalArgumentException("Gift Card denominations must be positive numbers."))
+        }
+        val syncedMethods = settings.methods.map { rule ->
+            val syncedRate = when (rule.currencyCode.uppercase()) {
+                "USD", "USDT" -> settings.bcpToUsdRate
+                else -> settings.bcpToInrRate
+            }
+            rule.copy(exchangeRatePerBcp = syncedRate)
+        }
+        syncedMethods.forEach { rule ->
             if (rule.exchangeRatePerBcp <= 0.0) {
                 return Result.failure(IllegalArgumentException("${rule.method}: exchange rate must be greater than 0."))
             }
@@ -979,7 +1018,15 @@ class AdminRepository(
                 return Result.failure(IllegalArgumentException("${rule.method}: min BCP must be >= 10 and <= max BCP."))
             }
         }
-        return saveSetting("withdrawal", json.encodeToString(settings), "Updated withdrawal rails and exchange rates")
+        val normalized = settings.copy(
+            giftCardDenominations = settings.giftCardDenominations.distinct().sorted(),
+            methods = syncedMethods
+        )
+        return saveSetting(
+            "withdrawal",
+            json.encodeToString(normalized),
+            "Updated withdrawal system (${normalized.withdrawalStatus}, INR=${normalized.bcpToInrRate}, USD=${normalized.bcpToUsdRate})"
+        )
     }
 
     suspend fun saveAdMobSettings(settings: AdMobSettingsPayload): Result<Unit> {
@@ -989,13 +1036,17 @@ class AdminRepository(
         if (settings.dailyAdLimit < 1L) {
             return Result.failure(IllegalArgumentException("Daily ad limit must be at least 1."))
         }
-        return saveSetting("admob", json.encodeToString(settings), "Updated AdMob & Unity Ads mediation & limits")
+        val normalized = settings.copy(
+            bannerEnabled = settings.bannerEnabled || settings.homeBannerEnabled || settings.earnBannerEnabled
+        )
+        return saveSetting("admob", json.encodeToString(normalized), "Updated AdMob & Unity Ads mediation & limits")
     }
 
     suspend fun saveAdCooldownConfig(config: AdCooldownConfigPayload): Result<Unit> {
+        AdCooldownPolicy.validateTiers(config.scratchTiers).onFailure { return Result.failure(it) }
         AdCooldownPolicy.validateTiers(config.spinTiers).onFailure { return Result.failure(it) }
         AdCooldownPolicy.validateTiers(config.watchAdTiers).onFailure { return Result.failure(it) }
-        return saveSetting("ad_cooldowns", json.encodeToString(config), "Updated Spin & Watch Ad tiered cooldown rules")
+        return saveSetting("ad_cooldowns", json.encodeToString(config), "Updated Scratch, Spin & Watch Ad tiered rules")
     }
 
     suspend fun saveLudoSettings(settings: LudoSettingsPayload): Result<Unit> =
@@ -1173,31 +1224,53 @@ class AdminRepository(
         }
     }
 
-    suspend fun createCampaign(campaign: Campaign): Result<Unit> {
-        if (campaign.title.trim().length < 2) return Result.failure(IllegalArgumentException("Campaign title too short."))
-        if (campaign.sponsorName.trim().length < 2) return Result.failure(IllegalArgumentException("Sponsor name too short."))
-        if (campaign.rewardPerUserBcp < 1L) return Result.failure(IllegalArgumentException("Reward per user must be >= 1 BCP."))
-        val id = "cmp_${UUID.randomUUID().toString().replace("-", "").take(12)}"
+    suspend fun saveCampaign(
+        existingId: String?,
+        title: String,
+        description: String,
+        externalUrl: String,
+        active: Boolean
+    ): Result<Unit> {
+        val cleanTitle = title.trim()
+        val cleanDesc = description.trim()
+        val cleanUrl = externalUrl.trim().take(500)
+        if (cleanTitle.length < 2) return Result.failure(IllegalArgumentException("Campaign title too short."))
+        if (cleanDesc.length < 2) return Result.failure(IllegalArgumentException("Campaign description too short."))
+        val id = existingId ?: "cmp_${UUID.randomUUID().toString().replace("-", "").take(12)}"
         val ref = db.collection("campaigns").document(id)
         return try {
             requireAdminActor()
-            ref.set(
-                mapOf(
-                    "title" to campaign.title.trim().take(120),
-                    "description" to campaign.description.trim().ifBlank { "Partner promotion" }.take(500),
-                    "sponsorName" to campaign.sponsorName.trim().take(80),
-                    "budgetBcp" to campaign.budgetBcp.coerceAtLeast(0L),
-                    "rewardPerUserBcp" to campaign.rewardPerUserBcp,
-                    "withdrawableEligible" to campaign.withdrawableEligible,
-                    "active" to campaign.active,
-                    "createdAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
-            writeAuditLog("CAMPAIGN_CREATE", "CAMPAIGN", id, campaign.title.trim())
+            if (existingId == null) {
+                ref.set(
+                    mapOf(
+                        "title" to cleanTitle.take(120),
+                        "description" to cleanDesc.take(500),
+                        "externalUrl" to cleanUrl,
+                        "sponsorName" to "",
+                        "budgetBcp" to 0L,
+                        "rewardPerUserBcp" to 0L,
+                        "withdrawableEligible" to false,
+                        "active" to active,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+                writeAuditLog("CAMPAIGN_CREATE", "CAMPAIGN", id, cleanTitle)
+            } else {
+                ref.update(
+                    mapOf(
+                        "title" to cleanTitle.take(120),
+                        "description" to cleanDesc.take(500),
+                        "externalUrl" to cleanUrl,
+                        "active" to active,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+                writeAuditLog("CAMPAIGN_UPDATE", "CAMPAIGN", id, cleanTitle)
+            }
             Result.success(Unit)
         } catch (e: CancellationException) { throw e } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.CREATE, ref.path)
+            handleFirestoreError(e, OperationType.WRITE, ref.path)
             Result.failure(e)
         }
     }

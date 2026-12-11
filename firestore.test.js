@@ -756,4 +756,62 @@ test("Single-use ad_claims replay protection and ALERT announcement priority", a
       updatedAt: ts,
     })
   );
+
+  // Admin creates AUTOMATIC and MANUAL tasks, plus link-only campaign
+  await assertSucceeds(
+    admin.collection("tasks").doc("task_auto_1").set({
+      title: "Auto Verified Link",
+      description: "Open partner guide",
+      instructions: "Visit partner guide",
+      category: "GENERAL",
+      rewardBcp: 35,
+      withdrawableEligible: true,
+      verificationMode: "AUTOMATIC",
+      requiresScreenshot: false,
+      requiresText: false,
+      externalUrl: "https://example.com",
+      active: true,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertSucceeds(
+    alice.collection("task_submissions").doc(`auto_${ALICE_UID}_task_auto_1`).set({
+      userId: ALICE_UID,
+      taskId: "task_auto_1",
+      taskTitle: "Auto Verified Link",
+      rewardBcp: 35,
+      withdrawableEligible: true,
+      verificationMode: "AUTOMATIC",
+      answerText: "",
+      status: "APPROVED",
+      createdAt: pastDate(500),
+      updatedAt: pastDate(500),
+    })
+  );
+  // Spoofing APPROVED status with wrong rewardBcp or wrong doc id fails
+  await assertFails(
+    alice.collection("task_submissions").doc("spoof_auto").set({
+      userId: ALICE_UID,
+      taskId: "task_auto_1",
+      taskTitle: "Auto Verified Link",
+      rewardBcp: 35,
+      withdrawableEligible: true,
+      verificationMode: "AUTOMATIC",
+      answerText: "",
+      status: "APPROVED",
+      createdAt: pastDate(500),
+      updatedAt: pastDate(500),
+    })
+  );
+  await assertSucceeds(
+    admin.collection("campaigns").doc("cmp_link_1").set({
+      title: "Campus Scholarship Fair",
+      description: "Explore partner scholarship links.",
+      externalUrl: "https://example.com/fair",
+      active: true,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
 });

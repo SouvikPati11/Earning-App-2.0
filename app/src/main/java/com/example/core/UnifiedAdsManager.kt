@@ -422,6 +422,7 @@ fun ArenaBannerAdSlot(
 
     val context = LocalContext.current
     val activity = remember(context) { context.findActivity() }
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     val network = settings.bannerNetworkEnum()
     val admobUnit = remember(settings.bannerUnitId, settings.admobTestMode) {
         unifiedAdsManager.adMobManager.resolveBannerUnitId(
@@ -436,125 +437,165 @@ fun ArenaBannerAdSlot(
         settings.unityGameId.trim().ifBlank { UnifiedAdsManager.DEFAULT_UNITY_GAME_ID }
     }
 
-    var bannerLoaded by remember(placementTag, network, admobUnit, unityPlacement, unityGameId, settings.admobTestMode, settings.unityTestMode) {
+    var bannerLoaded by remember(
+        placementTag, network, admobUnit, unityPlacement, unityGameId,
+        settings.admobTestMode, settings.unityTestMode, settings.adsEnabled, settings.bannerEnabled
+    ) {
         mutableStateOf(false)
     }
-    var bannerFailed by remember(placementTag, network, admobUnit, unityPlacement, unityGameId, settings.admobTestMode, settings.unityTestMode) {
+    var bannerFailed by remember(
+        placementTag, network, admobUnit, unityPlacement, unityGameId,
+        settings.admobTestMode, settings.unityTestMode, settings.adsEnabled, settings.bannerEnabled
+    ) {
         mutableStateOf(false)
-    }
-
-    val admobContainer = remember(placementTag, network, admobUnit, settings.admobTestMode) {
-        if (network == AdNetworkType.ADMOB) FrameLayout(context) else null
-    }
-
-    val unityContainer = remember(placementTag, network, unityPlacement, unityGameId, settings.unityTestMode) {
-        if (network == AdNetworkType.UNITY) FrameLayout(context) else null
-    }
-    var unityBannerView by remember(placementTag, network, unityPlacement, unityGameId, settings.unityTestMode) {
-        mutableStateOf<BannerView?>(null)
-    }
-
-    DisposableEffect(placementTag, network, admobContainer, admobUnit, unityContainer, unityPlacement, unityGameId, settings.admobTestMode, settings.unityTestMode) {
-        bannerLoaded = false
-        bannerFailed = false
-        var localAdView: AdView? = null
-
-        if (network == AdNetworkType.ADMOB && admobContainer != null) {
-            val adView = AdView(context).apply {
-                setAdSize(AdSize.BANNER)
-                adUnitId = admobUnit
-                adListener = object : AdListener() {
-                    override fun onAdLoaded() {
-                        bannerLoaded = true
-                        bannerFailed = false
-                    }
-
-                    override fun onAdFailedToLoad(error: LoadAdError) {
-                        Log.w("ArenaBannerAdSlot", "AdMob banner failed ($placementTag, $admobUnit): ${error.message}")
-                        bannerLoaded = false
-                        bannerFailed = true
-                    }
-                }
-            }
-            localAdView = adView
-            admobContainer.removeAllViews()
-            admobContainer.addView(
-                adView,
-                FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                    Gravity.CENTER
-                )
-            )
-            adView.loadAd(AdRequest.Builder().build())
-        } else if (network == AdNetworkType.UNITY && activity != null && unityContainer != null) {
-            unifiedAdsManager.ensureUnityInitialized(unityGameId, settings.unityTestMode) {
-                activity.runOnUiThread {
-                    unityBannerView?.let { prev ->
-                        prev.listener = null
-                        (prev.parent as? ViewGroup)?.removeView(prev)
-                        prev.destroy()
-                    }
-                    val banner = BannerView(activity, unityPlacement, UnityBannerSize(320, 50)).apply {
-                        listener = object : BannerView.IListener {
-                            override fun onBannerLoaded(view: BannerView) {
-                                bannerLoaded = true
-                                bannerFailed = false
-                            }
-
-                            override fun onBannerShown(view: BannerView) {}
-                            override fun onBannerClick(view: BannerView) {}
-                            override fun onBannerFailedToLoad(view: BannerView, errorInfo: BannerErrorInfo) {
-                                Log.w("ArenaBannerAdSlot", "Unity banner failed ($placementTag): ${errorInfo.errorMessage}")
-                                bannerLoaded = false
-                                bannerFailed = true
-                            }
-
-                            override fun onBannerLeftApplication(view: BannerView) {}
-                        }
-                    }
-                    unityBannerView = banner
-                    unityContainer.removeAllViews()
-                    unityContainer.addView(
-                        banner,
-                        FrameLayout.LayoutParams(
-                            ViewGroup.LayoutParams.WRAP_CONTENT,
-                            ViewGroup.LayoutParams.WRAP_CONTENT,
-                            Gravity.CENTER
-                        )
-                    )
-                    banner.load()
-                }
-            }
-        }
-
-        onDispose {
-            localAdView?.let { view ->
-                view.adListener = object : AdListener() {}
-                (view.parent as? ViewGroup)?.removeView(view)
-                view.destroy()
-            }
-            admobContainer?.removeAllViews()
-            unityBannerView?.let { uView ->
-                uView.listener = null
-                (uView.parent as? ViewGroup)?.removeView(uView)
-                uView.destroy()
-            }
-            unityContainer?.removeAllViews()
-            unityBannerView = null
-        }
     }
 
     if (bannerFailed && !bannerLoaded) {
         return
     }
 
-    Box(
+    androidx.compose.foundation.layout.BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
-            .height(50.dp),
+            .height(56.dp),
         contentAlignment = Alignment.Center
     ) {
+        val widthDp = maxWidth.value.toInt().coerceAtLeast(320)
+        val admobBannerSize = remember(widthDp) {
+            AdSize.getCurrentOrientationAnchoredAdaptiveBannerAdSize(context, widthDp)
+        }
+
+        val admobContainer = remember(placementTag, network, admobUnit, settings.admobTestMode, widthDp) {
+            if (network == AdNetworkType.ADMOB) FrameLayout(context) else null
+        }
+        val unityContainer = remember(placementTag, network, unityPlacement, unityGameId, settings.unityTestMode) {
+            if (network == AdNetworkType.UNITY) FrameLayout(context) else null
+        }
+        var activeAdView by remember(placementTag, network, admobUnit, settings.admobTestMode, widthDp) {
+            mutableStateOf<AdView?>(null)
+        }
+        var unityBannerView by remember(placementTag, network, unityPlacement, unityGameId, settings.unityTestMode) {
+            mutableStateOf<BannerView?>(null)
+        }
+
+        DisposableEffect(lifecycleOwner, activeAdView) {
+            val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+                when (event) {
+                    androidx.lifecycle.Lifecycle.Event.ON_RESUME -> activeAdView?.resume()
+                    androidx.lifecycle.Lifecycle.Event.ON_PAUSE -> activeAdView?.pause()
+                    else -> Unit
+                }
+            }
+            lifecycleOwner.lifecycle.addObserver(observer)
+            onDispose {
+                lifecycleOwner.lifecycle.removeObserver(observer)
+            }
+        }
+
+        DisposableEffect(
+            placementTag, network, admobContainer, admobUnit, admobBannerSize,
+            unityContainer, unityPlacement, unityGameId, settings.admobTestMode, settings.unityTestMode
+        ) {
+            bannerLoaded = false
+            bannerFailed = false
+            var localAdView: AdView? = null
+
+            if (network == AdNetworkType.ADMOB && admobContainer != null) {
+                val adView = AdView(context).apply {
+                    setAdSize(admobBannerSize)
+                    adUnitId = admobUnit
+                    adListener = object : AdListener() {
+                        override fun onAdLoaded() {
+                            bannerLoaded = true
+                            bannerFailed = false
+                        }
+
+                        override fun onAdFailedToLoad(error: LoadAdError) {
+                            Log.w("ArenaBannerAdSlot", "AdMob banner failed ($placementTag, $admobUnit): ${error.message}")
+                            bannerLoaded = false
+                            bannerFailed = true
+                        }
+                    }
+                }
+                localAdView = adView
+                activeAdView = adView
+                admobContainer.removeAllViews()
+                admobContainer.addView(
+                    adView,
+                    FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        Gravity.CENTER
+                    )
+                )
+                admobContainer.post {
+                    if (adView.isAttachedToWindow || admobContainer.isAttachedToWindow) {
+                        adView.loadAd(AdRequest.Builder().build())
+                    } else {
+                        adView.loadAd(AdRequest.Builder().build())
+                    }
+                    adView.resume()
+                }
+            } else if (network == AdNetworkType.UNITY && activity != null && unityContainer != null) {
+                unifiedAdsManager.ensureUnityInitialized(unityGameId, settings.unityTestMode) {
+                    activity.runOnUiThread {
+                        unityBannerView?.let { prev ->
+                            prev.listener = null
+                            (prev.parent as? ViewGroup)?.removeView(prev)
+                            prev.destroy()
+                        }
+                        val banner = BannerView(activity, unityPlacement, UnityBannerSize(320, 50)).apply {
+                            listener = object : BannerView.IListener {
+                                override fun onBannerLoaded(view: BannerView) {
+                                    bannerLoaded = true
+                                    bannerFailed = false
+                                }
+
+                                override fun onBannerShown(view: BannerView) {}
+                                override fun onBannerClick(view: BannerView) {}
+                                override fun onBannerFailedToLoad(view: BannerView, errorInfo: BannerErrorInfo) {
+                                    Log.w("ArenaBannerAdSlot", "Unity banner failed ($placementTag): ${errorInfo.errorMessage}")
+                                    bannerLoaded = false
+                                    bannerFailed = true
+                                }
+
+                                override fun onBannerLeftApplication(view: BannerView) {}
+                            }
+                        }
+                        unityBannerView = banner
+                        unityContainer.removeAllViews()
+                        unityContainer.addView(
+                            banner,
+                            FrameLayout.LayoutParams(
+                                ViewGroup.LayoutParams.WRAP_CONTENT,
+                                ViewGroup.LayoutParams.WRAP_CONTENT,
+                                Gravity.CENTER
+                            )
+                        )
+                        unityContainer.post { banner.load() }
+                    }
+                }
+            }
+
+            onDispose {
+                localAdView?.let { view ->
+                    view.adListener = object : AdListener() {}
+                    view.pause()
+                    (view.parent as? ViewGroup)?.removeView(view)
+                    view.destroy()
+                }
+                activeAdView = null
+                admobContainer?.removeAllViews()
+                unityBannerView?.let { uView ->
+                    uView.listener = null
+                    (uView.parent as? ViewGroup)?.removeView(uView)
+                    uView.destroy()
+                }
+                unityContainer?.removeAllViews()
+                unityBannerView = null
+            }
+        }
+
         when (network) {
             AdNetworkType.ADMOB -> {
                 if (admobContainer != null) {
@@ -562,7 +603,7 @@ fun ArenaBannerAdSlot(
                         factory = { admobContainer },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(50.dp)
+                            .height(56.dp)
                     )
                 }
             }
@@ -572,7 +613,7 @@ fun ArenaBannerAdSlot(
                         factory = { unityContainer },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(50.dp)
+                            .height(56.dp)
                     )
                 }
             }

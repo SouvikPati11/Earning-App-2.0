@@ -2,7 +2,6 @@ package com.example.ui.screens
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -24,6 +23,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.CallMade
 import androidx.compose.material.icons.automirrored.filled.CallReceived
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Article
 import androidx.compose.material.icons.filled.Assignment
 import androidx.compose.material.icons.filled.AutoAwesome
@@ -32,11 +32,9 @@ import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.CardGiftcard
 import androidx.compose.material.icons.filled.Casino
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.OndemandVideo
 import androidx.compose.material.icons.filled.PlayCircle
-import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -47,11 +45,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -70,7 +68,6 @@ import com.example.data.model.Campaign
 import com.example.data.model.CmsPageConfig
 import com.example.data.model.CustomCmsPage
 import com.example.data.model.EarningTask
-import com.example.data.model.LudoMode
 import com.example.data.model.ReferralSettingsPayload
 import com.example.data.model.RewardConfig
 import com.example.data.model.TaskLifecycleStatus
@@ -81,7 +78,6 @@ import com.example.domain.TaskFilterLogic
 import com.example.ui.components.Arena3dCard
 import com.example.ui.components.Arena3dCompactButton
 import com.example.ui.components.Arena3dIconBadge
-import com.example.ui.components.Arena3dSecondaryButton
 import com.example.ui.components.ArenaRadialRingCanvas
 import com.example.ui.components.BcpWalletHeroCard
 import com.example.ui.components.EmptyStateCard
@@ -133,13 +129,12 @@ fun HomeScreen(
     onNavigateReferral: () -> Unit = {},
     onNavigateWithdraw: () -> Unit,
     onNavigateLudo: () -> Unit,
-    onStartLocalPractice: (LudoMode) -> Unit,
-    onStartLocalPassAndPlay: (LudoMode) -> Unit,
     onNavigateWallet: () -> Unit,
     onNavigateNotifications: () -> Unit,
     onOpenCustomPage: (String) -> Unit = {},
     onQuickCheckin: () -> Unit
 ) {
+    val uriHandler = LocalUriHandler.current
     val profile = (profileState as? UiState.Success)?.data
     val wallet = (walletState as? UiState.Success)?.data ?: BcpWallet()
     val recentTx = ((transactionsState as? UiState.Success)?.data ?: emptyList()).take(4)
@@ -223,11 +218,9 @@ fun HomeScreen(
                 Spacer(Modifier.width(8.dp))
 
                 Surface(
-                    color = MaterialTheme.colorScheme.surface,
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
                     shape = RoundedCornerShape(999.dp),
-                    shadowElevation = 4.dp,
                     modifier = Modifier
-                        .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(999.dp))
                         .clip(RoundedCornerShape(999.dp))
                         .clickable(onClick = onNavigateNotifications)
                         .testTag("home_notifications_shortcut")
@@ -528,10 +521,10 @@ fun HomeScreen(
             }
         }
 
-        // Featured Campaigns Carousel (when present)
+        // Featured Campaigns Carousel (Title, Description, Link only — no BCP rewards)
         if (campaigns.isNotEmpty()) {
             item {
-                SectionHeader(title = "Featured Opportunities", subtitle = "Sponsored student campaigns")
+                SectionHeader(title = "Featured Opportunities", subtitle = "Student partner links")
                 Spacer(Modifier.height(10.dp))
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     items(campaigns, key = { it.id }) { cmp ->
@@ -541,26 +534,19 @@ fun HomeScreen(
                             elevation = 4.dp,
                             accentColor = MaterialTheme.colorScheme.primary,
                             contentPadding = PaddingValues(14.dp),
-                            onClick = { onNavigateEarnTab(EarnTab.CHECKIN) }
+                            onClick = if (cmp.externalUrl.isNotBlank()) {
+                                {
+                                    try { uriHandler.openUri(cmp.externalUrl) } catch (_: Exception) { }
+                                }
+                            } else null
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                StatusPill(
-                                    text = cmp.sponsorName.uppercase(),
-                                    containerColor = MaterialTheme.colorScheme.primaryContainer,
-                                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer
-                                )
-                                StatusPill(
-                                    text = "+${cmp.rewardPerUserBcp} BCP",
-                                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer
-                                )
-                            }
-                            Spacer(Modifier.height(8.dp))
-                            Text(cmp.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                text = cmp.title,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                             Spacer(Modifier.height(4.dp))
                             Text(
                                 text = cmp.description,
@@ -569,17 +555,28 @@ fun HomeScreen(
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
+                            if (cmp.externalUrl.isNotBlank()) {
+                                Spacer(Modifier.height(10.dp))
+                                Arena3dCompactButton(
+                                    text = "Open Link",
+                                    icon = Icons.AutoMirrored.Filled.OpenInNew,
+                                    filled = false,
+                                    onClick = {
+                                        try { uriHandler.openUri(cmp.externalUrl) } catch (_: Exception) { }
+                                    }
+                                )
+                            }
                         }
                     }
                 }
             }
         }
 
-        // Ludo Game Contest Hero Banner + Quick Modes
+        // Ludo Game Contest Hero Banner
         item {
             Arena3dCard(
                 cornerRadius = 24.dp,
-                elevation = 8.dp,
+                elevation = 4.dp,
                 accentColor = GamePointsTeal,
                 contentPadding = PaddingValues(0.dp)
             ) {
@@ -620,7 +617,7 @@ fun HomeScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             StatusPill(
-                                text = "CONTESTS • BOT • PASS & PLAY",
+                                text = "CONTESTS",
                                 containerColor = EmeraldBright.copy(alpha = 0.28f),
                                 contentColor = Color.White
                             )
@@ -643,7 +640,7 @@ fun HomeScreen(
                                     fontWeight = FontWeight.Bold
                                 )
                                 Text(
-                                    text = cmsPage.bannerSubtitle.ifBlank { "Join BCP Point contests or practice vs AI bots." },
+                                    text = cmsPage.bannerSubtitle.ifBlank { "Join Ludo contests to win BCP Points." },
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = VaultTextLight
                                 )
@@ -656,38 +653,6 @@ fun HomeScreen(
                             )
                         }
                     }
-                }
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Arena3dSecondaryButton(
-                        text = "Play vs Bot",
-                        icon = Icons.Filled.SmartToy,
-                        onClick = {
-                            onStartLocalPractice(LudoMode.TWO_PLAYER)
-                            onNavigateLudo()
-                        },
-                        accentColor = GamePointsTeal,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("home_quick_ai_ludo")
-                    )
-                    Arena3dSecondaryButton(
-                        text = "Pass & Play",
-                        icon = Icons.Filled.Group,
-                        onClick = {
-                            onStartLocalPassAndPlay(LudoMode.TWO_PLAYER)
-                            onNavigateLudo()
-                        },
-                        accentColor = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("home_quick_pass_play_ludo")
-                    )
                 }
             }
         }

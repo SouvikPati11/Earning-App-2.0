@@ -253,7 +253,11 @@ fun AdminAdsMediationSection(
             )
         }
 
-        // Tiered Ad Cooldown Config Card
+        // Tiered Ad Reward & Cooldown Config Card
+        var scratchCooldownEn by remember(adCooldownConfig) { mutableStateOf(adCooldownConfig.scratchCooldownEnabled) }
+        var scratchTiers by remember(adCooldownConfig) {
+            mutableStateOf(adCooldownConfig.scratchTiers.ifEmpty { AdCooldownConfigPayload.defaultScratchTiers() })
+        }
         var spinCooldownEn by remember(adCooldownConfig) { mutableStateOf(adCooldownConfig.spinCooldownEnabled) }
         var spinTiers by remember(adCooldownConfig) {
             mutableStateOf(adCooldownConfig.spinTiers.ifEmpty { AdCooldownConfigPayload.defaultSpinTiers() })
@@ -263,6 +267,7 @@ fun AdminAdsMediationSection(
             mutableStateOf(adCooldownConfig.watchAdTiers.ifEmpty { AdCooldownConfigPayload.defaultWatchAdTiers() })
         }
 
+        val scratchValid = remember(scratchTiers) { AdCooldownPolicy.validateTiers(scratchTiers) }
         val spinValid = remember(spinTiers) { AdCooldownPolicy.validateTiers(spinTiers) }
         val watchValid = remember(watchTiers) { AdCooldownPolicy.validateTiers(watchTiers) }
 
@@ -271,13 +276,24 @@ fun AdminAdsMediationSection(
                 Arena3dIconBadge(icon = Icons.Filled.Timer, accent = GoldAccent, contentDescription = null)
                 Spacer(Modifier.width(12.dp))
                 SectionHeader(
-                    title = "Tiered Ad Cooldowns (Anti-Spam)",
-                    subtitle = "Server & client enforce progressive wait timers after consecutive ads",
+                    title = "Rewarded Ad Tiers & Cooldowns",
+                    subtitle = "Set reward BCP and wait timers per ad range",
                     modifier = Modifier.weight(1f)
                 )
             }
             Spacer(Modifier.height(10.dp))
-            Arena3dToggleRow("Spin Wheel Ad Cooldown Enabled", spinCooldownEn, { spinCooldownEn = it }, accentColor = GoldAccent)
+            Arena3dToggleRow("Scratch Card Ad Tiers Enabled", scratchCooldownEn, { scratchCooldownEn = it }, accentColor = EmeraldPrimary)
+            Spacer(Modifier.height(8.dp))
+            CooldownTierEditorList(
+                title = "Scratch Card Tiers",
+                tiers = scratchTiers,
+                accent = EmeraldPrimary,
+                errorText = scratchValid.exceptionOrNull()?.message,
+                onChange = { scratchTiers = it }
+            )
+
+            Spacer(Modifier.height(14.dp))
+            Arena3dToggleRow("Spin Wheel Ad Tiers Enabled", spinCooldownEn, { spinCooldownEn = it }, accentColor = GoldAccent)
             Spacer(Modifier.height(8.dp))
             CooldownTierEditorList(
                 title = "Spin Wheel Tiers",
@@ -288,7 +304,7 @@ fun AdminAdsMediationSection(
             )
 
             Spacer(Modifier.height(14.dp))
-            Arena3dToggleRow("Watch Ad Cooldown Enabled", watchCooldownEn, { watchCooldownEn = it }, accentColor = IndigoAccent)
+            Arena3dToggleRow("Watch Ad Tiers Enabled", watchCooldownEn, { watchCooldownEn = it }, accentColor = IndigoAccent)
             Spacer(Modifier.height(8.dp))
             CooldownTierEditorList(
                 title = "Watch Ad Tiers",
@@ -300,11 +316,13 @@ fun AdminAdsMediationSection(
 
             Spacer(Modifier.height(12.dp))
             Tactile3dButton(
-                text = "Save Tiered Cooldown Rules",
-                enabled = spinValid.isSuccess && watchValid.isSuccess,
+                text = "Save Tiered Ad Rules",
+                enabled = scratchValid.isSuccess && spinValid.isSuccess && watchValid.isSuccess,
                 onClick = {
                     onSaveAdCooldown(
                         AdCooldownConfigPayload(
+                            scratchCooldownEnabled = scratchCooldownEn,
+                            scratchTiers = scratchTiers,
                             spinCooldownEnabled = spinCooldownEn,
                             spinTiers = spinTiers,
                             watchAdCooldownEnabled = watchCooldownEn,
@@ -381,6 +399,7 @@ private fun CooldownTierEditorList(
                         id = "tier_${UUID.randomUUID().toString().take(6)}",
                         startAdNumber = nextStart,
                         endAdNumber = 0L,
+                        rewardBcp = 10L,
                         cooldownSeconds = 60L,
                         enabled = true
                     )
@@ -389,64 +408,83 @@ private fun CooldownTierEditorList(
         )
     }
     Spacer(Modifier.height(6.dp))
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         tiers.forEachIndexed { idx, tier ->
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Arena3dTextField(
-                    value = tier.startAdNumber.toString(),
-                    onValueChange = { v ->
-                        val mutable = tiers.toMutableList()
-                        mutable[idx] = tier.copy(startAdNumber = (v.toLongOrNull() ?: 1L).coerceAtLeast(1L))
-                        onChange(mutable)
-                    },
-                    label = "From #",
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    modifier = Modifier.weight(0.8f)
-                )
-                Arena3dTextField(
-                    value = tier.endAdNumber.toString(),
-                    onValueChange = { v ->
-                        val mutable = tiers.toMutableList()
-                        mutable[idx] = tier.copy(endAdNumber = (v.toLongOrNull() ?: 0L).coerceAtLeast(0L))
-                        onChange(mutable)
-                    },
-                    label = "To # (0=+)",
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    modifier = Modifier.weight(0.9f)
-                )
-                Arena3dTextField(
-                    value = tier.cooldownSeconds.toString(),
-                    onValueChange = { v ->
-                        val mutable = tiers.toMutableList()
-                        mutable[idx] = tier.copy(cooldownSeconds = (v.toLongOrNull() ?: 0L).coerceIn(0L, 86400L))
-                        onChange(mutable)
-                    },
-                    label = "Wait (s)",
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    modifier = Modifier.weight(0.9f)
-                )
-                Arena3dCompactButton(
-                    text = if (tier.enabled) "ON" else "OFF",
-                    filled = tier.enabled,
-                    containerColor = accent,
-                    contentColor = Color.White,
-                    onClick = {
-                        val mutable = tiers.toMutableList()
-                        mutable[idx] = tier.copy(enabled = !tier.enabled)
-                        onChange(mutable)
-                    }
-                )
-                if (tiers.size > 1) {
-                    IconButton(onClick = {
-                        val mutable = tiers.toMutableList()
-                        mutable.removeAt(idx)
-                        onChange(mutable)
-                    }) {
-                        Icon(Icons.Filled.Delete, contentDescription = "Remove Tier", tint = CoralDanger)
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Arena3dTextField(
+                        value = tier.startAdNumber.toString(),
+                        onValueChange = { v ->
+                            val mutable = tiers.toMutableList()
+                            mutable[idx] = tier.copy(startAdNumber = (v.toLongOrNull() ?: 1L).coerceAtLeast(1L))
+                            onChange(mutable)
+                        },
+                        label = "From #",
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.weight(1f)
+                    )
+                    Arena3dTextField(
+                        value = tier.endAdNumber.toString(),
+                        onValueChange = { v ->
+                            val mutable = tiers.toMutableList()
+                            mutable[idx] = tier.copy(endAdNumber = (v.toLongOrNull() ?: 0L).coerceAtLeast(0L))
+                            onChange(mutable)
+                        },
+                        label = "To # (0=+)",
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.weight(1f)
+                    )
+                    Arena3dTextField(
+                        value = tier.rewardBcp.toString(),
+                        onValueChange = { v ->
+                            val mutable = tiers.toMutableList()
+                            mutable[idx] = tier.copy(rewardBcp = (v.toLongOrNull() ?: 0L).coerceIn(0L, 1000L))
+                            onChange(mutable)
+                        },
+                        label = "Reward BCP",
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Arena3dTextField(
+                        value = tier.cooldownSeconds.toString(),
+                        onValueChange = { v ->
+                            val mutable = tiers.toMutableList()
+                            mutable[idx] = tier.copy(cooldownSeconds = (v.toLongOrNull() ?: 0L).coerceIn(0L, 86400L))
+                            onChange(mutable)
+                        },
+                        label = "Wait (s)",
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.weight(1f)
+                    )
+                    Arena3dCompactButton(
+                        text = if (tier.enabled) "ON" else "OFF",
+                        filled = tier.enabled,
+                        containerColor = accent,
+                        contentColor = Color.White,
+                        onClick = {
+                            val mutable = tiers.toMutableList()
+                            mutable[idx] = tier.copy(enabled = !tier.enabled)
+                            onChange(mutable)
+                        }
+                    )
+                    if (tiers.size > 1) {
+                        IconButton(onClick = {
+                            val mutable = tiers.toMutableList()
+                            mutable.removeAt(idx)
+                            onChange(mutable)
+                        }) {
+                            Icon(Icons.Filled.Delete, contentDescription = "Remove Tier", tint = CoralDanger)
+                        }
                     }
                 }
             }
@@ -669,7 +707,7 @@ fun AdminGameContestsSection(
             Spacer(Modifier.height(10.dp))
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Arena3dToggleRow("Contests Enabled", contestMode, { contestMode = it }, accentColor = GamePointsTeal)
-                Arena3dToggleRow("Free Practice Mode Enabled", freePlay, { freePlay = it }, accentColor = GamePointsTeal)
+                Arena3dToggleRow("Allow Free-Entry Contests", freePlay, { freePlay = it }, accentColor = GamePointsTeal)
                 Arena3dToggleRow("Allow 2P Tables", p2Enabled, { p2Enabled = it }, accentColor = GamePointsTeal)
                 Arena3dToggleRow("Allow 3P Tables", p3Enabled, { p3Enabled = it }, accentColor = GamePointsTeal)
                 Arena3dToggleRow("Allow 4P Tables", p4Enabled, { p4Enabled = it }, accentColor = GamePointsTeal)
@@ -701,9 +739,9 @@ fun AdminGameContestsSection(
         }
 
         if (ludoRooms.isEmpty()) {
-            EmptyStateCard("No Active Ludo Rooms", "Public and private contest tables appear here once players create rooms.")
+            EmptyStateCard("No Active Contests", "Active contest matches appear here once players join.")
         } else {
-            SectionHeader(title = "Recent Match Tables (${ludoRooms.size})")
+            SectionHeader(title = "Recent Contest Matches (${ludoRooms.size})")
             ludoRooms.take(10).forEach { room ->
                 Arena3dCard(accentColor = GamePointsTeal, contentPadding = PaddingValues(12.dp)) {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {

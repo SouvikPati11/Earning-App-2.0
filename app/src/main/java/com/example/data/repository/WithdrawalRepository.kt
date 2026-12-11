@@ -10,6 +10,8 @@ import com.example.data.model.TransactionType
 import com.example.data.model.WithdrawalRequest
 import com.example.data.model.WithdrawalSettingsPayload
 import com.example.data.model.WithdrawalStatus
+import com.example.data.model.WithdrawalSystemStatus
+import com.example.domain.WithdrawalPolicy
 import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.DocumentSnapshot
@@ -59,12 +61,20 @@ class WithdrawalRepository(
 
     suspend fun requestWithdrawal(
         userId: String,
+        settings: WithdrawalSettingsPayload,
         methodRule: PaymentMethodRule,
         amountBcp: Long,
         paymentDetails: String
     ): Result<WithdrawalRequest> {
+        when (settings.systemStatusEnum()) {
+            WithdrawalSystemStatus.HOLD ->
+                return Result.failure(IllegalStateException("Withdrawals are temporarily on HOLD by Admin."))
+            WithdrawalSystemStatus.DEACTIVATED ->
+                return Result.failure(IllegalStateException("Withdrawals are currently deactivated by Admin."))
+            WithdrawalSystemStatus.ACTIVE -> Unit
+        }
         if (!methodRule.enabled) {
-            return Result.failure(IllegalStateException("${methodRule.displayName} is currently disabled by Admin pending compliance checks."))
+            return Result.failure(IllegalStateException("${methodRule.displayName} is currently disabled by Admin."))
         }
         val trimmedDetails = paymentDetails.trim()
         if (trimmedDetails.length < 3 || trimmedDetails.length > 300) {
@@ -77,9 +87,15 @@ class WithdrawalRepository(
         val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
         if (uid != userId) return Result.failure(IllegalStateException("User mismatch"))
 
-        val feeBcp = ((amountBcp * methodRule.feePercent) / 100.0).toLong().coerceIn(0L, amountBcp - 1L)
-        val netBcp = amountBcp - feeBcp
-        val estimatedPayout = (netBcp * methodRule.exchangeRatePerBcp).coerceAtLeast(0.01)
+        val breakdown = WithdrawalPolicy.calculateBreakdown(
+            amountBcp = amountBcp,
+            exchangeRatePerBcp = methodRule.exchangeRatePerBcp,
+            feePercent = methodRule.feePercent,
+            currencyCode = methodRule.currencyCode
+        )
+        val feeBcp = breakdown.feeBcp
+        val netBcp = breakdown.netBcp
+        val estimatedPayout = breakdown.finalPayable.coerceAtLeast(0.01)
 
         val wdId = "wd_${UUID.randomUUID().toString().replace("-", "").take(16)}"
         val idempotencyKey = "wd_res_$wdId"

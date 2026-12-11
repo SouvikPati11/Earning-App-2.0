@@ -1,6 +1,5 @@
 package com.example.ui.screens
 
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -41,9 +40,13 @@ import com.example.data.model.BcpWallet
 import com.example.data.model.CmsPageConfig
 import com.example.data.model.PaymentMethodRule
 import com.example.data.model.WalletTransaction
+import com.example.data.model.WithdrawalMethod
 import com.example.data.model.WithdrawalRequest
 import com.example.data.model.WithdrawalSettingsPayload
 import com.example.data.model.WithdrawalStatus
+import com.example.data.model.WithdrawalSystemStatus
+import com.example.data.model.safeEnumValueOf
+import com.example.domain.WithdrawalPolicy
 import com.example.ui.components.Arena3dCard
 import com.example.ui.components.Arena3dCompactButton
 import com.example.ui.components.Arena3dIconBadge
@@ -222,7 +225,7 @@ fun WalletWithdrawScreen(
             item {
                 WithdrawalRequestForm(
                     totalBalance = wallet.totalBalance,
-                    methods = withdrawalSettings.methods,
+                    withdrawalSettings = withdrawalSettings,
                     withdrawalsEnabled = withdrawalsEnabled,
                     isSubmitting = isSubmittingWithdrawal,
                     onRequestWithdrawal = onRequestWithdrawal
@@ -255,30 +258,123 @@ fun WalletWithdrawScreen(
 @Composable
 private fun WithdrawalRequestForm(
     totalBalance: Long,
-    methods: List<PaymentMethodRule>,
+    withdrawalSettings: WithdrawalSettingsPayload,
     withdrawalsEnabled: Boolean,
     isSubmitting: Boolean,
     onRequestWithdrawal: (PaymentMethodRule, Long, String, () -> Unit) -> Unit
 ) {
-    var selectedMethod by remember(methods) {
-        mutableStateOf(methods.firstOrNull { it.enabled } ?: methods.first())
+    val methods = remember(withdrawalSettings.methods) {
+        withdrawalSettings.methods.ifEmpty { WithdrawalSettingsPayload.defaultMethods() }
     }
-    var amountText by remember { mutableStateOf("") }
-    var detailsText by remember { mutableStateOf("") }
+    var selectedMethodKey by remember(methods) {
+        mutableStateOf((methods.firstOrNull { it.enabled } ?: methods.first()).method)
+    }
+    val selectedMethod = methods.firstOrNull { it.method == selectedMethodKey } ?: methods.first()
+    val methodEnum = safeEnumValueOf(selectedMethod.method, WithdrawalMethod.UPI)
+    val systemStatus = withdrawalSettings.systemStatusEnum()
+    val systemAllowsWithdraw = withdrawalsEnabled && systemStatus == WithdrawalSystemStatus.ACTIVE
 
-    val amountBcp = amountText.toLongOrNull() ?: 0L
-    val feeBcp = ((amountBcp * selectedMethod.feePercent) / 100.0).toLong().coerceAtLeast(0L)
-    val netBcp = (amountBcp - feeBcp).coerceAtLeast(0L)
-    val estPayout = netBcp * selectedMethod.exchangeRatePerBcp
+    var amountText by remember(selectedMethod.method) { mutableStateOf("") }
+    // UPI fields
+    var upiName by remember { mutableStateOf("") }
+    var upiId by remember { mutableStateOf("") }
+    // IMPS fields
+    var impsHolder by remember { mutableStateOf("") }
+    var impsBank by remember { mutableStateOf("") }
+    var impsAccount by remember { mutableStateOf("") }
+    var impsIfsc by remember { mutableStateOf("") }
+    // Gift card fields
+    val denominations = remember(withdrawalSettings.giftCardDenominations) {
+        withdrawalSettings.giftCardDenominations.filter { it > 0L }.ifEmpty { listOf(10L, 20L, 50L, 100L, 1000L) }
+    }
+    var selectedGiftDenom by remember(denominations) { mutableStateOf(denominations.first()) }
+    var giftEmail by remember { mutableStateOf("") }
+    // Fallback / Binance / USDT
+    var rawDetails by remember(selectedMethod.method) { mutableStateOf("") }
+
+    val effectiveRate = when (selectedMethod.currencyCode.uppercase(Locale.US)) {
+        "USD", "USDT" -> withdrawalSettings.bcpToUsdRate.takeIf { it > 0.0 } ?: selectedMethod.exchangeRatePerBcp
+        else -> withdrawalSettings.bcpToInrRate.takeIf { it > 0.0 } ?: selectedMethod.exchangeRatePerBcp
+    }
+
+    val effectiveAmountBcp = when (methodEnum) {
+        WithdrawalMethod.GIFT_CARD -> WithdrawalPolicy.requiredBcpForFiatTarget(
+            targetFiat = selectedGiftDenom,
+            exchangeRatePerBcp = effectiveRate,
+            feePercent = selectedMethod.feePercent
+        )
+        else -> amountText.toLongOrNull() ?: 0L
+    }
+
+    val breakdown = remember(effectiveAmountBcp, effectiveRate, selectedMethod.feePercent, selectedMethod.currencyCode) {
+        WithdrawalPolicy.calculateBreakdown(
+            amountBcp = effectiveAmountBcp,
+            exchangeRatePerBcp = effectiveRate,
+            feePercent = selectedMethod.feePercent,
+            currencyCode = selectedMethod.currencyCode
+        )
+    }
+
+    val detailsValidation = remember(
+        methodEnum, rawDetails, upiName, upiId, impsHolder, impsBank, impsAccount, impsIfsc,
+        selectedGiftDenom, selectedMethod.currencyCode, giftEmail
+    ) {
+        WithdrawalPolicy.validateAndFormatDetails(
+            method = methodEnum,
+            rawDetails = rawDetails,
+            upiHolderName = upiName,
+            upiId = upiId,
+            impsHolderName = impsHolder,
+            impsBankName = impsBank,
+            impsAccountNumber = impsAccount,
+            impsIfscCode = impsIfsc,
+            giftDenomination = selectedGiftDenom,
+            giftCurrencyCode = selectedMethod.currencyCode,
+            giftEmail = giftEmail
+        )
+    }
+
+    val currencySymbol = if (selectedMethod.currencyCode.equals("USD", true) || selectedMethod.currencyCode.equals("USDT", true)) "$" else "₹"
 
     Arena3dCard(
         cornerRadius = 22.dp,
-        elevation = 6.dp,
+        elevation = 4.dp,
         accentColor = EmeraldPrimary,
         contentPadding = PaddingValues(16.dp)
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("Request Withdrawal", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Withdraw BCP", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                StatusPill(
+                    text = if (!withdrawalsEnabled) "PAUSED" else systemStatus.label.uppercase(),
+                    containerColor = if (systemAllowsWithdraw) EmeraldPrimary.copy(alpha = 0.14f) else CoralDanger.copy(alpha = 0.14f),
+                    contentColor = if (systemAllowsWithdraw) EmeraldPrimary else CoralDanger
+                )
+            }
+
+            if (!systemAllowsWithdraw) {
+                Surface(
+                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = when {
+                            systemStatus == WithdrawalSystemStatus.HOLD -> "Withdrawals are temporarily on HOLD by Admin."
+                            systemStatus == WithdrawalSystemStatus.DEACTIVATED -> "Withdrawals are currently DEACTIVATED by Admin."
+                            else -> "Withdrawals are paused by Admin."
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.padding(12.dp)
+                    )
+                }
+            }
+
             Surface(
                 color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
                 shape = RoundedCornerShape(14.dp),
@@ -296,7 +392,7 @@ private fun WithdrawalRequestForm(
                     )
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        text = "Available Balance: ${formatBcp(totalBalance)} BCP Points",
+                        text = "Balance: ${formatBcp(totalBalance)} BCP",
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onPrimaryContainer
@@ -308,79 +404,207 @@ private fun WithdrawalRequestForm(
                 items(methods, key = { it.method }) { rule ->
                     Arena3dPillTab(
                         selected = selectedMethod.method == rule.method,
-                        label = if (rule.enabled) rule.displayName else "${rule.method} (Disabled)",
-                        onClick = { selectedMethod = rule },
+                        label = if (rule.enabled) rule.displayName else "${rule.method} (Off)",
+                        onClick = { selectedMethodKey = rule.method },
                         modifier = Modifier.testTag("withdraw_method_${rule.method}")
                     )
                 }
             }
 
             Surface(
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
                 shape = RoundedCornerShape(14.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.7f), RoundedCornerShape(14.dp))
+                modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(12.dp)) {
                     Text(
-                        text = if (selectedMethod.enabled) "Active Rail • ${selectedMethod.complianceNote}"
-                        else "Disabled by Admin • ${selectedMethod.complianceNote}",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = if (selectedMethod.enabled) EmeraldPrimary else MaterialTheme.colorScheme.error
+                        text = if (selectedMethod.enabled) selectedMethod.displayName else "${selectedMethod.displayName} (Disabled)",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (selectedMethod.enabled) EmeraldPrimary else MaterialTheme.colorScheme.error,
+                        fontWeight = FontWeight.SemiBold
                     )
-                    Spacer(Modifier.height(4.dp))
+                    Spacer(Modifier.height(2.dp))
                     Text(
-                        text = "Minimum: ${selectedMethod.minBcp} BCP • Max: ${selectedMethod.maxBcp} BCP • Fee: ${selectedMethod.feePercent}% • Processing: 24–48 hrs review",
+                        text = "Min: ${selectedMethod.minBcp} BCP • Max: ${selectedMethod.maxBcp} BCP • Fee: ${selectedMethod.feePercent}% • 1 BCP = $currencySymbol${String.format(Locale.US, "%.4f", effectiveRate)}",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
 
-            Arena3dTextField(
-                value = amountText,
-                onValueChange = { if (it.all { ch -> ch.isDigit() }) amountText = it },
-                label = "Amount (Min ${selectedMethod.minBcp} BCP)",
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                modifier = Modifier.testTag("withdraw_amount_input")
-            )
+            when (methodEnum) {
+                WithdrawalMethod.UPI -> {
+                    Arena3dTextField(
+                        value = amountText,
+                        onValueChange = { if (it.all { ch -> ch.isDigit() }) amountText = it },
+                        label = "Amount in BCP (Min ${selectedMethod.minBcp})",
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.testTag("withdraw_amount_input")
+                    )
+                    Arena3dTextField(
+                        value = upiName,
+                        onValueChange = { upiName = it },
+                        label = "Account Holder Name *",
+                        modifier = Modifier.testTag("withdraw_upi_name_input")
+                    )
+                    Arena3dTextField(
+                        value = upiId,
+                        onValueChange = { upiId = it },
+                        label = "UPI ID (e.g., student@upi) *",
+                        modifier = Modifier.testTag("withdraw_upi_id_input")
+                    )
+                }
 
-            Arena3dTextField(
-                value = detailsText,
-                onValueChange = { detailsText = it },
-                label = selectedMethod.hint,
-                modifier = Modifier.testTag("withdraw_details_input")
-            )
+                WithdrawalMethod.IMPS -> {
+                    Arena3dTextField(
+                        value = amountText,
+                        onValueChange = { if (it.all { ch -> ch.isDigit() }) amountText = it },
+                        label = "Amount in BCP (Min ${selectedMethod.minBcp})",
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.testTag("withdraw_amount_input")
+                    )
+                    Arena3dTextField(
+                        value = impsHolder,
+                        onValueChange = { impsHolder = it },
+                        label = "Account Holder Name *",
+                        modifier = Modifier.testTag("withdraw_imps_holder_input")
+                    )
+                    Arena3dTextField(
+                        value = impsBank,
+                        onValueChange = { impsBank = it },
+                        label = "Bank Name *",
+                        modifier = Modifier.testTag("withdraw_imps_bank_input")
+                    )
+                    Arena3dTextField(
+                        value = impsAccount,
+                        onValueChange = { if (it.all { ch -> ch.isDigit() }) impsAccount = it },
+                        label = "Account Number *",
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.testTag("withdraw_imps_account_input")
+                    )
+                    Arena3dTextField(
+                        value = impsIfsc,
+                        onValueChange = { impsIfsc = it.uppercase(Locale.US).take(11) },
+                        label = "IFSC Code (11 chars) *",
+                        modifier = Modifier.testTag("withdraw_imps_ifsc_input")
+                    )
+                }
 
-            if (amountBcp > 0L) {
+                WithdrawalMethod.GIFT_CARD -> {
+                    Text(
+                        text = "Select Gift Card Value (${selectedMethod.currencyCode})",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(denominations) { denom ->
+                            Arena3dPillTab(
+                                selected = selectedGiftDenom == denom,
+                                label = "$currencySymbol$denom",
+                                onClick = { selectedGiftDenom = denom },
+                                modifier = Modifier.testTag("withdraw_gift_denom_$denom")
+                            )
+                        }
+                    }
+                    Arena3dTextField(
+                        value = giftEmail,
+                        onValueChange = { giftEmail = it },
+                        label = "Delivery Email ID *",
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                        modifier = Modifier.testTag("withdraw_gift_email_input")
+                    )
+                }
+
+                WithdrawalMethod.BINANCE, WithdrawalMethod.USDT -> {
+                    Arena3dTextField(
+                        value = amountText,
+                        onValueChange = { if (it.all { ch -> ch.isDigit() }) amountText = it },
+                        label = "Amount in BCP (Min ${selectedMethod.minBcp})",
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.testTag("withdraw_amount_input")
+                    )
+                    Arena3dTextField(
+                        value = rawDetails,
+                        onValueChange = { rawDetails = it },
+                        label = selectedMethod.hint,
+                        modifier = Modifier.testTag("withdraw_details_input")
+                    )
+                }
+            }
+
+            if (effectiveAmountBcp > 0L) {
+                Surface(
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("withdraw_breakdown_card")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        BreakdownRow("Required BCP", "${formatBcp(breakdown.requiredBcp)} BCP")
+                        BreakdownRow(
+                            "Exchange Value (${selectedMethod.currencyCode})",
+                            String.format(Locale.US, "%s%.2f %s", currencySymbol, breakdown.grossValue, breakdown.currencyCode)
+                        )
+                        BreakdownRow(
+                            "Fee (${selectedMethod.feePercent}%)",
+                            String.format(Locale.US, "-%d BCP (%s%.2f)", breakdown.feeBcp, currencySymbol, breakdown.feeValue)
+                        )
+                        BreakdownRow(
+                            "Final Payable Amount",
+                            String.format(Locale.US, "%s%.2f %s", currencySymbol, breakdown.finalPayable, breakdown.currencyCode),
+                            highlight = true
+                        )
+                    }
+                }
+            }
+
+            val canSubmit = systemAllowsWithdraw &&
+                !isSubmitting &&
+                selectedMethod.enabled &&
+                effectiveAmountBcp in selectedMethod.minBcp..selectedMethod.maxBcp &&
+                effectiveAmountBcp <= totalBalance &&
+                detailsValidation.isSuccess
+
+            if (effectiveAmountBcp > 0L && effectiveAmountBcp > totalBalance) {
                 Text(
-                    text = String.format(
-                        Locale.US,
-                        "Net after %d BCP fee: %d BCP -> Est. %.2f %s (locked at submission)",
-                        feeBcp,
-                        netBcp,
-                        estPayout,
-                        selectedMethod.currencyCode
-                    ),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary
+                    text = "Insufficient balance (Need ${formatBcp(effectiveAmountBcp)} BCP, available ${formatBcp(totalBalance)} BCP).",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = CoralDanger
+                )
+            } else if (effectiveAmountBcp > 0L && effectiveAmountBcp < selectedMethod.minBcp) {
+                Text(
+                    text = "Minimum required for ${selectedMethod.displayName} is ${selectedMethod.minBcp} BCP.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = CoralDanger
                 )
             }
 
             Tactile3dButton(
                 text = when {
-                    !withdrawalsEnabled -> "Withdrawals Paused by Admin"
-                    isSubmitting -> "Reserving & Submitting..."
+                    !systemAllowsWithdraw -> "Withdrawals Unavailable (${systemStatus.label})"
+                    isSubmitting -> "Submitting..."
                     else -> "Submit Withdrawal Request"
                 },
                 onClick = {
-                    onRequestWithdrawal(selectedMethod, amountBcp, detailsText) {
+                    val formatted = detailsValidation.getOrNull() ?: return@Tactile3dButton
+                    val ruleWithRate = selectedMethod.copy(exchangeRatePerBcp = effectiveRate)
+                    onRequestWithdrawal(ruleWithRate, effectiveAmountBcp, formatted) {
                         amountText = ""
-                        detailsText = ""
+                        rawDetails = ""
+                        upiName = ""
+                        upiId = ""
+                        impsHolder = ""
+                        impsBank = ""
+                        impsAccount = ""
+                        impsIfsc = ""
+                        giftEmail = ""
                     }
                 },
-                enabled = withdrawalsEnabled && !isSubmitting && selectedMethod.enabled && amountBcp > 0L && detailsText.trim().length >= 3,
+                enabled = canSubmit,
                 isLoading = isSubmitting,
                 containerColor = MaterialTheme.colorScheme.primary,
                 skirtColor = BrandBlueSkirt,
@@ -390,6 +614,28 @@ private fun WithdrawalRequestForm(
                     .testTag("submit_withdrawal_button")
             )
         }
+    }
+}
+
+@Composable
+private fun BreakdownRow(label: String, value: String, highlight: Boolean = false) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            style = if (highlight) MaterialTheme.typography.titleSmall else MaterialTheme.typography.bodySmall,
+            fontWeight = if (highlight) FontWeight.Bold else FontWeight.Normal,
+            color = if (highlight) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Text(
+            text = value,
+            style = if (highlight) MaterialTheme.typography.titleSmall else MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.Bold,
+            color = if (highlight) EmeraldPrimary else MaterialTheme.colorScheme.onSurface
+        )
     }
 }
 

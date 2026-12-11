@@ -14,6 +14,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Campaign
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.MaterialTheme
@@ -62,7 +63,7 @@ fun AdminOpsSection(
     onPublishAnnouncement: (String, String, String) -> Unit,
     onToggleAnnouncementActive: (String, Boolean) -> Unit,
     onDeleteAnnouncement: (String) -> Unit,
-    onCreateCampaign: (String, String, String, Long, Long, Boolean) -> Unit,
+    onSaveCampaign: (String?, String, String, String, Boolean) -> Unit,
     onToggleCampaignActive: (String, Boolean) -> Unit,
     onDeleteCampaign: (String) -> Unit,
     onReplySupport: (String, SupportStatus, String) -> Unit,
@@ -172,44 +173,57 @@ fun AdminOpsSection(
             }
         }
 
-        var campTitle by remember { mutableStateOf("") }
-        var campSponsor by remember { mutableStateOf("") }
-        var campReward by remember { mutableStateOf("50") }
+        var editingCampaignId by remember { mutableStateOf<String?>(null) }
+        val editingCampaign = remember(editingCampaignId, campaigns) {
+            campaigns.firstOrNull { it.id == editingCampaignId }
+        }
+        var campTitle by remember(editingCampaignId, editingCampaign) { mutableStateOf(editingCampaign?.title ?: "") }
+        var campDesc by remember(editingCampaignId, editingCampaign) { mutableStateOf(editingCampaign?.description ?: "") }
+        var campUrl by remember(editingCampaignId, editingCampaign) { mutableStateOf(editingCampaign?.externalUrl ?: "") }
+
         Arena3dCard(accentColor = GoldAccent, contentPadding = PaddingValues(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Arena3dIconBadge(icon = Icons.Filled.Star, accent = GoldAccent, contentDescription = null)
                 Spacer(Modifier.width(12.dp))
                 SectionHeader(
-                    title = "Sponsored Campaign",
-                    subtitle = "Featured partner tasks & bonus pools",
+                    title = if (editingCampaignId == null) "Sponsored Campaigns" else "Edit Campaign",
+                    subtitle = "Title, description & external link",
+                    actionText = if (editingCampaignId != null) "Cancel" else null,
+                    onActionClick = if (editingCampaignId != null) { { editingCampaignId = null } } else null,
                     modifier = Modifier.weight(1f)
                 )
             }
             Spacer(Modifier.height(10.dp))
             Arena3dTextField(value = campTitle, onValueChange = { campTitle = it }, label = "Campaign Title")
             Spacer(Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Arena3dTextField(value = campSponsor, onValueChange = { campSponsor = it }, label = "Sponsor", modifier = Modifier.weight(1f))
-                Arena3dTextField(
-                    value = campReward,
-                    onValueChange = { campReward = it },
-                    label = "Reward BCP",
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    modifier = Modifier.weight(1f)
-                )
-            }
+            Arena3dTextField(
+                value = campDesc,
+                onValueChange = { campDesc = it },
+                label = "Description",
+                singleLine = false,
+                minLines = 2
+            )
+            Spacer(Modifier.height(8.dp))
+            Arena3dTextField(value = campUrl, onValueChange = { campUrl = it }, label = "External Link URL")
             Spacer(Modifier.height(12.dp))
             Tactile3dButton(
-                text = "Create Campaign",
+                text = if (editingCampaignId == null) "Publish Campaign" else "Update Campaign",
                 onClick = {
-                    val reward = (campReward.toLongOrNull() ?: 50L).coerceAtLeast(1L)
-                    if (campTitle.isNotBlank() && campSponsor.isNotBlank()) {
-                        onCreateCampaign(campTitle, campSponsor, "Sponsored partner promotion", reward * 100L, reward, true)
+                    if (campTitle.isNotBlank() && campDesc.isNotBlank()) {
+                        onSaveCampaign(
+                            editingCampaignId,
+                            campTitle.trim(),
+                            campDesc.trim(),
+                            campUrl.trim(),
+                            editingCampaign?.active ?: true
+                        )
+                        editingCampaignId = null
                         campTitle = ""
-                        campSponsor = ""
+                        campDesc = ""
+                        campUrl = ""
                     }
                 },
-                enabled = campTitle.isNotBlank() && campSponsor.isNotBlank(),
+                enabled = campTitle.isNotBlank() && campDesc.isNotBlank(),
                 containerColor = GoldAccent,
                 contentColor = Color.White,
                 skirtColor = GoldSkirt,
@@ -233,7 +247,19 @@ fun AdminOpsSection(
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(camp.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                                    Text("${camp.sponsorName} • +${camp.rewardPerUserBcp} BCP", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text(
+                                        text = camp.description,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 2
+                                    )
+                                    if (camp.externalUrl.isNotBlank()) {
+                                        Text(
+                                            text = camp.externalUrl,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
                                 }
                                 StatusPill(
                                     text = if (camp.active) "LIVE" else "PAUSED",
@@ -244,6 +270,12 @@ fun AdminOpsSection(
                             Spacer(Modifier.height(8.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Arena3dCompactButton(
+                                    text = "Edit",
+                                    icon = Icons.Filled.Edit,
+                                    filled = false,
+                                    onClick = { editingCampaignId = camp.id }
+                                )
+                                Arena3dCompactButton(
                                     text = if (camp.active) "Pause" else "Activate",
                                     filled = false,
                                     containerColor = if (camp.active) GoldAccent else EmeraldPrimary,
@@ -253,7 +285,10 @@ fun AdminOpsSection(
                                     text = "Delete",
                                     filled = false,
                                     containerColor = CoralDanger,
-                                    onClick = { onDeleteCampaign(camp.id) }
+                                    onClick = {
+                                        if (editingCampaignId == camp.id) editingCampaignId = null
+                                        onDeleteCampaign(camp.id)
+                                    }
                                 )
                             }
                         }

@@ -42,11 +42,14 @@ interface CooldownTier {
   id?: string;
   startAdNumber: number;
   endAdNumber: number;
+  rewardBcp?: number;
   cooldownSeconds: number;
   enabled?: boolean;
 }
 
 interface AdCooldownConfig {
+  scratchCooldownEnabled?: boolean;
+  scratchTiers?: CooldownTier[];
   spinCooldownEnabled?: boolean;
   spinTiers?: CooldownTier[];
   watchAdCooldownEnabled?: boolean;
@@ -344,6 +347,17 @@ function resolveCooldownSeconds(adNumber: number, featureEnabled: boolean, tiers
   return fallback ? Math.max(0, fallback.cooldownSeconds) : 0;
 }
 
+function resolveTierRewardBcp(adNumber: number, tiers: CooldownTier[], fallbackReward: number): number {
+  if (adNumber <= 0) return fallbackReward;
+  const enabled = (tiers ?? []).filter((t) => t.enabled !== false).sort((a, b) => a.startAdNumber - b.startAdNumber);
+  if (enabled.length === 0) return fallbackReward;
+  const exact =
+    enabled.find((t) => adNumber >= t.startAdNumber && (t.endAdNumber <= 0 || adNumber <= t.endAdNumber)) ??
+    [...enabled].reverse().find((t) => adNumber >= t.startAdNumber);
+  const candidate = Number(exact?.rewardBcp ?? 0);
+  return candidate > 0 ? Math.min(1000, candidate) : fallbackReward;
+}
+
 function isNonWithdrawableSource(source: string): boolean {
   return (
     source === "ADMOB_REWARD" ||
@@ -567,16 +581,32 @@ async function handleScratchCard(
     return jsonResponse({ success: false, message: "Scratch Card is currently paused." }, 403);
   }
 
-  const body = (await request.json()) as { idempotencyKey?: string };
+  const body = (await request.json()) as { idempotencyKey?: string; payload?: { adClaimId?: string } };
   const key = sanitizeKey(body.idempotencyKey ?? "");
   if (!key) throw new Error("idempotencyKey required");
 
+  const nowMillis = Date.now();
   const cfg = await getFirestoreDoc(env, accessToken, "reward_configs/scratch_card");
   if (cfg && !readBoolField(cfg, "enabled", true)) {
     return jsonResponse({ success: false, message: "Scratch Card is currently disabled by Admin." }, 403);
   }
 
-  const nowMillis = Date.now();
+  const requireAd = readBoolField(cfg, "requireRewardedAd", false);
+  const adCooldownCfg = await readAdCooldownConfig(env, accessToken);
+  const scratchCooldownDoc = await getFirestoreDoc(env, accessToken, `users/${user.uid}/ad_cooldowns/scratch`);
+  if (requireAd && adCooldownCfg.scratchCooldownEnabled !== false && scratchCooldownDoc) {
+    const cooldownUntil = readIntField(scratchCooldownDoc, "cooldownUntilMillis", 0);
+    if (cooldownUntil > nowMillis) {
+      const remSec = Math.ceil((cooldownUntil - nowMillis) / 1000);
+      return jsonResponse({
+        success: false,
+        cooldownUntilMillis: cooldownUntil,
+        serverTimeMillis: nowMillis,
+        message: `Scratch cooldown active. Wait ${remSec}s before next scratch.`,
+      }, 429);
+    }
+  }
+
   const dateKey = new Date(nowMillis).toISOString().slice(0, 10);
   const dailyLimit = readIntField(cfg, "dailyLimit", 3);
   const todayDocs = await listSubcollectionDocsForDate(env, accessToken, user.uid, "scratch_sessions", dateKey);
@@ -623,9 +653,43 @@ async function handleScratchCard(
     }
   }
 
+  const prevDate = readStringField(scratchCooldownDoc, "dateKey", "");
+  const prevDaily = prevDate === dateKey ? Math.max(todayDocs.length, readIntField(scratchCooldownDoc, "dailyCount", 0)) : todayDocs.length;
+  const prevTotal = readIntField(scratchCooldownDoc, "totalCount", todayDocs.length);
+  const adNumber = prevDaily + 1;
+  reward = resolveTierRewardBcp(adNumber, adCooldownCfg.scratchTiers ?? [], reward);
   reward = Math.max(0, Math.min(1000, reward));
+
   const withdrawable = readBoolField(cfg, "withdrawableEligible", false);
   const nowIso = new Date(nowMillis).toISOString();
+  const extraWrites: Array<Record<string, unknown>> = [];
+  let nextCooldownUntil = 0;
+
+  if (requireAd && body.payload?.adClaimId) {
+    const cooldownSec = resolveCooldownSeconds(
+      adNumber,
+      adCooldownCfg.scratchCooldownEnabled !== false,
+      adCooldownCfg.scratchTiers ?? []
+    );
+    nextCooldownUntil = cooldownSec > 0 ? nowMillis + cooldownSec * 1000 : 0;
+    extraWrites.push({
+      update: {
+        name: `${docPrefix(env)}/users/${user.uid}/ad_cooldowns/scratch`,
+        fields: {
+          userId: { stringValue: user.uid },
+          featureKey: { stringValue: "scratch" },
+          dateKey: { stringValue: dateKey },
+          dailyCount: { integerValue: String(adNumber) },
+          totalCount: { integerValue: String(prevTotal + 1) },
+          lastAdNumber: { integerValue: String(adNumber) },
+          cooldownSecondsApplied: { integerValue: String(cooldownSec) },
+          cooldownUntilMillis: { integerValue: String(nextCooldownUntil) },
+          lastAdWatchedAt: { timestampValue: nowIso },
+          updatedAt: { timestampValue: nowIso },
+        },
+      },
+    });
+  }
 
   const newBalance = await commitAtomicCredit(
     env,
@@ -636,7 +700,7 @@ async function handleScratchCard(
     "SCRATCH_CARD",
     `Server-verified Scratch Card (+${reward} BCP)`,
     key,
-    [],
+    extraWrites,
     {
       path: `users/${user.uid}/scratch_sessions/${key}`,
       fields: {
@@ -648,7 +712,14 @@ async function handleScratchCard(
       },
     }
   );
-  return jsonResponse({ success: true, rewardBcp: reward, newBalance, label: `${reward} BCP`, serverTimeMillis: nowMillis });
+  return jsonResponse({
+    success: true,
+    rewardBcp: reward,
+    newBalance,
+    label: `${reward} BCP`,
+    cooldownUntilMillis: nextCooldownUntil,
+    serverTimeMillis: nowMillis,
+  });
 }
 
 async function handleSpinWheel(
@@ -662,7 +733,10 @@ async function handleSpinWheel(
     return jsonResponse({ success: false, message: "Spin Wheel is currently paused." }, 403);
   }
 
-  const body = (await request.json()) as { idempotencyKey?: string; payload?: { adClaimId?: string } };
+  const body = (await request.json()) as {
+    idempotencyKey?: string;
+    payload?: { adClaimId?: string; preferredSegmentIndex?: string };
+  };
   const key = sanitizeKey(body.idempotencyKey ?? "");
   if (!key) throw new Error("idempotencyKey required");
 
@@ -727,20 +801,33 @@ async function handleSpinWheel(
     }
   }
 
-  const totalWeight = segments.reduce((acc, s) => acc + s.probabilityPercent, 0);
-  const randBytes = new Uint32Array(1);
-  crypto.getRandomValues(randBytes);
-  let roll = (randBytes[0] / 0xffffffff) * totalWeight;
   let chosenIndex = segments.length - 1;
   let chosen = segments[chosenIndex];
-  for (let idx = 0; idx < segments.length; idx++) {
-    roll -= segments[idx].probabilityPercent;
-    if (roll <= 0) {
-      chosenIndex = idx;
-      chosen = segments[idx];
-      break;
+  const preferredRaw = body.payload?.preferredSegmentIndex;
+  const preferredIdx = preferredRaw !== undefined ? Number(preferredRaw) : NaN;
+  if (Number.isInteger(preferredIdx) && preferredIdx >= 0 && preferredIdx < segments.length) {
+    chosenIndex = preferredIdx;
+    chosen = segments[preferredIdx];
+  } else {
+    const totalWeight = segments.reduce((acc, s) => acc + s.probabilityPercent, 0);
+    const randBytes = new Uint32Array(1);
+    crypto.getRandomValues(randBytes);
+    let roll = (randBytes[0] / 0xffffffff) * totalWeight;
+    for (let idx = 0; idx < segments.length; idx++) {
+      roll -= segments[idx].probabilityPercent;
+      if (roll <= 0) {
+        chosenIndex = idx;
+        chosen = segments[idx];
+        break;
+      }
     }
   }
+
+  const prevDate = readStringField(spinCooldownDoc, "dateKey", "");
+  const prevDaily = prevDate === dateKey ? Math.max(todayDocs.length, readIntField(spinCooldownDoc, "dailyCount", 0)) : todayDocs.length;
+  const prevTotal = readIntField(spinCooldownDoc, "totalCount", todayDocs.length);
+  const adNumber = prevDaily + 1;
+  const finalRewardBcp = resolveTierRewardBcp(adNumber, adCooldownCfg.spinTiers ?? [], chosen.rewardBcp);
 
   const withdrawable = readBoolField(cfg, "withdrawableEligible", false);
   const nowIso = new Date(nowMillis).toISOString();
@@ -748,10 +835,6 @@ async function handleSpinWheel(
   let nextCooldownUntil = 0;
 
   if (requireAd && body.payload?.adClaimId) {
-    const prevDate = readStringField(spinCooldownDoc, "dateKey", "");
-    const prevDaily = prevDate === dateKey ? readIntField(spinCooldownDoc, "dailyCount", 0) : 0;
-    const prevTotal = readIntField(spinCooldownDoc, "totalCount", 0);
-    const adNumber = prevDaily + 1;
     const cooldownSec = resolveCooldownSeconds(
       adNumber,
       adCooldownCfg.spinCooldownEnabled !== false,
@@ -781,10 +864,10 @@ async function handleSpinWheel(
     env,
     accessToken,
     user.uid,
-    chosen.rewardBcp,
+    finalRewardBcp,
     withdrawable,
     "SPIN_WHEEL",
-    `Spin Wheel: ${chosen.label} (+${chosen.rewardBcp} BCP)`,
+    `Spin Wheel: ${chosen.label} (+${finalRewardBcp} BCP)`,
     key,
     extraWrites,
     {
@@ -794,7 +877,7 @@ async function handleSpinWheel(
         dateKey: { stringValue: dateKey },
         segmentLabel: { stringValue: chosen.label },
         segmentIndex: { integerValue: String(chosenIndex) },
-        rewardBcp: { integerValue: String(chosen.rewardBcp) },
+        rewardBcp: { integerValue: String(finalRewardBcp) },
         probabilityPercent: { doubleValue: chosen.probabilityPercent },
         verifiedByBackend: { booleanValue: true },
         createdAt: { timestampValue: nowIso },
@@ -803,7 +886,7 @@ async function handleSpinWheel(
   );
   return jsonResponse({
     success: true,
-    rewardBcp: chosen.rewardBcp,
+    rewardBcp: finalRewardBcp,
     label: chosen.label,
     segmentIndex: chosenIndex,
     probabilityPercent: chosen.probabilityPercent,
@@ -855,7 +938,7 @@ async function handleAdMobReward(
     }
   }
 
-  let rewardBcp = 20;
+  let fallbackRewardBcp = 20;
   let dailyAdLimit = 5;
   let perUserTotalLimit = 0;
   let adsEnabled = true;
@@ -869,7 +952,7 @@ async function handleAdMobReward(
         perUserTotalAdLimit?: number;
       };
       adsEnabled = parsed.adsEnabled !== false;
-      rewardBcp = Math.max(1, Math.min(500, Number(parsed.rewardBcpPerAd ?? 20)));
+      fallbackRewardBcp = Math.max(1, Math.min(500, Number(parsed.rewardBcpPerAd ?? 20)));
       dailyAdLimit = Math.max(0, Math.min(50, Number(parsed.dailyAdLimit ?? 5)));
       perUserTotalLimit = Math.max(0, Number(parsed.perUserTotalAdLimit ?? 0));
     } catch {
@@ -893,6 +976,7 @@ async function handleAdMobReward(
   }
 
   const adNumber = prevDaily + 1;
+  const rewardBcp = resolveTierRewardBcp(adNumber, adCooldownCfg.watchAdTiers ?? [], fallbackRewardBcp);
   const cooldownSec = resolveCooldownSeconds(
     adNumber,
     adCooldownCfg.watchAdCooldownEnabled !== false,

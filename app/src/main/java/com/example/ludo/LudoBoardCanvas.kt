@@ -176,14 +176,14 @@ fun LudoBoardView(
                 val isTurn = idx == currentTurnIndex && winnerName == null
                 val homeCount = (tokens[uid] ?: emptyList()).count { it == LudoEngine.HOME_GOAL }
                 Surface(
-                    color = if (isTurn) seatColor.copy(alpha = 0.20f) else MaterialTheme.colorScheme.surface,
+                    color = if (isTurn) seatColor.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surface,
                     shape = RoundedCornerShape(14.dp),
-                    shadowElevation = if (isTurn) 6.dp else 1.dp,
+                    tonalElevation = if (isTurn) 2.dp else 0.dp,
                     modifier = Modifier
                         .weight(1f)
                         .border(
-                            width = if (isTurn) 1.75.dp else 0.75.dp,
-                            color = if (isTurn) seatColor else MaterialTheme.colorScheme.outline.copy(alpha = 0.55f),
+                            width = if (isTurn) 1.5.dp else 0.75.dp,
+                            color = if (isTurn) seatColor else MaterialTheme.colorScheme.outlineVariant,
                             shape = RoundedCornerShape(14.dp)
                         )
                 ) {
@@ -269,32 +269,31 @@ fun LudoBoardView(
                 .fillMaxWidth()
                 .aspectRatio(1f)
                 .shadow(
-                    elevation = 20.dp,
-                    shape = RoundedCornerShape(28.dp),
-                    ambientColor = LudoBoardFrameBottom.copy(alpha = 0.45f),
-                    spotColor = LudoBoardFrameBottom.copy(alpha = 0.65f)
+                    elevation = 8.dp,
+                    shape = RoundedCornerShape(26.dp),
+                    ambientColor = Color.Black.copy(alpha = 0.18f),
+                    spotColor = Color.Black.copy(alpha = 0.22f)
                 )
-                .clip(RoundedCornerShape(28.dp))
+                .clip(RoundedCornerShape(26.dp))
                 .background(
                     Brush.verticalGradient(
                         listOf(LudoBoardFrameTop, LudoBoardFrameBottom)
                     )
                 )
                 .border(
-                    width = 3.dp,
+                    width = 2.dp,
                     brush = Brush.linearGradient(
                         listOf(
-                            LudoBoardTrimGold.copy(alpha = 0.88f),
-                            LudoBoardTrimGold.copy(alpha = 0.35f),
-                            LudoBoardTrimGold.copy(alpha = 0.78f)
+                            LudoBoardTrimGold.copy(alpha = 0.75f),
+                            LudoBoardTrimGold.copy(alpha = 0.30f),
+                            LudoBoardTrimGold.copy(alpha = 0.65f)
                         )
                     ),
-                    shape = RoundedCornerShape(28.dp)
+                    shape = RoundedCornerShape(26.dp)
                 )
-                .padding(11.dp)
+                .padding(10.dp)
                 .clip(RoundedCornerShape(18.dp))
                 .background(LudoBoardFrameBottom)
-                .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(18.dp))
                 .padding(4.dp)
         ) {
             Canvas(
@@ -529,10 +528,10 @@ private fun Dice3DView(
             .size(62.dp)
             .scale(bounce)
             .rotate(spin)
-            .shadow(12.dp, RoundedCornerShape(16.dp), ambientColor = LudoBoardFrameBottom.copy(alpha = 0.45f))
+            .shadow(4.dp, RoundedCornerShape(16.dp), ambientColor = Color.Black.copy(alpha = 0.2f))
             .clip(RoundedCornerShape(16.dp))
             .background(LudoDiceBottom)
-            .padding(bottom = 4.dp)
+            .padding(bottom = 3.dp)
             .clip(RoundedCornerShape(14.dp))
             .background(
                 Brush.linearGradient(
@@ -540,8 +539,8 @@ private fun Dice3DView(
                 )
             )
             .border(
-                2.dp,
-                if (enabled) LudoBoardTrimGold else MaterialTheme.colorScheme.outline,
+                1.25.dp,
+                if (enabled) LudoBoardTrimGold else MaterialTheme.colorScheme.outlineVariant,
                 RoundedCornerShape(14.dp)
             )
             .clickable(enabled = enabled, onClick = onClick)

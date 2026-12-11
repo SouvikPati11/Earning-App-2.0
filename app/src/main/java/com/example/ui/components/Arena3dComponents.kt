@@ -137,32 +137,19 @@ fun Arena3dPageHeroHeader(
     modifier: Modifier = Modifier,
     trailingContent: (@Composable RowScope.() -> Unit)? = null
 ) {
-    val shape = RoundedCornerShape(26.dp)
-    Box(
+    val shape = RoundedCornerShape(24.dp)
+    Surface(
+        shape = shape,
+        color = Color.Transparent,
+        shadowElevation = 2.dp,
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
         modifier = modifier
             .fillMaxWidth()
-            .shadow(
-                elevation = 12.dp,
-                shape = shape,
-                ambientColor = WalletNavyMid.copy(alpha = 0.32f),
-                spotColor = AuthRoyalBlueBright.copy(alpha = 0.28f)
-            )
             .clip(shape)
             .background(
                 Brush.linearGradient(
                     colors = listOf(WalletNavyStart, WalletNavyMid, WalletNavyEnd)
                 )
-            )
-            .border(
-                width = 1.2.dp,
-                brush = Brush.linearGradient(
-                    colors = listOf(
-                        Color.White.copy(alpha = 0.45f),
-                        AuthGoldBright.copy(alpha = 0.55f),
-                        Color.White.copy(alpha = 0.14f)
-                    )
-                ),
-                shape = shape
             )
     ) {
         Column(
@@ -253,62 +240,41 @@ fun Arena3dCard(
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val scale by animateFloatAsState(
-        targetValue = if (onClick != null && enabled && motionEnabled && pressed) 0.975f else 1f,
-        animationSpec = spring(dampingRatio = 0.7f, stiffness = 420f),
+        targetValue = if (onClick != null && enabled && motionEnabled && pressed) 0.98f else 1f,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = 420f),
         label = "arena_3d_card_scale"
     )
     val shape = RoundedCornerShape(cornerRadius)
-    val bottomTint = if (isDark) {
-        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.26f).compositeOverSafe(containerColor)
+    val borderColor = if (isDark) {
+        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.85f)
     } else {
-        VaultSubtleBlue.copy(alpha = 0.14f).compositeOverSafe(containerColor)
+        MaterialTheme.colorScheme.outline.copy(alpha = 0.85f)
     }
-    val borderLightHighlight = if (isDark) Color.White.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.85f)
-    val borderOutlineColor = if (isDark) MaterialTheme.colorScheme.outline.copy(alpha = 0.9f) else AuthCardBorderLight
 
-    val baseModifier = modifier
-        .fillMaxWidth()
-        .shadow(
-            elevation = if (pressed && onClick != null) 2.dp else elevation,
-            shape = shape,
-            ambientColor = accentColor.copy(alpha = 0.18f),
-            spotColor = accentColor.copy(alpha = 0.24f)
-        )
-        .clip(shape)
-        .background(
-            Brush.verticalGradient(
-                colors = listOf(containerColor, bottomTint)
-            )
-        )
-        .border(
-            width = 1.1.dp,
-            brush = Brush.linearGradient(
-                colors = listOf(
-                    borderLightHighlight,
-                    borderOutlineColor,
-                    accentColor.copy(alpha = 0.22f)
-                )
-            ),
-            shape = shape
-        )
-        .let { m ->
-            if (onClick != null) {
-                m.clickable(
-                    interactionSource = interaction,
-                    indication = ripple(),
-                    enabled = enabled,
-                    role = Role.Button,
-                    onClick = onClick
-                )
-            } else m
-        }
-
-    Box(
-        modifier = baseModifier.let { m ->
-            if (scale != 1f) {
-                m.then(Modifier.pressableScale(interaction, enabled = enabled && onClick != null, motionEnabled = motionEnabled))
-            } else m
-        }
+    Surface(
+        shape = shape,
+        color = containerColor,
+        shadowElevation = if (pressed && onClick != null) 0.dp else elevation.coerceAtMost(3.dp),
+        border = BorderStroke(1.dp, borderColor),
+        modifier = modifier
+            .fillMaxWidth()
+            .let { m ->
+                if (scale != 1f) {
+                    m.pressableScale(interaction, enabled = enabled && onClick != null, motionEnabled = motionEnabled)
+                } else m
+            }
+            .clip(shape)
+            .let { m ->
+                if (onClick != null) {
+                    m.clickable(
+                        interactionSource = interaction,
+                        indication = ripple(),
+                        enabled = enabled,
+                        role = Role.Button,
+                        onClick = onClick
+                    )
+                } else m
+            }
     ) {
         Column(
             modifier = Modifier
@@ -400,24 +366,7 @@ fun Tactile3dButton(
                 .height(height)
                 .offset(y = if (motionEnabled) pressOffset else 0.dp)
                 .clip(shape)
-                .background(
-                    Brush.verticalGradient(
-                        colors = listOf(
-                            effectiveContainer,
-                            effectiveContainer.copy(alpha = 0.94f)
-                        )
-                    )
-                )
-                .border(
-                    width = 1.dp,
-                    brush = Brush.verticalGradient(
-                        colors = listOf(
-                            Color.White.copy(alpha = if (enabled) 0.42f else 0.14f),
-                            Color.Transparent
-                        )
-                    ),
-                    shape = shape
-                ),
+                .background(effectiveContainer),
             contentAlignment = Alignment.Center
         ) {
             CompositionLocalProvider(LocalContentColor provides effectiveContent) {
@@ -593,9 +542,9 @@ fun Arena3dCompactButton(
         else -> resolvedTint.copy(alpha = if (isDark) 0.20f else 0.12f)
     }
     val border = when {
-        !enabled -> MaterialTheme.colorScheme.outline
-        filled -> Color.White.copy(alpha = 0.34f)
-        else -> resolvedTint.copy(alpha = 0.48f)
+        !enabled -> MaterialTheme.colorScheme.outlineVariant
+        filled -> Color.Transparent
+        else -> resolvedTint.copy(alpha = 0.35f)
     }
     val fg = when {
         !enabled -> MaterialTheme.colorScheme.onSurfaceVariant
@@ -605,20 +554,13 @@ fun Arena3dCompactButton(
 
     Surface(
         shape = shape,
-        color = Color.Transparent,
-        shadowElevation = if (filled && enabled) 4.dp else 1.dp,
-        border = BorderStroke(1.dp, border),
+        color = bg,
+        shadowElevation = 0.dp,
+        border = if (filled && enabled) null else BorderStroke(1.dp, border),
         modifier = modifier
             .heightIn(min = 40.dp)
             .pressableScale(interaction, enabled = enabled, motionEnabled = motionEnabled)
             .clip(shape)
-            .background(
-                if (filled && enabled) {
-                    Brush.verticalGradient(listOf(bg, bg.copy(alpha = 0.90f)))
-                } else {
-                    Brush.verticalGradient(listOf(bg, bg))
-                }
-            )
             .clickable(
                 interactionSource = interaction,
                 indication = ripple(),
@@ -673,47 +615,38 @@ fun Arena3dPillTab(
     val interaction = remember { MutableInteractionSource() }
     val shape = RoundedCornerShape(999.dp)
 
-    val containerBrush = if (selected) {
-        Brush.horizontalGradient(listOf(selectedSecondaryColor, selectedColor))
+    val bg = if (selected) {
+        selectedColor
     } else {
-        val bg = if (isDark) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f) else Color.White
-        Brush.verticalGradient(listOf(bg, bg))
+        if (isDark) MaterialTheme.colorScheme.surfaceContainer else MaterialTheme.colorScheme.surface
     }
-    val borderBrush = if (selected) {
-        Brush.horizontalGradient(
-            listOf(
-                Color.White.copy(alpha = 0.50f),
-                AuthGoldBright.copy(alpha = 0.65f),
-                Color.White.copy(alpha = 0.40f)
-            )
-        )
+    val borderColor = if (selected) {
+        Color.Transparent
     } else {
-        val outline = if (isDark) MaterialTheme.colorScheme.outline else AuthCardBorderLight
-        Brush.horizontalGradient(listOf(outline, outline))
+        MaterialTheme.colorScheme.outline
     }
     val fg = if (selected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
 
-    Box(
+    Surface(
+        shape = shape,
+        color = bg,
+        shadowElevation = 0.dp,
+        border = if (selected) null else BorderStroke(1.dp, borderColor),
         modifier = modifier
             .minimumInteractiveComponentSize()
-            .shadow(
-                elevation = if (selected) 7.dp else 2.dp,
-                shape = shape,
-                ambientColor = if (selected) selectedColor.copy(alpha = 0.35f) else Color.Black.copy(alpha = 0.08f)
-            )
             .pressableScale(interaction, enabled = true, motionEnabled = motionEnabled)
             .clip(shape)
-            .background(containerBrush)
-            .border(1.1.dp, borderBrush, shape)
             .clickable(
                 interactionSource = interaction,
                 indication = ripple(color = if (selected) Color.White else selectedColor),
                 role = Role.Tab,
                 onClick = onClick
             )
-            .padding(horizontal = 15.dp, vertical = 10.dp),
-        contentAlignment = Alignment.Center
     ) {
+        Box(
+            modifier = Modifier.padding(horizontal = 15.dp, vertical = 10.dp),
+            contentAlignment = Alignment.Center
+        ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center
@@ -735,6 +668,7 @@ fun Arena3dPillTab(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
+        }
         }
     }
 }
@@ -822,11 +756,11 @@ fun Arena3dToggleRow(
     val shape = RoundedCornerShape(16.dp)
     val activeAccent = if (checked) accentColor else MaterialTheme.colorScheme.onSurfaceVariant
     Surface(
-        color = if (isDark) MaterialTheme.colorScheme.surfaceContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.44f),
+        color = if (isDark) MaterialTheme.colorScheme.surfaceContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f),
         shape = shape,
         border = BorderStroke(
             width = 1.dp,
-            color = if (checked) accentColor.copy(alpha = 0.38f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.8f)
+            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.8f)
         ),
         modifier = modifier.fillMaxWidth()
     ) {
@@ -913,34 +847,14 @@ fun Arena3dDialog(
             Surface(
                 shape = shape,
                 color = MaterialTheme.colorScheme.surface,
-                shadowElevation = 18.dp,
-                border = BorderStroke(
-                    width = 1.2.dp,
-                    brush = Brush.linearGradient(
-                        colors = listOf(
-                            if (isDark) Color.White.copy(alpha = 0.24f) else Color.White,
-                            accentColor.copy(alpha = 0.35f),
-                            AuthCardBorderLight
-                        )
-                    )
-                ),
+                shadowElevation = 6.dp,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                 modifier = Modifier
                     .fillMaxWidth()
                     .widthIn(max = 480.dp)
                     .heightIn(max = 640.dp)
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
-                    // Subtle 3D top royal-blue + gold accent strip
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(5.dp)
-                            .background(
-                                Brush.horizontalGradient(
-                                    colors = listOf(AuthRoyalBlueBright, accentColor, AuthGoldBright)
-                                )
-                            )
-                    )
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()

@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -13,12 +14,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.AssignmentTurnedIn
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CardGiftcard
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
@@ -49,8 +52,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -60,6 +65,7 @@ import com.example.data.model.BcpWallet
 import com.example.data.model.EarningTask
 import com.example.data.model.RewardConfig
 import com.example.data.model.SubmissionStatus
+import com.example.data.model.TaskVerificationMode
 import com.example.data.model.TransactionSource
 import com.example.data.model.UserProfile
 import com.example.data.model.WithdrawalSettingsPayload
@@ -478,8 +484,24 @@ fun AdminPanelScreen(
                     var desc by remember(editingTask?.id) { mutableStateOf(editingTask?.description ?: "") }
                     var reward by remember(editingTask?.id) { mutableStateOf((editingTask?.rewardBcp ?: 100L).toString()) }
                     var url by remember(editingTask?.id) { mutableStateOf(editingTask?.externalUrl ?: "") }
-                    var requiresRef by remember(editingTask?.id) { mutableStateOf(editingTask?.requiresReference ?: true) }
-                    var requiresUrl by remember(editingTask?.id) { mutableStateOf(editingTask?.requiresUrl ?: false) }
+                    var verificationMode by remember(editingTask?.id) {
+                        mutableStateOf(editingTask?.verificationModeEnum() ?: TaskVerificationMode.MANUAL)
+                    }
+                    var proofOption by remember(editingTask?.id) {
+                        mutableStateOf(
+                            when {
+                                editingTask == null -> "SCREENSHOT"
+                                editingTask!!.requiresScreenshot && editingTask!!.requiresText -> "BOTH"
+                                editingTask!!.requiresText -> "TEXT"
+                                else -> "SCREENSHOT"
+                            }
+                        )
+                    }
+
+                    val reqScreenshot = verificationMode == TaskVerificationMode.MANUAL &&
+                        (proofOption == "SCREENSHOT" || proofOption == "BOTH")
+                    val reqText = verificationMode == TaskVerificationMode.MANUAL &&
+                        (proofOption == "TEXT" || proofOption == "BOTH")
 
                     val parsedReward = reward.toLongOrNull() ?: 0L
                     val taskFormValid = title.trim().length >= 2 &&
@@ -495,7 +517,7 @@ fun AdminPanelScreen(
                         Spacer(Modifier.height(8.dp))
                         Arena3dTextField(value = title, onValueChange = { title = it }, label = "Task Title (min 2 chars)")
                         Spacer(Modifier.height(8.dp))
-                        Arena3dTextField(value = desc, onValueChange = { desc = it }, label = "Instructions & Description", singleLine = false, minLines = 2)
+                        Arena3dTextField(value = desc, onValueChange = { desc = it }, label = "Description", singleLine = false, minLines = 2)
                         Spacer(Modifier.height(8.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Arena3dTextField(
@@ -508,14 +530,57 @@ fun AdminPanelScreen(
                             Arena3dTextField(
                                 value = url,
                                 onValueChange = { url = it },
-                                label = "External URL (optional)",
+                                label = "Task Link URL (optional)",
                                 modifier = Modifier.weight(1f)
                             )
                         }
                         Spacer(Modifier.height(10.dp))
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Arena3dToggleRow("Require Reference ID", requiresRef, { requiresRef = it }, icon = Icons.Filled.Tag)
-                            Arena3dToggleRow("Require Proof URL", requiresUrl, { requiresUrl = it }, icon = Icons.Filled.Link)
+                        Text(
+                            text = "Verification Mode",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Arena3dPillTab(
+                                selected = verificationMode == TaskVerificationMode.MANUAL,
+                                label = "Manual Review",
+                                icon = Icons.Filled.AssignmentTurnedIn,
+                                onClick = { verificationMode = TaskVerificationMode.MANUAL },
+                                modifier = Modifier.weight(1f)
+                            )
+                            Arena3dPillTab(
+                                selected = verificationMode == TaskVerificationMode.AUTOMATIC,
+                                label = "Automatic",
+                                icon = Icons.Filled.AutoAwesome,
+                                selectedColor = EmeraldPrimary,
+                                selectedSecondaryColor = EmeraldPrimary,
+                                onClick = { verificationMode = TaskVerificationMode.AUTOMATIC },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        if (verificationMode == TaskVerificationMode.MANUAL) {
+                            Spacer(Modifier.height(10.dp))
+                            Text(
+                                text = "Required User Proof",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                listOf(
+                                    "SCREENSHOT" to "Screenshot",
+                                    "TEXT" to "Text / Answer",
+                                    "BOTH" to "Both"
+                                ).forEach { (key, label) ->
+                                    Arena3dPillTab(
+                                        selected = proofOption == key,
+                                        label = label,
+                                        onClick = { proofOption = key },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            }
                         }
                         Spacer(Modifier.height(12.dp))
                         Tactile3dButton(
@@ -524,16 +589,28 @@ fun AdminPanelScreen(
                             onClick = {
                                 if (taskFormValid) {
                                     adminViewModel.saveTask(
-                                        editingTask?.id, title, desc, desc, editingTask?.category ?: "SPONSORED",
-                                        parsedReward, true, requiresRef, requiresUrl, url, editingTask?.active ?: true
+                                        existingId = editingTask?.id,
+                                        title = title,
+                                        description = desc,
+                                        instructions = desc,
+                                        category = editingTask?.category ?: "SPONSORED",
+                                        rewardBcp = parsedReward,
+                                        withdrawableEligible = true,
+                                        verificationMode = verificationMode.name,
+                                        requiresScreenshot = reqScreenshot,
+                                        requiresText = reqText,
+                                        requiresReference = false,
+                                        requiresUrl = false,
+                                        externalUrl = url,
+                                        active = editingTask?.active ?: true
                                     )
                                     editingTask = null
                                     title = ""
                                     desc = ""
                                     reward = "100"
                                     url = ""
-                                    requiresRef = true
-                                    requiresUrl = false
+                                    verificationMode = TaskVerificationMode.MANUAL
+                                    proofOption = "SCREENSHOT"
                                 }
                             },
                             containerColor = MaterialTheme.colorScheme.primary,
@@ -547,9 +624,9 @@ fun AdminPanelScreen(
                     }
                 }
 
-                item { SectionHeader(title = "Manage All Tasks (${tasks.size})", subtitle = "Edit, activate/deactivate, or permanently delete") }
+                item { SectionHeader(title = "Manage All Tasks (${tasks.size})", subtitle = "Edit, toggle, or delete") }
                 if (tasks.isEmpty()) {
-                    item { EmptyStateCard("No Tasks Created", "Publish your first student earning task using the builder above.") }
+                    item { EmptyStateCard("No Tasks Created", "Publish your first task above.") }
                 } else {
                     items(tasks, key = { it.id }) { task ->
                         Arena3dCard(accentColor = if (task.active) EmeraldPrimary else MaterialTheme.colorScheme.outline, contentPadding = PaddingValues(14.dp)) {
@@ -563,6 +640,17 @@ fun AdminPanelScreen(
                             }
                             Spacer(Modifier.height(4.dp))
                             Text(task.description, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Spacer(Modifier.height(4.dp))
+                            val modeTag = if (task.verificationModeEnum() == TaskVerificationMode.AUTOMATIC) {
+                                "Automatic Credit"
+                            } else {
+                                val parts = buildList {
+                                    if (task.requiresScreenshot) add("Screenshot")
+                                    if (task.requiresText) add("Text")
+                                }.ifEmpty { listOf("Manual Review") }
+                                "Manual (${parts.joinToString(" + ")})"
+                            }
+                            Text(modeTag, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                             Spacer(Modifier.height(10.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Arena3dCompactButton(text = "Edit", icon = Icons.Filled.Edit, filled = false, onClick = { editingTask = task })
@@ -573,9 +661,20 @@ fun AdminPanelScreen(
                                     containerColor = if (task.active) GoldAccent else EmeraldPrimary,
                                     onClick = {
                                         adminViewModel.saveTask(
-                                            task.id, task.title, task.description, task.instructions, task.category,
-                                            task.rewardBcp, task.withdrawableEligible, task.requiresReference, task.requiresUrl,
-                                            task.externalUrl, !task.active
+                                            existingId = task.id,
+                                            title = task.title,
+                                            description = task.description,
+                                            instructions = task.instructions,
+                                            category = task.category,
+                                            rewardBcp = task.rewardBcp,
+                                            withdrawableEligible = true,
+                                            verificationMode = task.verificationMode,
+                                            requiresScreenshot = task.requiresScreenshot,
+                                            requiresText = task.requiresText,
+                                            requiresReference = false,
+                                            requiresUrl = false,
+                                            externalUrl = task.externalUrl,
+                                            active = !task.active
                                         )
                                     }
                                 )
@@ -593,18 +692,38 @@ fun AdminPanelScreen(
 
                 item { SectionHeader(title = "Submission Review Queue (${submissions.count { it.status == SubmissionStatus.PENDING.name }})") }
                 if (submissions.isEmpty()) {
-                    item { EmptyStateCard("Review Queue Clear", "Student task submissions waiting for approval will appear here.") }
+                    item { EmptyStateCard("Review Queue Clear", "Task submissions waiting for review appear here.") }
                 } else {
                     items(submissions.take(25), key = { it.id }) { sub ->
                         var reviewNote by remember(sub.id) { mutableStateOf("") }
+                        val proofBitmap = remember(sub.proofUrl) {
+                            if (sub.proofUrl.startsWith("data:image")) decodeProofImageBitmap(sub.proofUrl) else null
+                        }
                         Arena3dCard(accentColor = GoldAccent, contentPadding = PaddingValues(14.dp)) {
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 Text("${sub.taskTitle} (+${sub.rewardBcp} BCP)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                                 StatusPill(sub.status, MaterialTheme.colorScheme.secondaryContainer, MaterialTheme.colorScheme.onSecondaryContainer)
                             }
-                            Text("User: ${sub.userId.take(12)} • Answer: ${sub.answerText}", style = MaterialTheme.typography.bodyMedium)
-                            if (sub.referenceNumber.isNotBlank()) Text("Ref: ${sub.referenceNumber}", style = MaterialTheme.typography.labelSmall)
-                            if (sub.proofUrl.isNotBlank()) Text("Proof: ${sub.proofUrl}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                            Text("User: ${sub.userId.take(12)}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            if (sub.answerText.isNotBlank()) {
+                                Spacer(Modifier.height(4.dp))
+                                Text("Answer: ${sub.answerText}", style = MaterialTheme.typography.bodyMedium)
+                            }
+                            if (proofBitmap != null) {
+                                Spacer(Modifier.height(8.dp))
+                                Image(
+                                    bitmap = proofBitmap,
+                                    contentDescription = "Submitted screenshot proof",
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(140.dp)
+                                        .clip(RoundedCornerShape(10.dp)),
+                                    contentScale = ContentScale.Crop
+                                )
+                            } else if (sub.proofUrl.isNotBlank()) {
+                                Spacer(Modifier.height(4.dp))
+                                Text("Proof: ${sub.proofUrl}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                            }
                             if (sub.status == SubmissionStatus.PENDING.name) {
                                 Spacer(Modifier.height(8.dp))
                                 Arena3dTextField(value = reviewNote, onValueChange = { reviewNote = it }, label = "Review Note")
@@ -759,7 +878,7 @@ fun AdminPanelScreen(
                         onPublishAnnouncement = { t, b, p -> adminViewModel.publishAnnouncement(t, b, p) },
                         onToggleAnnouncementActive = { id, active -> adminViewModel.toggleAnnouncementActive(id, active) },
                         onDeleteAnnouncement = { id -> adminViewModel.deleteAnnouncement(id) },
-                        onCreateCampaign = { t, s, d, b, r, e -> adminViewModel.createCampaign(t, s, d, b, r, e) },
+                        onSaveCampaign = { existingId, t, d, u, act -> adminViewModel.saveCampaign(existingId, t, d, u, act) },
                         onToggleCampaignActive = { id, active -> adminViewModel.toggleCampaignActive(id, active) },
                         onDeleteCampaign = { id -> adminViewModel.deleteCampaign(id) },
                         onReplySupport = { id, st, reply -> adminViewModel.replySupport(id, st, reply) },

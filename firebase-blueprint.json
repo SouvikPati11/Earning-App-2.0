@@ -83,6 +83,9 @@
         "category": { "type": "string" },
         "rewardBcp": { "type": "integer" },
         "withdrawableEligible": { "type": "boolean" },
+        "verificationMode": { "type": "string", "enum": ["MANUAL", "AUTOMATIC"] },
+        "requiresScreenshot": { "type": "boolean" },
+        "requiresText": { "type": "boolean" },
         "requiresReference": { "type": "boolean" },
         "requiresUrl": { "type": "boolean" },
         "externalUrl": { "type": "string" },
@@ -94,7 +97,7 @@
     },
     "TaskSubmission": {
       "title": "TaskSubmission",
-      "description": "User submission for a task awaiting admin review.",
+      "description": "User submission for a task.",
       "type": "object",
       "properties": {
         "userId": { "type": "string" },
@@ -102,6 +105,7 @@
         "taskTitle": { "type": "string" },
         "rewardBcp": { "type": "integer" },
         "withdrawableEligible": { "type": "boolean" },
+        "verificationMode": { "type": "string", "enum": ["MANUAL", "AUTOMATIC"] },
         "answerText": { "type": "string" },
         "referenceNumber": { "type": "string" },
         "proofUrl": { "type": "string" },
@@ -367,11 +371,12 @@
     },
     "Campaign": {
       "title": "Campaign",
-      "description": "Funded promotional campaign.",
+      "description": "Promotional campaign with title, description, and link.",
       "type": "object",
       "properties": {
         "title": { "type": "string" },
         "description": { "type": "string" },
+        "externalUrl": { "type": "string" },
         "sponsorName": { "type": "string" },
         "budgetBcp": { "type": "integer" },
         "rewardPerUserBcp": { "type": "integer" },
@@ -380,7 +385,7 @@
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["title", "description", "sponsorName", "budgetBcp", "rewardPerUserBcp", "withdrawableEligible", "active", "createdAt", "updatedAt"]
+      "required": ["title", "description", "active", "createdAt", "updatedAt"]
     },
     "SupportRequest": {
       "title": "SupportRequest",

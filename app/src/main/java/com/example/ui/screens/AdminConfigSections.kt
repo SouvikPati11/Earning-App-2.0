@@ -20,6 +20,7 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CardGiftcard
 import androidx.compose.material.icons.filled.Casino
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Edit
@@ -55,6 +56,7 @@ import com.example.data.model.CmsFaqItem
 import com.example.data.model.CmsPageConfig
 import com.example.data.model.CustomCmsPage
 import com.example.data.model.WithdrawalSettingsPayload
+import com.example.data.model.WithdrawalSystemStatus
 import com.example.ui.components.Arena3dCard
 import com.example.ui.components.Arena3dCompactButton
 import com.example.ui.components.Arena3dIconBadge
@@ -79,9 +81,20 @@ fun AdminPaymentRailsEditor(
     settings: WithdrawalSettingsPayload,
     onSave: (WithdrawalSettingsPayload) -> Unit
 ) {
+    var systemStatus by remember(settings) { mutableStateOf(settings.systemStatusEnum()) }
+    var inrRateText by remember(settings) { mutableStateOf(settings.bcpToInrRate.toString()) }
+    var usdRateText by remember(settings) { mutableStateOf(settings.bcpToUsdRate.toString()) }
+    var giftDenoms by remember(settings) {
+        mutableStateOf(settings.giftCardDenominations.ifEmpty { listOf(10L, 20L, 50L, 100L, 1000L) })
+    }
+    var newDenomText by remember { mutableStateOf("") }
+
     var rules by remember(settings) { mutableStateOf(settings.methods) }
     var selectedIdx by remember { mutableStateOf(0) }
     val current = rules.getOrNull(selectedIdx)
+
+    val parsedInrRate = inrRateText.toDoubleOrNull() ?: 0.0
+    val parsedUsdRate = usdRateText.toDoubleOrNull() ?: 0.0
 
     Arena3dCard(accentColor = MaterialTheme.colorScheme.primary, contentPadding = PaddingValues(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -92,12 +105,104 @@ fun AdminPaymentRailsEditor(
             )
             Spacer(Modifier.width(12.dp))
             SectionHeader(
-                title = "Payment Methods, Rates & Fees",
-                subtitle = "Configure payout methods, rates, fees, and limits",
+                title = "Payouts, Exchange Rates & Rails",
+                subtitle = "System status, INR/USD rates, gift card values & methods",
                 modifier = Modifier.weight(1f)
             )
         }
         Spacer(Modifier.height(10.dp))
+        Text("Withdrawal System Status", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.height(6.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            WithdrawalSystemStatus.entries.forEach { st ->
+                val pillColor = when (st) {
+                    WithdrawalSystemStatus.ACTIVE -> EmeraldPrimary
+                    WithdrawalSystemStatus.HOLD -> GoldAccent
+                    WithdrawalSystemStatus.DEACTIVATED -> CoralDanger
+                }
+                Arena3dPillTab(
+                    selected = systemStatus == st,
+                    label = st.label,
+                    selectedColor = pillColor,
+                    selectedSecondaryColor = pillColor,
+                    onClick = { systemStatus = st },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+
+        Spacer(Modifier.height(10.dp))
+        Text("Global BCP Exchange Rates", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.height(6.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Arena3dTextField(
+                value = inrRateText,
+                onValueChange = { inrRateText = it },
+                label = "INR / 1 BCP (₹)",
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                modifier = Modifier.weight(1f)
+            )
+            Arena3dTextField(
+                value = usdRateText,
+                onValueChange = { usdRateText = it },
+                label = "USD / 1 BCP ($)",
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                modifier = Modifier.weight(1f)
+            )
+        }
+        if (parsedInrRate > 0.0 && parsedUsdRate > 0.0) {
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "100 BCP = ₹${"%.2f".format(100 * parsedInrRate)}  •  $${"%.3f".format(100 * parsedUsdRate)}",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary
+            )
+        }
+
+        Spacer(Modifier.height(10.dp))
+        Text("Gift Card Denominations", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.height(6.dp))
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            items(giftDenoms) { denom ->
+                Arena3dCompactButton(
+                    text = "₹$denom",
+                    icon = Icons.Filled.Close,
+                    filled = false,
+                    containerColor = GoldAccent,
+                    onClick = {
+                        if (giftDenoms.size > 1) {
+                            giftDenoms = giftDenoms.filterNot { it == denom }
+                        }
+                    }
+                )
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Arena3dTextField(
+                value = newDenomText,
+                onValueChange = { newDenomText = it },
+                label = "Add Amount (e.g. 250)",
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                modifier = Modifier.weight(1f)
+            )
+            Arena3dCompactButton(
+                text = "Add",
+                icon = Icons.Filled.Add,
+                filled = true,
+                containerColor = EmeraldPrimary,
+                contentColor = Color.White,
+                onClick = {
+                    val v = newDenomText.toLongOrNull() ?: 0L
+                    if (v in 1L..100_000L && v !in giftDenoms) {
+                        giftDenoms = (giftDenoms + v).sorted()
+                        newDenomText = ""
+                    }
+                }
+            )
+        }
+
+        Spacer(Modifier.height(12.dp))
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
             items(rules.indices.toList()) { idx ->
                 val rule = rules[idx]
@@ -112,18 +217,22 @@ fun AdminPaymentRailsEditor(
             var enabled by remember(selectedIdx, current) { mutableStateOf(current.enabled) }
             var displayNameText by remember(selectedIdx, current) { mutableStateOf(current.displayName) }
             var noteText by remember(selectedIdx, current) { mutableStateOf(current.complianceNote) }
-            var hintText by remember(selectedIdx, current) { mutableStateOf(current.hint) }
-            var rateText by remember(selectedIdx, current) { mutableStateOf(current.exchangeRatePerBcp.toString()) }
             var feeText by remember(selectedIdx, current) { mutableStateOf(current.feePercent.toString()) }
             var minText by remember(selectedIdx, current) { mutableStateOf(current.minBcp.toString()) }
             var maxText by remember(selectedIdx, current) { mutableStateOf(current.maxBcp.toString()) }
 
-            val parsedRate = rateText.toDoubleOrNull() ?: 0.0
             val parsedFee = feeText.toDoubleOrNull() ?: -1.0
             val parsedMin = minText.toLongOrNull() ?: 0L
             val parsedMax = maxText.toLongOrNull() ?: 0L
+            val effectiveRate = if (current.currencyCode.equals("USD", true) || current.currencyCode.equals("USDT", true)) {
+                parsedUsdRate
+            } else {
+                parsedInrRate
+            }
             val validRail = displayNameText.trim().length >= 2 &&
-                parsedRate > 0.0 &&
+                parsedInrRate > 0.0 &&
+                parsedUsdRate > 0.0 &&
+                giftDenoms.isNotEmpty() &&
                 parsedFee in 0.0..50.0 &&
                 parsedMin >= 10L &&
                 parsedMax >= parsedMin
@@ -151,20 +260,7 @@ fun AdminPaymentRailsEditor(
                 label = "Payout Note"
             )
             Spacer(Modifier.height(8.dp))
-            Arena3dTextField(
-                value = hintText,
-                onValueChange = { hintText = it },
-                label = "Destination Input Hint"
-            )
-            Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Arena3dTextField(
-                    value = rateText,
-                    onValueChange = { rateText = it },
-                    label = "${current.currencyCode}/BCP",
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    modifier = Modifier.weight(1f)
-                )
                 Arena3dTextField(
                     value = feeText,
                     onValueChange = { feeText = it },
@@ -172,9 +268,6 @@ fun AdminPaymentRailsEditor(
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     modifier = Modifier.weight(1f)
                 )
-            }
-            Spacer(Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Arena3dTextField(
                     value = minText,
                     onValueChange = { minText = it },
@@ -192,22 +285,39 @@ fun AdminPaymentRailsEditor(
             }
             Spacer(Modifier.height(12.dp))
             Tactile3dButton(
-                text = "Save ${current.method} Rail",
+                text = "Save ${current.method} & Global Settings",
                 enabled = validRail,
                 onClick = {
-                    val updated = rules.toMutableList()
-                    updated[selectedIdx] = current.copy(
-                        displayName = displayNameText.trim().ifBlank { current.displayName },
-                        enabled = enabled,
-                        complianceNote = noteText.trim(),
-                        hint = hintText.trim().ifBlank { current.hint },
-                        exchangeRatePerBcp = parsedRate,
-                        feePercent = parsedFee,
-                        minBcp = parsedMin,
-                        maxBcp = parsedMax
-                    )
+                    val updated = rules.mapIndexed { idx, r ->
+                        val syncedRate = if (r.currencyCode.equals("USD", true) || r.currencyCode.equals("USDT", true)) {
+                            parsedUsdRate
+                        } else {
+                            parsedInrRate
+                        }
+                        if (idx == selectedIdx) {
+                            r.copy(
+                                displayName = displayNameText.trim().ifBlank { r.displayName },
+                                enabled = enabled,
+                                complianceNote = noteText.trim(),
+                                exchangeRatePerBcp = effectiveRate,
+                                feePercent = parsedFee,
+                                minBcp = parsedMin,
+                                maxBcp = parsedMax
+                            )
+                        } else {
+                            r.copy(exchangeRatePerBcp = syncedRate)
+                        }
+                    }
                     rules = updated
-                    onSave(WithdrawalSettingsPayload(methods = updated))
+                    onSave(
+                        WithdrawalSettingsPayload(
+                            withdrawalStatus = systemStatus.name,
+                            bcpToInrRate = parsedInrRate,
+                            bcpToUsdRate = parsedUsdRate,
+                            giftCardDenominations = giftDenoms.distinct().sorted(),
+                            methods = updated
+                        )
+                    )
                 },
                 containerColor = MaterialTheme.colorScheme.primary,
                 contentColor = MaterialTheme.colorScheme.onPrimary,

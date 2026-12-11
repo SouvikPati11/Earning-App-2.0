@@ -144,6 +144,10 @@ class AdminViewModel(
         .catch { unwrapFirestoreError(it); emit(CmsConfigPayload()) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), CmsConfigPayload())
 
+    val withdrawalSettings: StateFlow<WithdrawalSettingsPayload> = repo.observeWithdrawalSettings()
+        .catch { unwrapFirestoreError(it); emit(WithdrawalSettingsPayload()) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), WithdrawalSettingsPayload())
+
     fun observeUserTransactions(userId: String): Flow<List<WalletTransaction>> =
         repo.observeUserTransactions(userId)
             .catch { unwrapFirestoreError(it); emit(emptyList()) }
@@ -175,14 +179,29 @@ class AdminViewModel(
         category: String,
         rewardBcp: Long,
         withdrawableEligible: Boolean,
-        requiresReference: Boolean,
-        requiresUrl: Boolean,
+        verificationMode: String,
+        requiresScreenshot: Boolean,
+        requiresText: Boolean,
+        requiresReference: Boolean = false,
+        requiresUrl: Boolean = false,
         externalUrl: String,
         active: Boolean
     ) = viewModelScope.launch {
         repo.createOrUpdateTask(
-            existingId, title, description, instructions, category,
-            rewardBcp, withdrawableEligible, requiresReference, requiresUrl, externalUrl, active
+            existingId = existingId,
+            title = title,
+            description = description,
+            instructions = instructions,
+            category = category,
+            rewardBcp = rewardBcp,
+            withdrawableEligible = withdrawableEligible,
+            verificationMode = verificationMode,
+            requiresScreenshot = requiresScreenshot,
+            requiresText = requiresText,
+            requiresReference = requiresReference,
+            requiresUrl = requiresUrl,
+            externalUrl = externalUrl,
+            active = active
         ).onSuccess { _adminEvents.tryEmit(if (existingId == null) "Task created." else "Task updated.") }
             .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Failed to save task.") }
     }
@@ -316,19 +335,10 @@ class AdminViewModel(
             .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Role update failed.") }
     }
 
-    fun createCampaign(title: String, sponsor: String, desc: String, budget: Long, reward: Long, eligible: Boolean) =
+    fun saveCampaign(existingId: String?, title: String, description: String, externalUrl: String, active: Boolean) =
         viewModelScope.launch {
-            repo.createCampaign(
-                Campaign(
-                    title = title,
-                    description = desc,
-                    sponsorName = sponsor,
-                    budgetBcp = budget,
-                    rewardPerUserBcp = reward,
-                    withdrawableEligible = eligible,
-                    active = true
-                )
-            ).onSuccess { _adminEvents.tryEmit("Campaign created.") }
+            repo.saveCampaign(existingId, title, description, externalUrl, active)
+                .onSuccess { _adminEvents.tryEmit(if (existingId == null) "Campaign created." else "Campaign updated.") }
                 .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Campaign error.") }
         }
 
