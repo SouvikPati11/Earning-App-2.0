@@ -138,11 +138,7 @@ fun Arena3dPageHeroHeader(
     trailingContent: (@Composable RowScope.() -> Unit)? = null
 ) {
     val shape = RoundedCornerShape(24.dp)
-    Surface(
-        shape = shape,
-        color = Color.Transparent,
-        shadowElevation = 2.dp,
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+    Box(
         modifier = modifier
             .fillMaxWidth()
             .clip(shape)
@@ -151,6 +147,7 @@ fun Arena3dPageHeroHeader(
                     colors = listOf(WalletNavyStart, WalletNavyMid, WalletNavyEnd)
                 )
             )
+            .border(1.dp, Color.White.copy(alpha = 0.14f), shape)
     ) {
         Column(
             modifier = Modifier
@@ -246,15 +243,15 @@ fun Arena3dCard(
     )
     val shape = RoundedCornerShape(cornerRadius)
     val borderColor = if (isDark) {
-        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.85f)
+        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
     } else {
-        MaterialTheme.colorScheme.outline.copy(alpha = 0.85f)
+        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.72f)
     }
 
     Surface(
         shape = shape,
         color = containerColor,
-        shadowElevation = if (pressed && onClick != null) 0.dp else elevation.coerceAtMost(3.dp),
+        shadowElevation = 0.dp,
         border = BorderStroke(1.dp, borderColor),
         modifier = modifier
             .fillMaxWidth()
@@ -448,7 +445,11 @@ fun Arena3dSecondaryButton(
         isDark && contentColor.luminance() < 0.25f && resolvedContainer.luminance() < 0.3f -> Color.White
         else -> contentColor
     }
-    val skirtBg = if (enabled) resolvedAccent.copy(alpha = 0.28f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
+    val skirtBg = if (enabled) {
+        if (resolvedContainer.luminance() < 0.25f) Color.White.copy(alpha = 0.10f) else resolvedAccent.copy(alpha = 0.20f)
+    } else {
+        MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+    }
 
     Box(
         modifier = modifier
@@ -847,7 +848,7 @@ fun Arena3dDialog(
             Surface(
                 shape = shape,
                 color = MaterialTheme.colorScheme.surface,
-                shadowElevation = 6.dp,
+                shadowElevation = 0.dp,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                 modifier = Modifier
                     .fillMaxWidth()

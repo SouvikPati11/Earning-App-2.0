@@ -232,6 +232,38 @@ object ReferralPolicy {
         }
         return payouts
     }
+
+    /**
+     * Computes percentage commission payouts per enabled upline level when a referred user earns [earnedBcp].
+     */
+    fun resolveCommissionPayouts(
+        requesterUid: String,
+        ancestorChainUids: List<String>,
+        earnedBcp: Long,
+        settings: ReferralSettingsPayload
+    ): List<Pair<Int, Pair<String, Long>>> {
+        if (!settings.enabled || !settings.multiLevelEnabled || earnedBcp <= 0L || ancestorChainUids.isEmpty()) {
+            return emptyList()
+        }
+        val activeRules = settings.levels
+            .filter { it.enabled && it.commissionPercent > 0.0 }
+            .sortedBy { it.level }
+        val seen = hashSetOf(requesterUid)
+        val payouts = mutableListOf<Pair<Int, Pair<String, Long>>>()
+        activeRules.forEach { rule ->
+            val idx = rule.level - 1
+            if (idx in ancestorChainUids.indices) {
+                val uid = ancestorChainUids[idx].trim()
+                val commBcp = kotlin.math.floor((earnedBcp.toDouble() * rule.commissionPercent) / 100.0)
+                    .toLong()
+                    .coerceIn(0L, 10_000L)
+                if (uid.isNotBlank() && seen.add(uid) && commBcp > 0L) {
+                    payouts += rule.level to (uid to commBcp)
+                }
+            }
+        }
+        return payouts
+    }
 }
 
 object AdGatePolicy {

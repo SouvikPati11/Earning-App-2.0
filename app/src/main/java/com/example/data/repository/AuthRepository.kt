@@ -308,7 +308,7 @@ class AuthRepository(
             }
 
             val fullChain = if (!ownerUid.isNullOrBlank()) {
-                (listOf(ownerUid) + ownerChain).filter { it.isNotBlank() && it != uid }.distinct().take(5)
+                (listOf(ownerUid) + ownerChain).filter { it.isNotBlank() && it != uid }.distinct().take(10)
             } else emptyList()
 
             val record = db.runTransaction { tx ->
@@ -481,16 +481,21 @@ class AuthRepository(
         return try {
             for (item in pendingPayoutDocs) {
                 val payoutDocId = item.id.ifBlank { "payout_${item.referredUserId}_L${item.level}" }
+                val isCommission = payoutDocId.startsWith("comm_")
                 val payoutRef = db.collection("referral_payouts").document(payoutDocId)
                 val legacyRef = db.collection("referrals").document(item.referredUserId)
                 val walletRef = db.collection("wallets").document(uid)
                 val userRef = db.collection("users").document(uid)
-                val idem = WalletLedgerPolicy.sanitizeKey("ref_L${item.level}_${item.referredUserId}_$uid")
+                val idem = if (isCommission) {
+                    WalletLedgerPolicy.sanitizeKey("ref_${payoutDocId}_$uid")
+                } else {
+                    WalletLedgerPolicy.sanitizeKey("ref_L${item.level}_${item.referredUserId}_$uid")
+                }
                 val txRef = db.collection("transactions").document(WalletLedgerPolicy.txDocId(idem))
 
                 val credited = db.runTransaction { tx ->
                     val payoutSnap = tx.get(payoutRef)
-                    val legacySnap = if (item.level == 1L) tx.get(legacyRef) else null
+                    val legacySnap = if (!isCommission && item.level == 1L) tx.get(legacyRef) else null
                     val txSnap = tx.get(txRef)
                     val walletSnap = tx.get(walletRef)
                     val userSnap = tx.get(userRef)
@@ -529,8 +534,13 @@ class AuthRepository(
                                 "totalBcpEarned" to (prevEarned + bonus),
                                 "updatedAt" to FieldValue.serverTimestamp()
                             )
-                            if (item.level == 1L) updates["referralCount"] = prevCount + 1L
+                            if (!isCommission && item.level == 1L) updates["referralCount"] = prevCount + 1L
                             tx.update(userRef, updates)
+                        }
+                        val txDesc = if (isCommission) {
+                            "Level ${item.level} Commission from ${item.referredUserName.ifBlank { "invitee" }}"
+                        } else {
+                            "Level ${item.level} Referral reward from ${item.referredUserName.ifBlank { "invitee" }}"
                         }
                         tx.set(
                             txRef,
@@ -542,7 +552,7 @@ class AuthRepository(
                                 "withdrawableEligible" to withdrawable,
                                 "currencyBucket" to "BCP",
                                 "status" to TransactionStatus.COMPLETED.name,
-                                "description" to "Level ${item.level} Referral reward from ${item.referredUserName.ifBlank { "invitee" }}",
+                                "description" to txDesc.take(240),
                                 "referenceId" to item.referredUserId,
                                 "idempotencyKey" to idem,
                                 "balanceAfter" to newTotal,

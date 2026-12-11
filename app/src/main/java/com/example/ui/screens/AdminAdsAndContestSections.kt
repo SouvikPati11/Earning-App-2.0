@@ -128,8 +128,15 @@ fun AdminAdsMediationSection(
             NetworkFormatRow("Rewarded Video Network", rewardedNetwork) { rewardedNetwork = it }
 
             Spacer(Modifier.height(12.dp))
-            Text("Unity Ads Mediation Credentials", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+            Text("Unity Ads Configuration", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(6.dp))
+            AdModeSelectorRow(
+                label = "Unity Ad Mode",
+                isTestMode = unityTestMode,
+                onSelectTestMode = { unityTestMode = it },
+                tagPrefix = "admin_unity"
+            )
+            Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Arena3dTextField(
                     value = unityGameId,
@@ -159,13 +166,16 @@ fun AdminAdsMediationSection(
                     modifier = Modifier.weight(1f)
                 )
             }
-            Spacer(Modifier.height(8.dp))
-            Arena3dToggleRow("Unity Test Mode", unityTestMode, { unityTestMode = it }, accentColor = IndigoAccent)
 
             Spacer(Modifier.height(12.dp))
-            Text("Google AdMob Unit IDs", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+            Text("Google AdMob Configuration", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(6.dp))
-            Arena3dToggleRow("AdMob Test Mode (Google Test IDs)", admobTestMode, { admobTestMode = it }, accentColor = IndigoAccent)
+            AdModeSelectorRow(
+                label = "AdMob Ad Mode",
+                isTestMode = admobTestMode,
+                onSelectTestMode = { admobTestMode = it },
+                tagPrefix = "admin_admob"
+            )
             Spacer(Modifier.height(8.dp))
             Arena3dTextField(value = rewardedUnit, onValueChange = { rewardedUnit = it }, label = "AdMob Rewarded Unit ID")
             Spacer(Modifier.height(8.dp))
@@ -364,6 +374,40 @@ private fun NetworkFormatRow(
                     onClick = { onSelect(network) }
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun AdModeSelectorRow(
+    label: String,
+    isTestMode: Boolean,
+    onSelectTestMode: (Boolean) -> Unit,
+    tagPrefix: String
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Arena3dPillTab(
+                selected = !isTestMode,
+                label = "Real Ads",
+                selectedColor = EmeraldPrimary,
+                selectedSecondaryColor = EmeraldPrimary,
+                onClick = { onSelectTestMode(false) },
+                modifier = Modifier.testTag("${tagPrefix}_real_ads")
+            )
+            Arena3dPillTab(
+                selected = isTestMode,
+                label = "Test Ads",
+                selectedColor = GoldAccent,
+                selectedSecondaryColor = GoldAccent,
+                onClick = { onSelectTestMode(true) },
+                modifier = Modifier.testTag("${tagPrefix}_test_ads")
+            )
         }
     }
 }

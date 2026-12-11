@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.OndemandVideo
 import androidx.compose.material.icons.filled.Vibration
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -122,10 +123,20 @@ fun LudoScreen(
     var selectedContestRules by remember { mutableStateOf<GameContestConfig?>(null) }
 
     if (localLudo.active) {
-        BackHandler { onExitLocalPractice() }
+        val hasActiveMatch = localLudo.winnerId == null
+        var showExitConfirmDialog by remember(localLudo.matchSessionId) { mutableStateOf(false) }
+        val attemptExit: () -> Unit = {
+            if (hasActiveMatch) {
+                showExitConfirmDialog = true
+            } else {
+                onExitLocalPractice()
+            }
+        }
+        BackHandler { attemptExit() }
         val winnerName = localLudo.winnerId?.let { localLudo.playerNames[it] ?: it }
         val activeId = localLudo.playerIds.getOrNull(localLudo.currentTurnIndex)
         val isMyTurn = (localLudo.isPassAndPlay && activeId != null) || activeId == "YOU"
+        val isComputerTurn = !localLudo.isPassAndPlay && activeId != null && activeId != "YOU"
 
         var interstitialShownForSession by remember(localLudo.matchSessionId) { mutableStateOf(false) }
         val allowInterstitial = adsGloballyEnabled &&
@@ -161,9 +172,9 @@ fun LudoScreen(
                         )
                         StatusPill(
                             text = if (localLudo.entryFeeBcp > 0L) {
-                                "CONTEST (${localLudo.entryFeeBcp} BCP -> ${localLudo.rewardBcp} BCP)"
+                                "Entry ${localLudo.entryFeeBcp} BCP • Win ${localLudo.rewardBcp} BCP"
                             } else {
-                                "FREE CONTEST (${localLudo.mode.label})"
+                                "Free Contest • Win ${localLudo.rewardBcp} BCP"
                             },
                             containerColor = MaterialTheme.colorScheme.secondaryContainer,
                             contentColor = MaterialTheme.colorScheme.onSecondaryContainer
@@ -185,7 +196,7 @@ fun LudoScreen(
                         }
                         Arena3dCompactButton(
                             text = "Exit",
-                            onClick = onExitLocalPractice,
+                            onClick = attemptExit,
                             filled = false,
                             containerColor = CoralDanger,
                             modifier = Modifier.testTag("ludo_exit_local_button")
@@ -204,6 +215,7 @@ fun LudoScreen(
                     lastDiceValue = localLudo.lastDiceValue,
                     awaitingMove = localLudo.awaitingMove,
                     isMyTurn = isMyTurn,
+                    isComputerTurn = isComputerTurn,
                     winnerName = winnerName,
                     statusMessage = localLudo.statusLog,
                     soundEnabled = soundEnabled,
@@ -293,6 +305,52 @@ fun LudoScreen(
                         )
                     }
                 }
+            }
+        }
+        if (showExitConfirmDialog) {
+            Arena3dDialog(
+                title = "Leave Active Match?",
+                subtitle = if (localLudo.entryFeeBcp > 0L) {
+                    "Entry points will NOT be refunded"
+                } else {
+                    "Current match progress will be lost"
+                },
+                icon = Icons.Filled.Warning,
+                accentColor = CoralDanger,
+                onDismissRequest = { showExitConfirmDialog = false },
+                confirmContent = {
+                    Tactile3dButton(
+                        text = "Exit Match",
+                        onClick = {
+                            showExitConfirmDialog = false
+                            onExitLocalPractice()
+                        },
+                        containerColor = CoralDanger,
+                        contentColor = Color.White,
+                        skirtColor = CoralDanger,
+                        height = 44.dp,
+                        modifier = Modifier
+                            .widthIn(min = 124.dp)
+                            .testTag("ludo_confirm_exit_button")
+                    )
+                },
+                dismissContent = {
+                    Arena3dSecondaryButton(
+                        text = "Keep Playing",
+                        onClick = { showExitConfirmDialog = false },
+                        modifier = Modifier.widthIn(min = 124.dp)
+                    )
+                }
+            ) {
+                Text(
+                    text = if (localLudo.entryFeeBcp > 0L) {
+                        "Exiting now forfeits this match. Your ${localLudo.entryFeeBcp} BCP entry points will NOT be refunded."
+                    } else {
+                        "Exiting now will end your current match and return you to the contest lobby."
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
             }
         }
         return

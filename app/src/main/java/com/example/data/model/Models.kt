@@ -472,17 +472,47 @@ data class PaymentMethodRule(
 )
 
 @Serializable
+data class GiftVoucherOption(
+    val id: String = "",
+    val bcpAmount: Long = 100L,
+    val inrAmount: Long = 10L
+)
+
+@Serializable
 data class WithdrawalSettingsPayload(
     val withdrawalStatus: String = WithdrawalSystemStatus.ACTIVE.name,
+    val processingTime: String = "24–48 hours",
     val bcpToInrRate: Double = 0.10,
     val bcpToUsdRate: Double = 0.0012,
+    val giftVouchers: List<GiftVoucherOption> = defaultGiftVouchers(),
     val giftCardDenominations: List<Long> = listOf(10L, 20L, 50L, 100L, 1000L),
     val methods: List<PaymentMethodRule> = defaultMethods()
 ) {
     fun systemStatusEnum(): WithdrawalSystemStatus =
         safeEnumValueOf(withdrawalStatus, WithdrawalSystemStatus.ACTIVE)
 
+    fun resolvedGiftVouchers(): List<GiftVoucherOption> {
+        if (giftVouchers.isNotEmpty()) {
+            return giftVouchers.sortedBy { it.bcpAmount }
+        }
+        val safeRate = bcpToInrRate.takeIf { it > 0.0 } ?: 0.10
+        return giftCardDenominations.filter { it > 0L }.distinct().sorted().mapIndexed { idx, inr ->
+            GiftVoucherOption(
+                id = "gv_$idx",
+                bcpAmount = kotlin.math.ceil(inr.toDouble() / safeRate).toLong().coerceAtLeast(10L),
+                inrAmount = inr
+            )
+        }
+    }
+
     companion object {
+        fun defaultGiftVouchers(): List<GiftVoucherOption> = listOf(
+            GiftVoucherOption("gv_100", 100L, 10L),
+            GiftVoucherOption("gv_200", 200L, 20L),
+            GiftVoucherOption("gv_500", 500L, 50L),
+            GiftVoucherOption("gv_1000", 1000L, 100L)
+        )
+
         fun defaultMethods(): List<PaymentMethodRule> = listOf(
             PaymentMethodRule("UPI", "UPI Instant", true, "Verified INR UPI payout rail", "INR", 0.10, 2.0, 500, 50000, "Enter UPI ID (e.g., name@upi)"),
             PaymentMethodRule("IMPS", "IMPS / Bank Transfer", true, "Verified INR IMPS bank transfer", "INR", 0.10, 3.0, 1000, 100000, "Account No + IFSC"),
@@ -682,14 +712,15 @@ data class GameContestsPayload(
 @Serializable
 data class ReferralLevelRule(
     val level: Int = 1,
-    val rewardBcp: Long = 30L,
-    val enabled: Boolean = true
+    val rewardBcp: Long = 100L,
+    val enabled: Boolean = true,
+    val commissionPercent: Double = 0.0
 )
 
 @Serializable
 data class ReferralSettingsPayload(
     val enabled: Boolean = true,
-    val referrerRewardBcp: Long = 30L,
+    val referrerRewardBcp: Long = 100L,
     val refereeRewardBcp: Long = 20L,
     val rewardWithdrawableEligible: Boolean = false,
     val maxReferralsPerUser: Long = 25L,
@@ -699,9 +730,9 @@ data class ReferralSettingsPayload(
 ) {
     companion object {
         fun defaultLevels(): List<ReferralLevelRule> = listOf(
-            ReferralLevelRule(1, 30L, true),
-            ReferralLevelRule(2, 15L, true),
-            ReferralLevelRule(3, 5L, true)
+            ReferralLevelRule(1, 100L, true, 5.0),
+            ReferralLevelRule(2, 50L, true, 2.0),
+            ReferralLevelRule(3, 10L, true, 1.0)
         )
     }
 }

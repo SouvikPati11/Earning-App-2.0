@@ -104,6 +104,7 @@ fun LudoBoardView(
     lastDiceValue: Int,
     awaitingMove: Boolean,
     isMyTurn: Boolean,
+    isComputerTurn: Boolean = !isMyTurn,
     winnerName: String?,
     statusMessage: String,
     soundEnabled: Boolean = true,
@@ -162,11 +163,62 @@ fun LudoBoardView(
         statusMessage.contains("HOME", ignoreCase = true) ||
         (lastDiceValue == 6 && awaitingMove)
 
+    val activeSeatColor = SEAT_COLORS[seats.getOrElse(currentTurnIndex) { 0 } % 4]
+    val activePlayerName = activeUid?.let { playerNames[it] } ?: "Player"
+
     Column(
         modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // 3D Player Turn Roster + Home Progress Pips
+        if (winnerName == null) {
+            val turnBannerColor = if (isMyTurn) EmeraldBright else activeSeatColor
+            val turnHeadline = when {
+                isMyTurn && awaitingMove -> "YOUR TURN • TAP A TOKEN"
+                isMyTurn -> "YOUR TURN • ROLL DICE"
+                isComputerTurn -> "COMPUTER PLAYING"
+                else -> "${activePlayerName.uppercase()} PLAYING"
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(turnBannerColor.copy(alpha = 0.14f))
+                    .border(1.25.dp, turnBannerColor.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
+                    .padding(horizontal = 14.dp, vertical = 9.dp)
+                    .testTag("ludo_turn_banner")
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .size(10.dp)
+                                .clip(CircleShape)
+                                .background(turnBannerColor)
+                        )
+                        Text(
+                            text = turnHeadline,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                    if (!isMyTurn) {
+                        Text(
+                            text = activePlayerName,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = activeSeatColor,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+        }
+
+        // Minimal Player Roster + Home Progress Pips
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -175,20 +227,22 @@ fun LudoBoardView(
                 val seatColor = SEAT_COLORS[seats.getOrElse(idx) { idx } % 4]
                 val isTurn = idx == currentTurnIndex && winnerName == null
                 val homeCount = (tokens[uid] ?: emptyList()).count { it == LudoEngine.HOME_GOAL }
-                Surface(
-                    color = if (isTurn) seatColor.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surface,
-                    shape = RoundedCornerShape(14.dp),
-                    tonalElevation = if (isTurn) 2.dp else 0.dp,
+                Box(
                     modifier = Modifier
                         .weight(1f)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(
+                            if (isTurn) seatColor.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surface
+                        )
                         .border(
                             width = if (isTurn) 1.5.dp else 0.75.dp,
                             color = if (isTurn) seatColor else MaterialTheme.colorScheme.outlineVariant,
-                            shape = RoundedCornerShape(14.dp)
+                            shape = RoundedCornerShape(12.dp)
                         )
+                        .padding(horizontal = 8.dp, vertical = 7.dp)
                 ) {
                     Column(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
+                        modifier = Modifier.fillMaxWidth(),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
@@ -196,10 +250,10 @@ fun LudoBoardView(
                             text = playerNames[uid] ?: "P${idx + 1}",
                             style = MaterialTheme.typography.labelLarge,
                             color = if (isTurn) seatColor else MaterialTheme.colorScheme.onSurface,
-                            fontWeight = if (isTurn) FontWeight.Bold else FontWeight.SemiBold,
+                            fontWeight = if (isTurn) FontWeight.Bold else FontWeight.Medium,
                             maxLines = 1
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             repeat(4) { pip ->
                                 Box(
                                     modifier = Modifier
@@ -216,12 +270,6 @@ fun LudoBoardView(
                                 )
                             }
                         }
-                        Text(
-                            text = if (isTurn) "ACTIVE TURN" else "$homeCount/4 Home",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (isTurn) seatColor else MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1
-                        )
                     }
                 }
             }
@@ -408,32 +456,25 @@ fun LudoBoardView(
             }
         }
 
-        // Capture / Extra-Turn Callout & 3D Dice Controls
+        // Clean 3D Dice & Action Controls
         Arena3dCard(
-            accentColor = SEAT_COLORS[seats.getOrElse(currentTurnIndex) { 0 } % 4],
+            accentColor = activeSeatColor,
             contentPadding = PaddingValues(14.dp)
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 AnimatedVisibility(visible = isCaptureOrBonusEvent && winnerName == null, enter = fadeIn(), exit = fadeOut()) {
                     StatusPill(
                         text = if (statusMessage.contains("CAPTURED", ignoreCase = true)) {
-                            "CAPTURE BONUS • EXTRA TURN"
+                            "CAPTURE • EXTRA TURN"
                         } else if (statusMessage.contains("HOME", ignoreCase = true)) {
                             "TOKEN HOME"
                         } else {
-                            "ROLLED A 6 • BONUS TURN"
+                            "ROLLED 6 • BONUS TURN"
                         },
                         containerColor = MaterialTheme.colorScheme.secondaryContainer,
                         contentColor = MaterialTheme.colorScheme.onSecondaryContainer
                     )
                 }
-
-                Text(
-                    text = winnerName?.let { "$it won the match!" } ?: statusMessage,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = if (winnerName != null) EmeraldBright else MaterialTheme.colorScheme.onSurface
-                )
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -480,7 +521,11 @@ fun LudoBoardView(
                             }
                         } else {
                             Tactile3dButton(
-                                text = if (isMyTurn) "Roll Dice" else "Waiting for Turn...",
+                                text = when {
+                                    isMyTurn -> "Roll Dice"
+                                    isComputerTurn -> "Computer Playing..."
+                                    else -> "${activePlayerName} Playing..."
+                                },
                                 icon = if (isMyTurn) Icons.Filled.Casino else null,
                                 onClick = {
                                     ArenaFeedback.playTone(context, soundEnabled, ArenaFeedback.CueType.DICE)
@@ -498,6 +543,14 @@ fun LudoBoardView(
                                     .testTag("ludo_roll_dice_button")
                             )
                         }
+                    } else {
+                        Text(
+                            text = "$winnerName won the match!",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = EmeraldBright,
+                            modifier = Modifier.weight(1f)
+                        )
                     }
                 }
             }

@@ -86,6 +86,37 @@ fun formatTimestamp(ts: Timestamp?): String {
 fun formatBcp(value: Long): String =
     NumberFormat.getIntegerInstance(Locale.US).format(value)
 
+fun formatCommissionPercent(value: Double): String =
+    if (value % 1.0 == 0.0) value.toLong().toString() else String.format(Locale.US, "%.1f", value)
+
+fun formatTransactionSource(source: String): String = when (source.uppercase(Locale.US)) {
+    "DAILY_CHECKIN" -> "Daily Check-In"
+    "SCRATCH_CARD" -> "Scratch Card"
+    "SPIN_WHEEL" -> "Spin Wheel"
+    "TASK_REWARD" -> "Task Reward"
+    "ADMOB_REWARD", "UNITY_AD_REWARD" -> "Video Ad Reward"
+    "WINNER_AD_BONUS" -> "Winner Ad Bonus"
+    "WITHDRAWAL" -> "Withdrawal"
+    "LUDO_MATCH" -> "Ludo Contest"
+    "REFERRAL_BONUS" -> "Referral Reward"
+    "ADMIN_ADJUSTMENT" -> "Admin Adjustment"
+    "CAMPAIGN" -> "Campaign Reward"
+    "REMOVE_ADS" -> "Ad-Free Unlock"
+    "GAME_POINTS_BONUS" -> "Game Bonus"
+    else -> source.lowercase(Locale.US)
+        .split('_')
+        .filter { it.isNotBlank() }
+        .joinToString(" ") { it.replaceFirstChar { ch -> ch.uppercaseChar() } }
+        .ifBlank { "Wallet Activity" }
+}
+
+fun formatStatusLabel(status: String): String =
+    status.lowercase(Locale.US)
+        .split('_')
+        .filter { it.isNotBlank() }
+        .joinToString(" ") { it.replaceFirstChar { ch -> ch.uppercaseChar() } }
+        .ifBlank { status }
+
 /**
  * Compact 3D BCP Arena graduation-cap + star + tilted Arena pill logo for the AppBar & Onboarding.
  */
@@ -234,11 +265,7 @@ fun BcpWalletHeroCard(
 
     val shape = RoundedCornerShape(26.dp)
 
-    Surface(
-        shape = shape,
-        color = Color.Transparent,
-        shadowElevation = 4.dp,
-        border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+    Box(
         modifier = modifier
             .fillMaxWidth()
             .clip(shape)
@@ -247,6 +274,7 @@ fun BcpWalletHeroCard(
                     colors = listOf(WalletNavyStart, WalletNavyMid, WalletNavyEnd)
                 )
             )
+            .border(1.dp, Color.White.copy(alpha = 0.14f), shape)
     ) {
         Column(
             modifier = Modifier

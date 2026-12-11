@@ -86,7 +86,9 @@ import com.example.ui.components.ShimmerPlaceholder
 import com.example.ui.components.StatusPill
 import com.example.ui.components.StudentTipBanner
 import com.example.ui.components.formatBcp
+import com.example.ui.components.formatStatusLabel
 import com.example.ui.components.formatTimestamp
+import com.example.ui.components.formatTransactionSource
 import com.example.ui.theme.CoralDanger
 import com.example.ui.theme.EmeraldBright
 import com.example.ui.theme.EmeraldPrimary
@@ -454,7 +456,7 @@ fun HomeScreen(
                     QuickActionTile(
                         icon = Icons.Filled.OndemandVideo,
                         label = "Watch Ads",
-                        badge = if (!appConfig.adsEnabled) "Paused" else "$adsWatchedToday watched",
+                        badge = if (!adMobSettings.adsEnabled) "Paused" else "$adsWatchedToday watched",
                         accent = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.weight(1f).testTag("home_ads_tile"),
                         onClick = { onNavigateEarnTab(EarnTab.WATCH_AD) }
@@ -735,35 +737,86 @@ fun HomeScreen(
         } else {
             items(recentTx, key = { it.id }) { tx ->
                 val isDebit = tx.type.contains("DEBIT") || tx.type.contains("RESERVE") || tx.type.contains("ENTRY") || tx.type == "REVERSAL"
+                val (txIcon, txAccent) = when {
+                    isDebit -> Icons.AutoMirrored.Filled.CallMade to CoralDanger
+                    tx.source == "DAILY_CHECKIN" -> Icons.Filled.CalendarToday to EmeraldPrimary
+                    tx.source == "SCRATCH_CARD" -> Icons.Filled.TouchApp to GoldDeepLight
+                    tx.source == "SPIN_WHEEL" -> Icons.Filled.AutoAwesome to MaterialTheme.colorScheme.tertiary
+                    tx.source == "ADMOB_REWARD" || tx.source == "UNITY_AD_REWARD" || tx.source == "WINNER_AD_BONUS" ->
+                        Icons.Filled.OndemandVideo to MaterialTheme.colorScheme.primary
+                    tx.source == "TASK_REWARD" -> Icons.Filled.Assignment to CoralDanger
+                    tx.source == "LUDO_MATCH" -> Icons.Filled.Casino to GamePointsTeal
+                    tx.source == "REFERRAL_BONUS" -> Icons.Filled.CardGiftcard to GoldDeepLight
+                    else -> Icons.AutoMirrored.Filled.CallReceived to EmeraldPrimary
+                }
                 Arena3dCard(
                     cornerRadius = 18.dp,
-                    elevation = 3.dp,
-                    accentColor = if (isDebit) MaterialTheme.colorScheme.error else EmeraldPrimary,
+                    elevation = 0.dp,
+                    accentColor = txAccent,
                     contentPadding = PaddingValues(14.dp)
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Arena3dIconBadge(
-                            icon = if (isDebit) Icons.AutoMirrored.Filled.CallMade else Icons.AutoMirrored.Filled.CallReceived,
-                            accent = if (isDebit) MaterialTheme.colorScheme.error else EmeraldPrimary,
-                            contentDescription = if (isDebit) "Debit" else "Credit",
-                            size = 38.dp,
-                            iconSize = 18.dp
+                            icon = txIcon,
+                            accent = txAccent,
+                            contentDescription = formatTransactionSource(tx.source),
+                            size = 42.dp,
+                            iconSize = 20.dp
                         )
                         Spacer(Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(tx.description, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(
-                                text = "${tx.source} • ${formatTimestamp(tx.createdAt)}",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                text = tx.description.ifBlank { formatTransactionSource(tx.source) },
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
+                            Spacer(Modifier.height(3.dp))
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = formatTransactionSource(tx.source),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = txAccent,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = "•",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = formatTimestamp(tx.createdAt),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
-                        Text(
-                            text = "${if (isDebit) "-" else "+"}${formatBcp(tx.amount)} BCP",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = if (isDebit) MaterialTheme.colorScheme.error else EmeraldPrimary,
-                            fontWeight = FontWeight.Bold
-                        )
+                        Spacer(Modifier.width(10.dp))
+                        Column(horizontalAlignment = Alignment.End) {
+                            StatusPill(
+                                text = "${if (isDebit) "-" else "+"}${formatBcp(tx.amount)} BCP",
+                                containerColor = (if (isDebit) CoralDanger else EmeraldPrimary).copy(alpha = 0.14f),
+                                contentColor = if (isDebit) CoralDanger else EmeraldPrimary
+                            )
+                            if (tx.status.isNotBlank() && tx.status != "COMPLETED") {
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    text = formatStatusLabel(tx.status),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -776,7 +829,7 @@ fun HomeScreen(
             )
         }
 
-        if (unifiedAdsManager != null && appConfig.adsEnabled && adMobSettings.adsEnabled && adMobSettings.bannerEnabled && adMobSettings.homeBannerEnabled) {
+        if (unifiedAdsManager != null && adMobSettings.adsEnabled && adMobSettings.bannerEnabled && adMobSettings.homeBannerEnabled) {
             item(key = "home_banner_ad") {
                 ArenaBannerAdSlot(
                     settings = adMobSettings,

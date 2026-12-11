@@ -178,6 +178,26 @@ class RewardSystemAndPolicyTest {
             listOf(1 to ("u3" to 30L), 2 to ("u2" to 15L), 3 to ("u1" to 5L)),
             payouts
         )
+
+        val commissionSettings = ReferralSettingsPayload(
+            enabled = true,
+            multiLevelEnabled = true,
+            levels = listOf(
+                ReferralLevelRule(1, 100L, true, 5.0),
+                ReferralLevelRule(2, 50L, false, 2.0),
+                ReferralLevelRule(3, 10L, true, 1.0)
+            )
+        )
+        val commissions = ReferralPolicy.resolveCommissionPayouts(
+            requesterUid = "u4",
+            ancestorChainUids = listOf("u3", "u2", "u1", "u4"),
+            earnedBcp = 200L,
+            settings = commissionSettings
+        )
+        assertEquals(
+            listOf(1 to ("u3" to 10L), 3 to ("u1" to 2L)),
+            commissions
+        )
     }
 
     @Test

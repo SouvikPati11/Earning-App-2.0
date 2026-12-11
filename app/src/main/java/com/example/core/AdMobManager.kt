@@ -64,7 +64,7 @@ class AdMobManager(private val context: Context) {
         useTestIds: Boolean = false
     ) {
         val unitId = resolveRewardedUnitId(configuredUnitId, useTestIds)
-        val unitChanged = loadedRewardedUnitId.isNotBlank() && loadedRewardedUnitId != unitId
+        val unitChanged = loadedRewardedUnitId != unitId
         if (!forceReload && !unitChanged && (_rewardedState.value is AdLoadState.Loading || rewardedAd != null)) {
             return
         }
@@ -80,11 +80,13 @@ class AdMobManager(private val context: Context) {
             AdRequest.Builder().build(),
             object : RewardedAdLoadCallback() {
                 override fun onAdLoaded(ad: RewardedAd) {
+                    if (loadedRewardedUnitId != unitId) return
                     rewardedAd = ad
                     _rewardedState.value = AdLoadState.Ready
                 }
 
                 override fun onAdFailedToLoad(error: LoadAdError) {
+                    if (loadedRewardedUnitId != unitId) return
                     rewardedAd = null
                     Log.w(TAG, "Rewarded ad failed to load ($unitId): ${error.message}")
                     _rewardedState.value = AdLoadState.Failed(error.message)
@@ -102,14 +104,14 @@ class AdMobManager(private val context: Context) {
         onDismissedWithoutReward: () -> Unit,
         onFailedToShow: (String) -> Unit
     ) {
-        val ad = rewardedAd
+        val resolvedUnitId = resolveRewardedUnitId(configuredUnitId, useTestIds)
+        val ad = if (loadedRewardedUnitId == resolvedUnitId) rewardedAd else null
         if (ad == null) {
             onFailedToShow("Rewarded ad is loading or unavailable. Please tap Retry.")
             loadRewardedAd(configuredUnitId, forceReload = true, useTestIds = useTestIds)
             return
         }
 
-        val resolvedUnitId = resolveRewardedUnitId(configuredUnitId, useTestIds)
         val dateKey = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
         val claimId = "ad_${userId}_${dateKey}_${UUID.randomUUID().toString().replace("-", "").take(12)}"
 
@@ -148,6 +150,9 @@ class AdMobManager(private val context: Context) {
     fun loadInterstitialAd(configuredUnitId: String, useTestIds: Boolean = false) {
         val unitId = resolveInterstitialUnitId(configuredUnitId, useTestIds)
         if (interstitialAd != null && loadedInterstitialUnitId == unitId) return
+        if (loadedInterstitialUnitId != unitId) {
+            interstitialAd = null
+        }
         loadedInterstitialUnitId = unitId
         InterstitialAd.load(
             context,
@@ -155,10 +160,12 @@ class AdMobManager(private val context: Context) {
             AdRequest.Builder().build(),
             object : InterstitialAdLoadCallback() {
                 override fun onAdLoaded(ad: InterstitialAd) {
+                    if (loadedInterstitialUnitId != unitId) return
                     interstitialAd = ad
                 }
 
                 override fun onAdFailedToLoad(error: LoadAdError) {
+                    if (loadedInterstitialUnitId != unitId) return
                     interstitialAd = null
                     Log.d(TAG, "Interstitial load skipped: ${error.message}")
                 }
@@ -171,7 +178,8 @@ class AdMobManager(private val context: Context) {
         configuredUnitId: String,
         useTestIds: Boolean = false
     ) {
-        val ad = interstitialAd ?: run {
+        val unitId = resolveInterstitialUnitId(configuredUnitId, useTestIds)
+        val ad = (if (loadedInterstitialUnitId == unitId) interstitialAd else null) ?: run {
             loadInterstitialAd(configuredUnitId, useTestIds)
             return
         }

@@ -212,18 +212,11 @@ fun EarnScreen(
         (rewardConfigs["spin_wheel"]?.requireRewardedAd == true)
 
     LaunchedEffect(
-        adMobSettings.rewardedNetwork,
-        adMobSettings.rewardedUnitId,
-        adMobSettings.admobTestMode,
-        adMobSettings.unityGameId,
-        adMobSettings.unityTestMode,
-        adMobSettings.unityRewardedPlacement,
-        appConfig.adsEnabled,
-        adMobSettings.adsEnabled,
+        adMobSettings,
         anyAdRequired,
         selectedTab
     ) {
-        if ((appConfig.adsEnabled && adMobSettings.adsEnabled) || anyAdRequired) {
+        if (adMobSettings.adsEnabled || anyAdRequired) {
             unifiedAdsManager.loadRewardedAd(adMobSettings)
         }
     }
@@ -319,7 +312,7 @@ fun EarnScreen(
         }
 
         // Single prominent Banner Ad at top above active Earn module (visible without scrolling)
-        if (appConfig.adsEnabled && adMobSettings.adsEnabled && adMobSettings.bannerEnabled && adMobSettings.earnBannerEnabled) {
+        if (adMobSettings.adsEnabled && adMobSettings.bannerEnabled && adMobSettings.earnBannerEnabled) {
             item(key = "earn_banner_ad") {
                 ArenaBannerAdSlot(
                     settings = adMobSettings,
@@ -439,7 +432,7 @@ fun EarnScreen(
             EarnTab.WATCH_AD -> item {
                 WatchAdModule(
                     todayKey = todayKey,
-                    adsEnabled = appConfig.adsEnabled && adMobSettings.adsEnabled,
+                    adsEnabled = adMobSettings.adsEnabled,
                     adMobSettings = adMobSettings,
                     adCooldownConfig = adCooldownConfig,
                     adState = adState,

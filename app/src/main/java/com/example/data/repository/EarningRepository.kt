@@ -10,6 +10,7 @@ import com.example.data.model.AppSetting
 import com.example.data.model.Campaign
 import com.example.data.model.DailyCheckinRecord
 import com.example.data.model.EarningTask
+import com.example.data.model.ReferralSettingsPayload
 import com.example.data.model.RewardConfig
 import com.example.data.model.ScratchConfigPayload
 import com.example.data.model.ScratchSession
@@ -25,6 +26,7 @@ import com.example.data.remote.BackendClientProvider
 import com.example.data.remote.IdempotentActionRequest
 import com.example.domain.AdCooldownPolicy
 import com.example.domain.AdGatePolicy
+import com.example.domain.ReferralPolicy
 import com.example.domain.RewardEngineLogic
 import com.example.domain.SpinWheelPolicy
 import com.example.domain.TaskFilterLogic
@@ -266,6 +268,62 @@ class EarningRepository(
         return updatedTotal
     }
 
+    private fun parseReferralSettingsFromSnap(refSettingsSnap: DocumentSnapshot?): ReferralSettingsPayload {
+        val rawJson = refSettingsSnap?.getString("payloadJson")
+        if (!rawJson.isNullOrBlank()) {
+            try {
+                return json.decodeFromString<ReferralSettingsPayload>(rawJson)
+            } catch (_: Exception) {
+            }
+        }
+        return ReferralSettingsPayload()
+    }
+
+    private fun queueUplineCommissionsInTx(
+        tx: Transaction,
+        userId: String,
+        userSnap: DocumentSnapshot,
+        refSettingsSnap: DocumentSnapshot?,
+        earnedBcp: Long,
+        sourceKey: String
+    ) {
+        if (earnedBcp <= 0L || !userSnap.exists()) return
+        val chain = (userSnap.get("referralChain") as? List<*>)
+            ?.mapNotNull { it as? String }
+            .orEmpty()
+        if (chain.isEmpty()) return
+        val settings = parseReferralSettingsFromSnap(refSettingsSnap)
+        val payouts = ReferralPolicy.resolveCommissionPayouts(userId, chain, earnedBcp, settings)
+        if (payouts.isEmpty()) return
+
+        val referredName = (userSnap.getString("displayName") ?: "Student").ifBlank { "Student" }.take(80)
+        val refCode = (userSnap.getString("referredByCode") ?: userSnap.getString("referralCode") ?: "COMM")
+            .ifBlank { "COMM" }
+            .take(32)
+            .let { if (it.length < 4) "COMM" else it }
+
+        payouts.forEach { (level, pair) ->
+            val (ancestorUid, commBcp) = pair
+            val docId = WalletLedgerPolicy.sanitizeKey("comm_${sourceKey}_L$level").take(128)
+            val payoutRef = db.collection("referral_payouts").document(docId)
+            tx.set(
+                payoutRef,
+                mapOf(
+                    "referrerUserId" to ancestorUid,
+                    "referredUserId" to userId,
+                    "referredUserName" to referredName,
+                    "referralCode" to refCode,
+                    "level" to level.toLong(),
+                    "referrerRewardBcp" to commBcp,
+                    "refereeRewardBcp" to 0L,
+                    "withdrawableEligible" to settings.rewardWithdrawableEligible,
+                    "status" to "PENDING_REFERRER_CLAIM",
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            )
+        }
+    }
+
     suspend fun claimDailyCheckin(
         userId: String,
         config: RewardConfig?,
@@ -346,6 +404,7 @@ class EarningRepository(
         val txRef = db.collection("transactions").document(WalletLedgerPolicy.txDocId(safeKey))
         val walletRef = db.collection("wallets").document(uid)
         val userRef = db.collection("users").document(uid)
+        val refSettingsRef = db.collection("app_settings").document("referral")
 
         return try {
             db.runTransaction { tx ->
@@ -354,6 +413,7 @@ class EarningRepository(
                 val txSnap = tx.get(txRef)
                 val walletSnap = tx.get(walletRef)
                 val userSnap = tx.get(userRef)
+                val refSettingsSnap = tx.get(refSettingsRef)
 
                 if (checkinSnap.exists() || txSnap.exists()) {
                     throw IllegalStateException("Today's check-in has already been claimed.")
@@ -401,6 +461,7 @@ class EarningRepository(
                     safeKey = safeKey,
                     referenceId = dateKey
                 )
+                queueUplineCommissionsInTx(tx, uid, userSnap, refSettingsSnap, reward, safeKey)
             }.await()
 
             Result.success(
@@ -502,6 +563,7 @@ class EarningRepository(
         val walletRef = db.collection("wallets").document(uid)
         val userRef = db.collection("users").document(uid)
         val scratchCooldownRef = db.collection("users").document(uid).collection("ad_cooldowns").document("scratch")
+        val refSettingsRef = db.collection("app_settings").document("referral")
 
         return try {
             val finalReward = db.runTransaction { tx ->
@@ -511,6 +573,7 @@ class EarningRepository(
                 val walletSnap = tx.get(walletRef)
                 val userSnap = tx.get(userRef)
                 val scratchCooldownSnap = if (requireAd && safeClaimId != null) tx.get(scratchCooldownRef) else null
+                val refSettingsSnap = tx.get(refSettingsRef)
 
                 if (sessionSnap.exists() || txSnap.exists()) {
                     throw IllegalStateException("Duplicate scratch session blocked.")
@@ -600,6 +663,7 @@ class EarningRepository(
                         safeKey = idempotencyKey,
                         referenceId = idempotencyKey
                     )
+                    queueUplineCommissionsInTx(tx, uid, userSnap, refSettingsSnap, picked, idempotencyKey)
                 }
                 picked
             }.await()
@@ -724,6 +788,7 @@ class EarningRepository(
         val walletRef = db.collection("wallets").document(uid)
         val userRef = db.collection("users").document(uid)
         val spinCooldownRef = db.collection("users").document(uid).collection("ad_cooldowns").document("spin")
+        val refSettingsRef = db.collection("app_settings").document("referral")
 
         return try {
             val finalReward = db.runTransaction { tx ->
@@ -733,6 +798,7 @@ class EarningRepository(
                 val walletSnap = tx.get(walletRef)
                 val userSnap = tx.get(userRef)
                 val spinCooldownSnap = if (requireAd && !verifiedAdClaimId.isNullOrBlank()) tx.get(spinCooldownRef) else null
+                val refSettingsSnap = tx.get(refSettingsRef)
 
                 if (sessionSnap.exists() || txSnap.exists()) {
                     throw IllegalStateException("Duplicate spin session blocked.")
@@ -826,6 +892,7 @@ class EarningRepository(
                         safeKey = idempotencyKey,
                         referenceId = idempotencyKey
                     )
+                    queueUplineCommissionsInTx(tx, uid, userSnap, refSettingsSnap, rewardBcp, idempotencyKey)
                 }
                 rewardBcp
             }.await()
@@ -943,6 +1010,7 @@ class EarningRepository(
         val txRef = db.collection("transactions").document(WalletLedgerPolicy.txDocId(safeKey))
         val walletRef = db.collection("wallets").document(uid)
         val userRef = db.collection("users").document(uid)
+        val refSettingsRef = db.collection("app_settings").document("referral")
         val txSource = if (adNetwork == AdNetworkType.UNITY) TransactionSource.UNITY_AD_REWARD else TransactionSource.ADMOB_REWARD
 
         return try {
@@ -953,6 +1021,7 @@ class EarningRepository(
                 val cooldownSnap = tx.get(cooldownRef)
                 val walletSnap = tx.get(walletRef)
                 val userSnap = tx.get(userRef)
+                val refSettingsSnap = tx.get(refSettingsRef)
 
                 if (adSnap.exists() && txSnap.exists()) {
                     return@runTransaction adSnap.getLong("rewardBcp") ?: safeReward
@@ -1047,6 +1116,7 @@ class EarningRepository(
                         safeKey = safeKey,
                         referenceId = adUnitId
                     )
+                    queueUplineCommissionsInTx(tx, uid, userSnap, refSettingsSnap, tierRewardBcp, safeKey)
                 }
                 tierRewardBcp
             }.await().let { creditedAmount ->
@@ -1097,12 +1167,14 @@ class EarningRepository(
             val txRef = db.collection("transactions").document(WalletLedgerPolicy.txDocId(safeKey))
             val walletRef = db.collection("wallets").document(uid)
             val userRef = db.collection("users").document(uid)
+            val refSettingsRef = db.collection("app_settings").document("referral")
             return try {
                 db.runTransaction { tx ->
                     val subSnap = tx.get(subRef)
                     val txSnap = tx.get(txRef)
                     val walletSnap = tx.get(walletRef)
                     val userSnap = tx.get(userRef)
+                    val refSettingsSnap = tx.get(refSettingsRef)
 
                     if (subSnap.exists() || txSnap.exists()) {
                         throw IllegalStateException("Task reward already claimed.")
@@ -1140,6 +1212,7 @@ class EarningRepository(
                         safeKey = safeKey,
                         referenceId = subId
                     )
+                    queueUplineCommissionsInTx(tx, uid, userSnap, refSettingsSnap, task.rewardBcp, safeKey)
                 }.await()
                 Result.success(SubmissionStatus.APPROVED)
             } catch (e: CancellationException) {

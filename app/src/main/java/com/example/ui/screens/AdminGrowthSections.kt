@@ -146,6 +146,13 @@ private fun EconomyLegendDot(label: String, value: String, color: Color) {
     }
 }
 
+private data class EditableReferralLevel(
+    val level: Int,
+    val rewardText: String,
+    val commissionText: String,
+    val enabled: Boolean
+)
+
 @Composable
 fun AdminReferralMultiLevelSection(
     referralSettings: ReferralSettingsPayload,
@@ -156,14 +163,25 @@ fun AdminReferralMultiLevelSection(
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         var refEnabled by remember(referralSettings) { mutableStateOf(referralSettings.enabled) }
         var multiLevelEnabled by remember(referralSettings) { mutableStateOf(referralSettings.multiLevelEnabled) }
-        var referrerBonusText by remember(referralSettings) { mutableStateOf(referralSettings.referrerRewardBcp.toString()) }
         var refereeBonusText by remember(referralSettings) { mutableStateOf(referralSettings.refereeRewardBcp.toString()) }
         var maxRefText by remember(referralSettings) { mutableStateOf(referralSettings.maxReferralsPerUser.toString()) }
         var ruleNote by remember(referralSettings) { mutableStateOf(referralSettings.eligibilityRuleNote) }
-        var levelRules by remember(referralSettings) {
+        var levelRows by remember(referralSettings) {
+            val base = referralSettings.levels.ifEmpty { ReferralSettingsPayload.defaultLevels() }
+                .sortedBy { it.level }
             mutableStateOf(
-                referralSettings.levels.ifEmpty { ReferralSettingsPayload.defaultLevels() }
-                    .sortedBy { it.level }
+                base.map { rule ->
+                    EditableReferralLevel(
+                        level = rule.level,
+                        rewardText = rule.rewardBcp.toString(),
+                        commissionText = if (rule.commissionPercent % 1.0 == 0.0) {
+                            rule.commissionPercent.toLong().toString()
+                        } else {
+                            rule.commissionPercent.toString()
+                        },
+                        enabled = rule.enabled
+                    )
+                }
             )
         }
 
@@ -173,7 +191,7 @@ fun AdminReferralMultiLevelSection(
                 Spacer(Modifier.width(12.dp))
                 SectionHeader(
                     title = "Multi-Level Referral Settings",
-                    subtitle = "Level rewards, friend bonus, and caps",
+                    subtitle = "First-time bonus + per-level BCP & % commission",
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -187,8 +205,8 @@ fun AdminReferralMultiLevelSection(
             )
             Spacer(Modifier.height(8.dp))
             Arena3dToggleRow(
-                title = "Multi-Level Commission Tree",
-                subtitle = "Pays upline ancestors Level 1 -> Level ${levelRules.size}",
+                title = "Multi-Level Rewards & Commission",
+                subtitle = "Pays upline Levels 1–${levelRows.size}",
                 icon = Icons.Filled.Hub,
                 accentColor = GamePointsTeal,
                 checked = multiLevelEnabled,
@@ -197,18 +215,11 @@ fun AdminReferralMultiLevelSection(
             Spacer(Modifier.height(10.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Arena3dTextField(
-                    value = referrerBonusText,
-                    onValueChange = { referrerBonusText = it },
-                    label = "Fallback L1 BCP",
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    modifier = Modifier.weight(1f)
-                )
-                Arena3dTextField(
                     value = refereeBonusText,
                     onValueChange = { refereeBonusText = it },
-                    label = "Friend Bonus BCP",
+                    label = "First-Time Referral Bonus (BCP)",
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(1.4f)
                 )
                 Arena3dTextField(
                     value = maxRefText,
@@ -218,7 +229,7 @@ fun AdminReferralMultiLevelSection(
                     modifier = Modifier.weight(1f)
                 )
             }
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(12.dp))
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -226,7 +237,7 @@ fun AdminReferralMultiLevelSection(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "Commission Tiers",
+                    text = "Referral Levels (BCP + Commission %)",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold
                 )
@@ -236,59 +247,93 @@ fun AdminReferralMultiLevelSection(
                     filled = false,
                     containerColor = GamePointsTeal,
                     onClick = {
-                        val nextLvl = (levelRules.maxOfOrNull { it.level } ?: 0) + 1
-                        if (nextLvl <= 6) {
-                            levelRules = levelRules + ReferralLevelRule(level = nextLvl, rewardBcp = 5L, enabled = true)
+                        val nextLvl = levelRows.size + 1
+                        if (nextLvl <= 10) {
+                            levelRows = levelRows + EditableReferralLevel(
+                                level = nextLvl,
+                                rewardText = "5",
+                                commissionText = "1",
+                                enabled = true
+                            )
                         }
-                    }
+                    },
+                    modifier = Modifier.testTag("admin_add_referral_level_button")
                 )
             }
             Spacer(Modifier.height(8.dp))
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                levelRules.forEachIndexed { idx, rule ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                levelRows.forEachIndexed { idx, row ->
+                    Arena3dCard(
+                        accentColor = if (row.enabled) GamePointsTeal else MaterialTheme.colorScheme.outline,
+                        cornerRadius = 14.dp,
+                        elevation = 0.dp,
+                        contentPadding = PaddingValues(10.dp)
                     ) {
-                        StatusPill(
-                            text = "L${rule.level}",
-                            containerColor = GamePointsTeal.copy(alpha = 0.14f),
-                            contentColor = GamePointsTeal
-                        )
-                        Arena3dTextField(
-                            value = rule.rewardBcp.toString(),
-                            onValueChange = { txt ->
-                                val v = txt.toLongOrNull() ?: 0L
-                                val mutable = levelRules.toMutableList()
-                                mutable[idx] = rule.copy(rewardBcp = v.coerceAtLeast(0L))
-                                levelRules = mutable
-                            },
-                            label = "Level ${rule.level} Reward (BCP)",
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            modifier = Modifier.weight(1f)
-                        )
-                        Arena3dCompactButton(
-                            text = if (rule.enabled) "ON" else "OFF",
-                            filled = rule.enabled,
-                            containerColor = GamePointsTeal,
-                            contentColor = Color.White,
-                            onClick = {
-                                val mutable = levelRules.toMutableList()
-                                mutable[idx] = rule.copy(enabled = !rule.enabled)
-                                levelRules = mutable
-                            }
-                        )
-                        if (levelRules.size > 1) {
-                            IconButton(
-                                onClick = {
-                                    val mutable = levelRules.toMutableList()
-                                    mutable.removeAt(idx)
-                                    levelRules = mutable.mapIndexed { i, item -> item.copy(level = i + 1) }
-                                }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            StatusPill(
+                                text = "Level ${row.level}",
+                                containerColor = GamePointsTeal.copy(alpha = 0.14f),
+                                contentColor = GamePointsTeal
+                            )
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(Icons.Filled.Delete, contentDescription = "Remove Level", tint = CoralDanger)
+                                Arena3dCompactButton(
+                                    text = if (row.enabled) "ON" else "OFF",
+                                    filled = row.enabled,
+                                    containerColor = GamePointsTeal,
+                                    contentColor = Color.White,
+                                    onClick = {
+                                        val mutable = levelRows.toMutableList()
+                                        mutable[idx] = row.copy(enabled = !row.enabled)
+                                        levelRows = mutable
+                                    }
+                                )
+                                if (levelRows.size > 1) {
+                                    IconButton(
+                                        onClick = {
+                                            val mutable = levelRows.toMutableList()
+                                            mutable.removeAt(idx)
+                                            levelRows = mutable.mapIndexed { i, item -> item.copy(level = i + 1) }
+                                        }
+                                    ) {
+                                        Icon(Icons.Filled.Delete, contentDescription = "Delete Level", tint = CoralDanger)
+                                    }
+                                }
                             }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Arena3dTextField(
+                                value = row.rewardText,
+                                onValueChange = { txt ->
+                                    val mutable = levelRows.toMutableList()
+                                    mutable[idx] = row.copy(rewardText = txt)
+                                    levelRows = mutable
+                                },
+                                label = "Reward (BCP)",
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                modifier = Modifier.weight(1f)
+                            )
+                            Arena3dTextField(
+                                value = row.commissionText,
+                                onValueChange = { txt ->
+                                    val mutable = levelRows.toMutableList()
+                                    mutable[idx] = row.copy(commissionText = txt)
+                                    levelRows = mutable
+                                },
+                                label = "Commission %",
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                modifier = Modifier.weight(1f)
+                            )
                         }
                     }
                 }
@@ -306,17 +351,25 @@ fun AdminReferralMultiLevelSection(
             Tactile3dButton(
                 text = "Save Referral Program",
                 onClick = {
-                    val l1Reward = levelRules.firstOrNull { it.level == 1 }?.rewardBcp
-                        ?: (referrerBonusText.toLongOrNull() ?: referralSettings.referrerRewardBcp)
+                    val savedLevels = levelRows.mapIndexed { idx, row ->
+                        ReferralLevelRule(
+                            level = idx + 1,
+                            rewardBcp = (row.rewardText.toLongOrNull() ?: 0L).coerceIn(0L, 100_000L),
+                            enabled = row.enabled,
+                            commissionPercent = (row.commissionText.toDoubleOrNull() ?: 0.0).coerceIn(0.0, 50.0)
+                        )
+                    }
+                    val l1Reward = savedLevels.firstOrNull { it.level == 1 }?.rewardBcp
+                        ?: referralSettings.referrerRewardBcp
                     onSaveReferralSettings(
                         ReferralSettingsPayload(
                             enabled = refEnabled,
-                            referrerRewardBcp = (referrerBonusText.toLongOrNull() ?: l1Reward).coerceAtLeast(0L),
+                            referrerRewardBcp = l1Reward.coerceAtLeast(0L),
                             refereeRewardBcp = (refereeBonusText.toLongOrNull() ?: referralSettings.refereeRewardBcp).coerceAtLeast(0L),
                             rewardWithdrawableEligible = true,
                             maxReferralsPerUser = (maxRefText.toLongOrNull() ?: referralSettings.maxReferralsPerUser).coerceAtLeast(0L),
                             multiLevelEnabled = multiLevelEnabled,
-                            levels = levelRules.mapIndexed { idx, r -> r.copy(level = idx + 1) },
+                            levels = savedLevels,
                             eligibilityRuleNote = ruleNote.trim().ifBlank { referralSettings.eligibilityRuleNote }
                         )
                     )

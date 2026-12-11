@@ -82,7 +82,9 @@ import com.example.ui.components.SectionHeader
 import com.example.ui.components.StatusPill
 import com.example.ui.components.Tactile3dButton
 import com.example.ui.components.formatBcp
+import com.example.ui.components.formatStatusLabel
 import com.example.ui.components.formatTimestamp
+import com.example.ui.components.formatTransactionSource
 import com.example.ui.theme.AuthGoldBright
 import com.example.ui.theme.BrandBlueSkirt
 import com.example.ui.theme.CoralDanger
@@ -311,7 +313,7 @@ fun AdminPanelScreen(
                                     .padding(vertical = 3.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Text(src.replace("_", " "), style = MaterialTheme.typography.bodyMedium)
+                                Text(formatTransactionSource(src), style = MaterialTheme.typography.bodyMedium)
                                 Text(
                                     text = "${matching.size} tx • ${formatBcp(matching.sumOf { it.amount })} BCP",
                                     style = MaterialTheme.typography.labelLarge,
@@ -457,21 +459,43 @@ fun AdminPanelScreen(
                         item { EmptyStateCard("No Ledger Entries", "Global reward, contest, and payout events appear here in real time.") }
                     } else {
                         items(recentTransactions.take(40), key = { "${it.userId}_${it.id}" }) { tx ->
-                            Arena3dCard(accentColor = MaterialTheme.colorScheme.outline, contentPadding = PaddingValues(12.dp)) {
-                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                    Text(tx.description, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                                    Text(
-                                        text = "${tx.amount} BCP (${tx.type})",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = EmeraldPrimary,
-                                        fontWeight = FontWeight.Bold
-                                    )
+                            val isDebit = tx.type.contains("DEBIT", ignoreCase = true) ||
+                                tx.type.contains("RESERVE", ignoreCase = true) ||
+                                tx.type.contains("FEE", ignoreCase = true)
+                            val signedAmount = if (isDebit) "-${formatBcp(tx.amount)} BCP" else "+${formatBcp(tx.amount)} BCP"
+                            val amountColor = if (isDebit) CoralDanger else EmeraldPrimary
+                            Arena3dCard(accentColor = amountColor, contentPadding = PaddingValues(14.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = tx.description.ifBlank { formatTransactionSource(tx.source) },
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Text(
+                                            text = "${formatTransactionSource(tx.source)} • User ${tx.userId.take(10)} • ${formatTimestamp(tx.createdAt)}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Column(horizontalAlignment = Alignment.End) {
+                                        Text(
+                                            text = signedAmount,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = amountColor,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        StatusPill(
+                                            text = formatStatusLabel(tx.type),
+                                            containerColor = amountColor.copy(alpha = 0.12f),
+                                            contentColor = amountColor
+                                        )
+                                    }
                                 }
-                                Text(
-                                    text = "User: ${tx.userId.take(12)} • Source: ${tx.source} • ${formatTimestamp(tx.createdAt)}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
                             }
                         }
                     }
@@ -809,8 +833,8 @@ fun AdminPanelScreen(
                         var adminNote by remember(req.id) { mutableStateOf(req.adminNote) }
                         Arena3dCard(accentColor = MaterialTheme.colorScheme.primary, contentPadding = PaddingValues(14.dp)) {
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text("${req.method} • ${req.amountBcp} BCP", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                                StatusPill(req.status, MaterialTheme.colorScheme.secondaryContainer, MaterialTheme.colorScheme.onSecondaryContainer)
+                                Text("${req.method.replace("_", " ")} • ${formatBcp(req.amountBcp)} BCP", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                                StatusPill(formatStatusLabel(req.status), MaterialTheme.colorScheme.secondaryContainer, MaterialTheme.colorScheme.onSecondaryContainer)
                             }
                             Text("Est. Payout: ${"%.2f".format(req.estimatedPayoutAmount)} ${req.currencyCode} • Dest: ${req.paymentDetails}", style = MaterialTheme.typography.bodyMedium)
                             Text("User: ${req.userId.take(12)} • ${formatTimestamp(req.createdAt)}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

@@ -539,6 +539,7 @@ class AdminRepository(
         val userRef = db.collection("users").document(submission.userId)
         val txId = "tx_task_${submission.id}"
         val txRef = db.collection("transactions").document(txId)
+        val refSettingsRef = db.collection("app_settings").document("referral")
 
         return try {
             db.runTransaction { tx ->
@@ -547,6 +548,7 @@ class AdminRepository(
                 val existingTx = if (approve) tx.get(txRef) else null
                 val walletSnap = if (approve) tx.get(walletRef) else null
                 val userSnap = if (approve) tx.get(userRef) else null
+                val refSettingsSnap = if (approve) tx.get(refSettingsRef) else null
 
                 if (subSnap.getString("status") != SubmissionStatus.PENDING.name) {
                     throw IllegalStateException("Submission already reviewed.")
@@ -630,6 +632,54 @@ class AdminRepository(
                             "updatedAt" to FieldValue.serverTimestamp()
                         )
                     )
+
+                    if (userSnap != null && userSnap.exists() && submission.rewardBcp > 0L) {
+                        val chain = (userSnap.get("referralChain") as? List<*>)
+                            ?.mapNotNull { it as? String }
+                            .orEmpty()
+                        if (chain.isNotEmpty()) {
+                            val rawRefJson = refSettingsSnap?.getString("payloadJson")
+                            val refSettings = if (!rawRefJson.isNullOrBlank()) {
+                                runCatching { json.decodeFromString<ReferralSettingsPayload>(rawRefJson) }
+                                    .getOrDefault(ReferralSettingsPayload())
+                            } else {
+                                ReferralSettingsPayload()
+                            }
+                            val commPayouts = com.example.domain.ReferralPolicy.resolveCommissionPayouts(
+                                submission.userId,
+                                chain,
+                                submission.rewardBcp,
+                                refSettings
+                            )
+                            val referredName = (userSnap.getString("displayName") ?: "Student").ifBlank { "Student" }.take(80)
+                            val refCode = (userSnap.getString("referredByCode") ?: userSnap.getString("referralCode") ?: "COMM")
+                                .ifBlank { "COMM" }
+                                .take(32)
+                                .let { if (it.length < 4) "COMM" else it }
+                            val baseKey = com.example.domain.WalletLedgerPolicy.sanitizeKey("task_${submission.id}")
+                            commPayouts.forEach { (level, pair) ->
+                                val (ancestorUid, commBcp) = pair
+                                val docId = com.example.domain.WalletLedgerPolicy
+                                    .sanitizeKey("comm_${baseKey}_L$level")
+                                    .take(128)
+                                tx.set(
+                                    db.collection("referral_payouts").document(docId),
+                                    mapOf(
+                                        "referrerUserId" to ancestorUid,
+                                        "referredUserId" to submission.userId,
+                                        "referredUserName" to referredName,
+                                        "referralCode" to refCode,
+                                        "level" to level.toLong(),
+                                        "referrerRewardBcp" to commBcp,
+                                        "refereeRewardBcp" to 0L,
+                                        "withdrawableEligible" to refSettings.rewardWithdrawableEligible,
+                                        "status" to "PENDING_REFERRER_CLAIM",
+                                        "createdAt" to FieldValue.serverTimestamp()
+                                    )
+                                )
+                            }
+                        }
+                    }
                 }
             }.await()
 
@@ -997,8 +1047,14 @@ class AdminRepository(
         if (settings.bcpToUsdRate <= 0.0) {
             return Result.failure(IllegalArgumentException("BCP to USD exchange rate must be > 0."))
         }
-        if (settings.giftCardDenominations.any { it <= 0L }) {
-            return Result.failure(IllegalArgumentException("Gift Card denominations must be positive numbers."))
+        val cleanProcessing = settings.processingTime.trim().ifBlank { "24–48 hours" }
+        val normalizedVouchers = settings.giftVouchers
+            .filter { it.bcpAmount >= 10L && it.inrAmount >= 1L }
+            .distinctBy { it.bcpAmount to it.inrAmount }
+            .sortedBy { it.bcpAmount }
+            .ifEmpty { WithdrawalSettingsPayload.defaultGiftVouchers() }
+        if (settings.giftVouchers.any { it.bcpAmount < 10L || it.inrAmount < 1L }) {
+            return Result.failure(IllegalArgumentException("Gift vouchers require at least 10 BCP and ₹1."))
         }
         val syncedMethods = settings.methods.map { rule ->
             val syncedRate = when (rule.currencyCode.uppercase()) {
@@ -1019,13 +1075,15 @@ class AdminRepository(
             }
         }
         val normalized = settings.copy(
-            giftCardDenominations = settings.giftCardDenominations.distinct().sorted(),
+            processingTime = cleanProcessing,
+            giftVouchers = normalizedVouchers,
+            giftCardDenominations = normalizedVouchers.map { it.inrAmount }.distinct().sorted(),
             methods = syncedMethods
         )
         return saveSetting(
             "withdrawal",
             json.encodeToString(normalized),
-            "Updated withdrawal system (${normalized.withdrawalStatus}, INR=${normalized.bcpToInrRate}, USD=${normalized.bcpToUsdRate})"
+            "Updated withdrawal system (${normalized.withdrawalStatus}, time=${cleanProcessing})"
         )
     }
 
@@ -1039,7 +1097,57 @@ class AdminRepository(
         val normalized = settings.copy(
             bannerEnabled = settings.bannerEnabled || settings.homeBannerEnabled || settings.earnBannerEnabled
         )
-        return saveSetting("admob", json.encodeToString(normalized), "Updated AdMob & Unity Ads mediation & limits")
+        val res = saveSetting("admob", json.encodeToString(normalized), "Updated AdMob & Unity Ads mediation & limits")
+        if (res.isSuccess) {
+            syncAdsEnabledToAppConfig(normalized.adsEnabled)
+        }
+        return res
+    }
+
+    private suspend fun syncAdsEnabledToAppConfig(adsEnabled: Boolean) {
+        val (adminUid, _) = try { requireAdminActor() } catch (_: Exception) { return }
+        runCatching {
+            val ref = db.collection("app_settings").document("app_config")
+            val snap = ref.get().await()
+            val raw = snap.getString("payloadJson")
+            val current = if (!raw.isNullOrBlank()) {
+                runCatching { json.decodeFromString<AppConfigPayload>(raw) }.getOrDefault(AppConfigPayload())
+            } else AppConfigPayload()
+            if (current.adsEnabled != adsEnabled) {
+                val updated = current.copy(adsEnabled = adsEnabled)
+                ref.set(
+                    mapOf(
+                        "settingKey" to "app_config",
+                        "payloadJson" to json.encodeToString(updated),
+                        "updatedBy" to adminUid,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+        }
+    }
+
+    private suspend fun syncAdsEnabledToAdMobSettings(adsEnabled: Boolean) {
+        val (adminUid, _) = try { requireAdminActor() } catch (_: Exception) { return }
+        runCatching {
+            val ref = db.collection("app_settings").document("admob")
+            val snap = ref.get().await()
+            val raw = snap.getString("payloadJson")
+            val current = if (!raw.isNullOrBlank()) {
+                runCatching { json.decodeFromString<AdMobSettingsPayload>(raw) }.getOrDefault(AdMobSettingsPayload())
+            } else AdMobSettingsPayload()
+            if (current.adsEnabled != adsEnabled) {
+                val updated = current.copy(adsEnabled = adsEnabled)
+                ref.set(
+                    mapOf(
+                        "settingKey" to "admob",
+                        "payloadJson" to json.encodeToString(updated),
+                        "updatedBy" to adminUid,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+        }
     }
 
     suspend fun saveAdCooldownConfig(config: AdCooldownConfigPayload): Result<Unit> {
@@ -1063,10 +1171,20 @@ class AdminRepository(
         if (settings.referrerRewardBcp < 0L || settings.refereeRewardBcp < 0L) {
             return Result.failure(IllegalArgumentException("Referral rewards cannot be negative."))
         }
-        if (settings.levels.any { it.level < 1 || it.rewardBcp < 0L }) {
-            return Result.failure(IllegalArgumentException("Referral levels must start at 1 with non-negative BCP."))
+        if (settings.levels.size > 10) {
+            return Result.failure(IllegalArgumentException("Maximum 10 referral levels supported."))
         }
-        return saveSetting("referral", json.encodeToString(settings), "Updated multi-level Referral rewards & caps")
+        if (settings.levels.any { it.level !in 1..10 || it.rewardBcp < 0L || it.commissionPercent !in 0.0..50.0 }) {
+            return Result.failure(IllegalArgumentException("Each referral level must use level 1–10, BCP >= 0, and commission 0–50%."))
+        }
+        val sortedLevels = settings.levels.sortedBy { it.level }.mapIndexed { idx, r ->
+            r.copy(level = idx + 1)
+        }
+        val normalized = settings.copy(
+            referrerRewardBcp = sortedLevels.firstOrNull { it.level == 1 }?.rewardBcp ?: settings.referrerRewardBcp,
+            levels = sortedLevels
+        )
+        return saveSetting("referral", json.encodeToString(normalized), "Updated multi-level Referral rewards & commissions")
     }
 
     suspend fun saveRemoveAdsSettings(settings: RemoveAdsSettingsPayload): Result<Unit> =
@@ -1081,8 +1199,13 @@ class AdminRepository(
         return saveSetting("cms", json.encodeToString(config), "Updated User Panel Page & Content CMS")
     }
 
-    suspend fun saveAppConfig(config: AppConfigPayload): Result<Unit> =
-        saveSetting("app_config", json.encodeToString(config), "Updated App Config (maintenance=${config.maintenanceMode}, theme=${config.accentThemePreset})")
+    suspend fun saveAppConfig(config: AppConfigPayload): Result<Unit> {
+        val res = saveSetting("app_config", json.encodeToString(config), "Updated App Config (maintenance=${config.maintenanceMode}, theme=${config.accentThemePreset})")
+        if (res.isSuccess) {
+            syncAdsEnabledToAdMobSettings(config.adsEnabled)
+        }
+        return res
+    }
 
     private suspend fun saveSetting(key: String, payloadJson: String, auditReason: String): Result<Unit> {
         val (adminUid, _) = try { requireAdminActor() } catch (e: Exception) { return Result.failure(e) }

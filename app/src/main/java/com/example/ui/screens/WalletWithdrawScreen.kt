@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -19,6 +20,20 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.CallMade
 import androidx.compose.material.icons.automirrored.filled.CallReceived
+import androidx.compose.material.icons.filled.AccountBalance
+import androidx.compose.material.icons.filled.AccountBalanceWallet
+import androidx.compose.material.icons.filled.Assignment
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.CalendarToday
+import androidx.compose.material.icons.filled.CardGiftcard
+import androidx.compose.material.icons.filled.Casino
+import androidx.compose.material.icons.filled.CurrencyExchange
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.OndemandVideo
+import androidx.compose.material.icons.filled.Payments
+import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -34,6 +49,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.core.UiState
 import com.example.data.model.BcpWallet
@@ -58,10 +74,14 @@ import com.example.ui.components.SectionHeader
 import com.example.ui.components.StatusPill
 import com.example.ui.components.Tactile3dButton
 import com.example.ui.components.formatBcp
+import com.example.ui.components.formatStatusLabel
 import com.example.ui.components.formatTimestamp
+import com.example.ui.components.formatTransactionSource
 import com.example.ui.theme.BrandBlueSkirt
 import com.example.ui.theme.CoralDanger
 import com.example.ui.theme.EmeraldPrimary
+import com.example.ui.theme.GamePointsTeal
+import com.example.ui.theme.GoldDeepLight
 import java.util.Locale
 
 @Composable
@@ -79,6 +99,7 @@ fun WalletWithdrawScreen(
     onCancelWithdrawal: (WithdrawalRequest) -> Unit
 ) {
     var showWithdrawTab by remember(initialShowWithdraw) { mutableStateOf(initialShowWithdraw) }
+    var isWithdrawalOpenFormVisible by remember { mutableStateOf(false) }
     var txFilter by remember { mutableStateOf("ALL") }
 
     val wallet = (walletState as? UiState.Success)?.data ?: BcpWallet()
@@ -102,7 +123,10 @@ fun WalletWithdrawScreen(
             BcpWalletHeroCard(
                 wallet = wallet,
                 onEarnClick = onNavigateEarn,
-                onWithdrawClick = { showWithdrawTab = true },
+                onWithdrawClick = {
+                    showWithdrawTab = true
+                    isWithdrawalOpenFormVisible = true
+                },
                 onHistoryClick = { showWithdrawTab = false }
             )
         }
@@ -127,7 +151,7 @@ fun WalletWithdrawScreen(
                 )
                 Arena3dPillTab(
                     selected = showWithdrawTab,
-                    label = "Withdraw (${withdrawals.size})",
+                    label = "Withdrawals (${withdrawals.size})",
                     onClick = { showWithdrawTab = true },
                     modifier = Modifier.testTag("wallet_withdraw_tab")
                 )
@@ -159,10 +183,23 @@ fun WalletWithdrawScreen(
             } else {
                 items(filteredTx, key = { it.id }) { tx ->
                     val isDebit = tx.type.contains("DEBIT") || tx.type.contains("RESERVE") || tx.type.contains("ENTRY") || tx.type == "REVERSAL"
+                    val (txIcon, txAccent) = when {
+                        isDebit -> Icons.AutoMirrored.Filled.CallMade to CoralDanger
+                        tx.source == "DAILY_CHECKIN" -> Icons.Filled.CalendarToday to EmeraldPrimary
+                        tx.source == "SCRATCH_CARD" -> Icons.Filled.TouchApp to GoldDeepLight
+                        tx.source == "SPIN_WHEEL" -> Icons.Filled.AutoAwesome to MaterialTheme.colorScheme.tertiary
+                        tx.source == "ADMOB_REWARD" || tx.source == "UNITY_AD_REWARD" || tx.source == "WINNER_AD_BONUS" ->
+                            Icons.Filled.OndemandVideo to MaterialTheme.colorScheme.primary
+                        tx.source == "TASK_REWARD" -> Icons.Filled.Assignment to CoralDanger
+                        tx.source == "LUDO_MATCH" -> Icons.Filled.Casino to GamePointsTeal
+                        tx.source == "REFERRAL_BONUS" -> Icons.Filled.CardGiftcard to GoldDeepLight
+                        else -> Icons.AutoMirrored.Filled.CallReceived to EmeraldPrimary
+                    }
+
                     Arena3dCard(
                         cornerRadius = 18.dp,
-                        elevation = 3.dp,
-                        accentColor = if (isDebit) MaterialTheme.colorScheme.error else EmeraldPrimary,
+                        elevation = 0.dp,
+                        accentColor = txAccent,
                         contentPadding = PaddingValues(14.dp)
                     ) {
                         Row(
@@ -175,67 +212,56 @@ fun WalletWithdrawScreen(
                                 modifier = Modifier.weight(1f)
                             ) {
                                 Arena3dIconBadge(
-                                    icon = if (isDebit) Icons.AutoMirrored.Filled.CallMade else Icons.AutoMirrored.Filled.CallReceived,
-                                    accent = if (isDebit) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-                                    contentDescription = if (isDebit) "Debit" else "Credit",
-                                    size = 36.dp,
-                                    iconSize = 16.dp
+                                    icon = txIcon,
+                                    accent = txAccent,
+                                    contentDescription = formatTransactionSource(tx.source),
+                                    size = 42.dp,
+                                    iconSize = 20.dp
                                 )
-                                Spacer(Modifier.width(10.dp))
+                                Spacer(Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = tx.description.ifBlank { formatTransactionSource(tx.source) },
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Spacer(Modifier.height(3.dp))
+                                    Text(
+                                        text = "${formatTransactionSource(tx.source)} • ${formatTimestamp(tx.createdAt)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.width(10.dp))
+                            Column(horizontalAlignment = Alignment.End) {
+                                StatusPill(
+                                    text = "${if (isDebit) "-" else "+"}${formatBcp(tx.amount)} BCP",
+                                    containerColor = (if (isDebit) CoralDanger else EmeraldPrimary).copy(alpha = 0.14f),
+                                    contentColor = if (isDebit) CoralDanger else EmeraldPrimary
+                                )
+                                Spacer(Modifier.height(4.dp))
                                 Text(
-                                    text = tx.description,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.SemiBold
+                                    text = "Bal ${formatBcp(tx.balanceAfter)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
-                            Text(
-                                text = "${if (isDebit) "-" else "+"}${formatBcp(tx.amount)} BCP",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = if (isDebit) MaterialTheme.colorScheme.error else EmeraldPrimary,
-                                fontWeight = FontWeight.Bold
-                            )
                         }
-                        Spacer(Modifier.height(6.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "${tx.source} • ${tx.status}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Text(
-                                text = "Bal: ${formatBcp(tx.balanceAfter)} BCP",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = formatTimestamp(tx.createdAt),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
                     }
                 }
             }
         } else {
-            item {
-                WithdrawalRequestForm(
-                    totalBalance = wallet.totalBalance,
-                    withdrawalSettings = withdrawalSettings,
-                    withdrawalsEnabled = withdrawalsEnabled,
-                    isSubmitting = isSubmittingWithdrawal,
-                    onRequestWithdrawal = onRequestWithdrawal
-                )
-            }
-
+            // 1. Withdrawal History shown FIRST
             item {
                 SectionHeader(
                     title = "Withdrawal History",
-                    subtitle = "Track payout status"
+                    subtitle = "Track status, amount, and payout details"
                 )
             }
 
@@ -243,12 +269,93 @@ fun WalletWithdrawScreen(
                 item {
                     EmptyStateCard(
                         title = "No Withdrawals Yet",
-                        message = "Submit a withdrawal once you reach the minimum BCP amount."
+                        message = "Open Withdrawal below once you are ready to redeem BCP Points."
                     )
                 }
             } else {
                 items(withdrawals, key = { it.id }) { req ->
                     WithdrawalHistoryCard(req = req, onCancel = { onCancelWithdrawal(req) })
+                }
+            }
+
+            // 2. Separate "Withdrawal Open" section BELOW Withdrawal History
+            item {
+                val systemStatus = withdrawalSettings.systemStatusEnum()
+                val systemAllowsWithdraw = withdrawalsEnabled && systemStatus == WithdrawalSystemStatus.ACTIVE
+                val processingText = withdrawalSettings.processingTime.ifBlank { "24–48 hours" }
+
+                Arena3dCard(
+                    cornerRadius = 22.dp,
+                    elevation = 0.dp,
+                    accentColor = if (systemAllowsWithdraw) EmeraldPrimary else CoralDanger,
+                    contentPadding = PaddingValues(16.dp),
+                    onClick = { isWithdrawalOpenFormVisible = !isWithdrawalOpenFormVisible },
+                    modifier = Modifier.testTag("withdrawal_open_button")
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Arena3dIconBadge(
+                                icon = Icons.Filled.AccountBalanceWallet,
+                                accent = if (systemAllowsWithdraw) EmeraldPrimary else CoralDanger,
+                                size = 44.dp,
+                                iconSize = 22.dp
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Withdrawal Open",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "Processing Time: $processingText",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            StatusPill(
+                                text = if (!withdrawalsEnabled) "PAUSED" else systemStatus.label.uppercase(),
+                                containerColor = (if (systemAllowsWithdraw) EmeraldPrimary else CoralDanger).copy(alpha = 0.14f),
+                                contentColor = if (systemAllowsWithdraw) EmeraldPrimary else CoralDanger
+                            )
+                            Icon(
+                                imageVector = if (isWithdrawalOpenFormVisible) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                                contentDescription = if (isWithdrawalOpenFormVisible) "Collapse Withdrawal Form" else "Open Withdrawal Form",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+
+            item {
+                AnimatedVisibility(visible = isWithdrawalOpenFormVisible) {
+                    WithdrawalRequestForm(
+                        totalBalance = wallet.totalBalance,
+                        withdrawalSettings = withdrawalSettings,
+                        withdrawalsEnabled = withdrawalsEnabled,
+                        isSubmitting = isSubmittingWithdrawal,
+                        onRequestWithdrawal = { rule, amt, details, onDone ->
+                            onRequestWithdrawal(rule, amt, details) {
+                                onDone()
+                                isWithdrawalOpenFormVisible = false
+                            }
+                        }
+                    )
                 }
             }
         }
@@ -273,6 +380,7 @@ private fun WithdrawalRequestForm(
     val methodEnum = safeEnumValueOf(selectedMethod.method, WithdrawalMethod.UPI)
     val systemStatus = withdrawalSettings.systemStatusEnum()
     val systemAllowsWithdraw = withdrawalsEnabled && systemStatus == WithdrawalSystemStatus.ACTIVE
+    val processingTime = withdrawalSettings.processingTime.ifBlank { "24–48 hours" }
 
     var amountText by remember(selectedMethod.method) { mutableStateOf("") }
     // UPI fields
@@ -283,41 +391,57 @@ private fun WithdrawalRequestForm(
     var impsBank by remember { mutableStateOf("") }
     var impsAccount by remember { mutableStateOf("") }
     var impsIfsc by remember { mutableStateOf("") }
-    // Gift card fields
-    val denominations = remember(withdrawalSettings.giftCardDenominations) {
-        withdrawalSettings.giftCardDenominations.filter { it > 0L }.ifEmpty { listOf(10L, 20L, 50L, 100L, 1000L) }
+    // Gift voucher fields (explicit BCP -> INR options)
+    val vouchers = remember(withdrawalSettings) {
+        withdrawalSettings.resolvedGiftVouchers()
     }
-    var selectedGiftDenom by remember(denominations) { mutableStateOf(denominations.first()) }
+    var selectedVoucherId by remember(vouchers) {
+        mutableStateOf(vouchers.firstOrNull()?.id ?: "")
+    }
+    val selectedVoucher = vouchers.firstOrNull { it.id == selectedVoucherId } ?: vouchers.first()
     var giftEmail by remember { mutableStateOf("") }
     // Fallback / Binance / USDT
     var rawDetails by remember(selectedMethod.method) { mutableStateOf("") }
 
-    val effectiveRate = when (selectedMethod.currencyCode.uppercase(Locale.US)) {
-        "USD", "USDT" -> withdrawalSettings.bcpToUsdRate.takeIf { it > 0.0 } ?: selectedMethod.exchangeRatePerBcp
-        else -> withdrawalSettings.bcpToInrRate.takeIf { it > 0.0 } ?: selectedMethod.exchangeRatePerBcp
+    val effectiveRate = when {
+        methodEnum == WithdrawalMethod.GIFT_CARD ->
+            selectedVoucher.inrAmount.toDouble() / selectedVoucher.bcpAmount.coerceAtLeast(1L).toDouble()
+        selectedMethod.currencyCode.equals("USD", true) || selectedMethod.currencyCode.equals("USDT", true) ->
+            withdrawalSettings.bcpToUsdRate.takeIf { it > 0.0 } ?: selectedMethod.exchangeRatePerBcp
+        else ->
+            withdrawalSettings.bcpToInrRate.takeIf { it > 0.0 } ?: selectedMethod.exchangeRatePerBcp
     }
 
+    val effectiveFeePercent = if (methodEnum == WithdrawalMethod.GIFT_CARD) 0.0 else selectedMethod.feePercent
+
     val effectiveAmountBcp = when (methodEnum) {
-        WithdrawalMethod.GIFT_CARD -> WithdrawalPolicy.requiredBcpForFiatTarget(
-            targetFiat = selectedGiftDenom,
-            exchangeRatePerBcp = effectiveRate,
-            feePercent = selectedMethod.feePercent
-        )
+        WithdrawalMethod.GIFT_CARD -> selectedVoucher.bcpAmount
         else -> amountText.toLongOrNull() ?: 0L
     }
 
-    val breakdown = remember(effectiveAmountBcp, effectiveRate, selectedMethod.feePercent, selectedMethod.currencyCode) {
+    val effectiveMinBcp = if (methodEnum == WithdrawalMethod.GIFT_CARD) {
+        minOf(selectedMethod.minBcp, selectedVoucher.bcpAmount)
+    } else {
+        selectedMethod.minBcp
+    }
+    val effectiveMaxBcp = if (methodEnum == WithdrawalMethod.GIFT_CARD) {
+        maxOf(selectedMethod.maxBcp, selectedVoucher.bcpAmount)
+    } else {
+        selectedMethod.maxBcp
+    }
+
+    val breakdown = remember(effectiveAmountBcp, effectiveRate, effectiveFeePercent, selectedMethod.currencyCode) {
         WithdrawalPolicy.calculateBreakdown(
             amountBcp = effectiveAmountBcp,
             exchangeRatePerBcp = effectiveRate,
-            feePercent = selectedMethod.feePercent,
+            feePercent = effectiveFeePercent,
             currencyCode = selectedMethod.currencyCode
         )
     }
 
     val detailsValidation = remember(
         methodEnum, rawDetails, upiName, upiId, impsHolder, impsBank, impsAccount, impsIfsc,
-        selectedGiftDenom, selectedMethod.currencyCode, giftEmail
+        selectedVoucher, selectedMethod.currencyCode, giftEmail
     ) {
         WithdrawalPolicy.validateAndFormatDetails(
             method = methodEnum,
@@ -328,7 +452,7 @@ private fun WithdrawalRequestForm(
             impsBankName = impsBank,
             impsAccountNumber = impsAccount,
             impsIfscCode = impsIfsc,
-            giftDenomination = selectedGiftDenom,
+            giftDenomination = selectedVoucher.inrAmount,
             giftCurrencyCode = selectedMethod.currencyCode,
             giftEmail = giftEmail
         )
@@ -338,7 +462,7 @@ private fun WithdrawalRequestForm(
 
     Arena3dCard(
         cornerRadius = 22.dp,
-        elevation = 4.dp,
+        elevation = 0.dp,
         accentColor = EmeraldPrimary,
         contentPadding = PaddingValues(16.dp)
     ) {
@@ -348,10 +472,10 @@ private fun WithdrawalRequestForm(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("Withdraw BCP", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                Text("Redeem BCP Points", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                 StatusPill(
                     text = if (!withdrawalsEnabled) "PAUSED" else systemStatus.label.uppercase(),
-                    containerColor = if (systemAllowsWithdraw) EmeraldPrimary.copy(alpha = 0.14f) else CoralDanger.copy(alpha = 0.14f),
+                    containerColor = (if (systemAllowsWithdraw) EmeraldPrimary else CoralDanger).copy(alpha = 0.14f),
                     contentColor = if (systemAllowsWithdraw) EmeraldPrimary else CoralDanger
                 )
             }
@@ -382,21 +506,39 @@ private fun WithdrawalRequestForm(
             ) {
                 Row(
                     modifier = Modifier.padding(12.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Icon(
-                        imageVector = Icons.Filled.VerifiedUser,
-                        contentDescription = null,
-                        tint = EmeraldPrimary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = "Balance: ${formatBcp(totalBalance)} BCP",
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Filled.VerifiedUser,
+                            contentDescription = null,
+                            tint = EmeraldPrimary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "Balance: ${formatBcp(totalBalance)} BCP",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Filled.Schedule,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = processingTime,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                    }
                 }
             }
 
@@ -424,8 +566,9 @@ private fun WithdrawalRequestForm(
                         fontWeight = FontWeight.SemiBold
                     )
                     Spacer(Modifier.height(2.dp))
+                    val feeSummary = if (effectiveFeePercent > 0.0) " • Fee: $effectiveFeePercent%" else ""
                     Text(
-                        text = "Min: ${selectedMethod.minBcp} BCP • Max: ${selectedMethod.maxBcp} BCP • Fee: ${selectedMethod.feePercent}% • 1 BCP = $currencySymbol${String.format(Locale.US, "%.4f", effectiveRate)}",
+                        text = "Min: ${formatBcp(effectiveMinBcp)} BCP • Max: ${formatBcp(effectiveMaxBcp)} BCP$feeSummary • Est: $processingTime",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -492,17 +635,17 @@ private fun WithdrawalRequestForm(
 
                 WithdrawalMethod.GIFT_CARD -> {
                     Text(
-                        text = "Select Gift Card Value (${selectedMethod.currencyCode})",
+                        text = "Select Gift Voucher",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold
                     )
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(denominations) { denom ->
+                        items(vouchers, key = { it.id }) { voucher ->
                             Arena3dPillTab(
-                                selected = selectedGiftDenom == denom,
-                                label = "$currencySymbol$denom",
-                                onClick = { selectedGiftDenom = denom },
-                                modifier = Modifier.testTag("withdraw_gift_denom_$denom")
+                                selected = selectedVoucher.id == voucher.id,
+                                label = "${formatBcp(voucher.bcpAmount)} BCP = $currencySymbol${voucher.inrAmount}",
+                                onClick = { selectedVoucherId = voucher.id },
+                                modifier = Modifier.testTag("withdraw_gift_denom_${voucher.bcpAmount}_${voucher.inrAmount}")
                             )
                         }
                     }
@@ -545,19 +688,22 @@ private fun WithdrawalRequestForm(
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         BreakdownRow("Required BCP", "${formatBcp(breakdown.requiredBcp)} BCP")
+                        if (effectiveFeePercent > 0.0) {
+                            BreakdownRow(
+                                "Fee ($effectiveFeePercent%)",
+                                String.format(Locale.US, "-%d BCP (%s%.2f)", breakdown.feeBcp, currencySymbol, breakdown.feeValue)
+                            )
+                        }
                         BreakdownRow(
-                            "Exchange Value (${selectedMethod.currencyCode})",
-                            String.format(Locale.US, "%s%.2f %s", currencySymbol, breakdown.grossValue, breakdown.currencyCode)
-                        )
-                        BreakdownRow(
-                            "Fee (${selectedMethod.feePercent}%)",
-                            String.format(Locale.US, "-%d BCP (%s%.2f)", breakdown.feeBcp, currencySymbol, breakdown.feeValue)
-                        )
-                        BreakdownRow(
-                            "Final Payable Amount",
-                            String.format(Locale.US, "%s%.2f %s", currencySymbol, breakdown.finalPayable, breakdown.currencyCode),
+                            "Payout Amount",
+                            if (methodEnum == WithdrawalMethod.GIFT_CARD) {
+                                "$currencySymbol${selectedVoucher.inrAmount} ${selectedMethod.currencyCode}"
+                            } else {
+                                String.format(Locale.US, "%s%.2f %s", currencySymbol, breakdown.finalPayable, breakdown.currencyCode)
+                            },
                             highlight = true
                         )
+                        BreakdownRow("Processing Time", processingTime)
                     }
                 }
             }
@@ -565,7 +711,7 @@ private fun WithdrawalRequestForm(
             val canSubmit = systemAllowsWithdraw &&
                 !isSubmitting &&
                 selectedMethod.enabled &&
-                effectiveAmountBcp in selectedMethod.minBcp..selectedMethod.maxBcp &&
+                effectiveAmountBcp in effectiveMinBcp..effectiveMaxBcp &&
                 effectiveAmountBcp <= totalBalance &&
                 detailsValidation.isSuccess
 
@@ -575,9 +721,9 @@ private fun WithdrawalRequestForm(
                     style = MaterialTheme.typography.labelSmall,
                     color = CoralDanger
                 )
-            } else if (effectiveAmountBcp > 0L && effectiveAmountBcp < selectedMethod.minBcp) {
+            } else if (effectiveAmountBcp > 0L && effectiveAmountBcp < effectiveMinBcp) {
                 Text(
-                    text = "Minimum required for ${selectedMethod.displayName} is ${selectedMethod.minBcp} BCP.",
+                    text = "Minimum required for ${selectedMethod.displayName} is ${formatBcp(effectiveMinBcp)} BCP.",
                     style = MaterialTheme.typography.labelSmall,
                     color = CoralDanger
                 )
@@ -591,7 +737,12 @@ private fun WithdrawalRequestForm(
                 },
                 onClick = {
                     val formatted = detailsValidation.getOrNull() ?: return@Tactile3dButton
-                    val ruleWithRate = selectedMethod.copy(exchangeRatePerBcp = effectiveRate)
+                    val ruleWithRate = selectedMethod.copy(
+                        exchangeRatePerBcp = effectiveRate,
+                        feePercent = effectiveFeePercent,
+                        minBcp = effectiveMinBcp,
+                        maxBcp = effectiveMaxBcp
+                    )
                     onRequestWithdrawal(ruleWithRate, effectiveAmountBcp, formatted) {
                         amountText = ""
                         rawDetails = ""
@@ -645,54 +796,140 @@ private fun WithdrawalHistoryCard(
     onCancel: () -> Unit
 ) {
     val canCancel = req.status == WithdrawalStatus.REQUESTED.name || req.status == WithdrawalStatus.PENDING.name
-    val (bg, fg) = when (req.status) {
+    val (bg, fg, accentColor) = when (req.status) {
         WithdrawalStatus.PAID.name, WithdrawalStatus.APPROVED.name ->
-            MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.onPrimaryContainer
+            Triple(EmeraldPrimary.copy(alpha = 0.14f), EmeraldPrimary, EmeraldPrimary)
         WithdrawalStatus.REJECTED.name, WithdrawalStatus.FAILED.name, WithdrawalStatus.CANCELLED.name ->
-            MaterialTheme.colorScheme.errorContainer to MaterialTheme.colorScheme.onErrorContainer
-        else -> MaterialTheme.colorScheme.secondaryContainer to MaterialTheme.colorScheme.onSecondaryContainer
+            Triple(CoralDanger.copy(alpha = 0.14f), CoralDanger, CoralDanger)
+        else ->
+            Triple(GoldDeepLight.copy(alpha = 0.16f), GoldDeepLight, GoldDeepLight)
     }
+    val methodEnum = safeEnumValueOf(req.method, WithdrawalMethod.UPI)
+    val (methodIcon, methodTitle) = when (methodEnum) {
+        WithdrawalMethod.UPI -> Icons.Filled.Payments to "UPI Transfer"
+        WithdrawalMethod.IMPS -> Icons.Filled.AccountBalance to "IMPS Bank"
+        WithdrawalMethod.GIFT_CARD -> Icons.Filled.CardGiftcard to "Gift Voucher"
+        WithdrawalMethod.BINANCE -> Icons.Filled.CurrencyExchange to "Binance Pay"
+        WithdrawalMethod.USDT -> Icons.Filled.CurrencyExchange to "USDT Transfer"
+    }
+    val currencySymbol = if (req.currencyCode.equals("USD", true) || req.currencyCode.equals("USDT", true)) "$" else "₹"
 
     Arena3dCard(
-        cornerRadius = 18.dp,
-        elevation = 3.dp,
-        contentPadding = PaddingValues(14.dp)
+        cornerRadius = 20.dp,
+        elevation = 0.dp,
+        accentColor = accentColor,
+        contentPadding = PaddingValues(15.dp)
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("${req.method} • ${formatBcp(req.amountBcp)} BCP", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                StatusPill(text = req.status, containerColor = bg, contentColor = fg)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Arena3dIconBadge(
+                        icon = methodIcon,
+                        accent = accentColor,
+                        size = 42.dp,
+                        iconSize = 20.dp
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = methodTitle,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = formatTimestamp(req.createdAt),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                StatusPill(
+                    text = formatStatusLabel(req.status),
+                    containerColor = bg,
+                    contentColor = fg
+                )
             }
-            Text(
-                text = String.format(
-                    Locale.US,
-                    "Payout: %.2f %s (Fee %d BCP • Rate %.4f) -> %s",
-                    req.estimatedPayoutAmount,
-                    req.currencyCode,
-                    req.feeBcp,
-                    req.exchangeRateAtRequest,
-                    req.paymentDetails
-                ),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.48f),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column {
+                        Text(
+                            text = "BCP Redeemed",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = "-${formatBcp(req.amountBcp)} BCP",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                    Column(horizontalAlignment = Alignment.End) {
+                        Text(
+                            text = "Payout Value",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = String.format(Locale.US, "%s%.2f %s", currencySymbol, req.estimatedPayoutAmount, req.currencyCode),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = EmeraldPrimary
+                        )
+                    }
+                }
+            }
+
+            if (req.paymentDetails.isNotBlank()) {
+                Text(
+                    text = req.paymentDetails,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
             if (req.paymentReference.isNotBlank()) {
-                Text("Payment Ref: ${req.paymentReference}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                Text(
+                    text = "Ref: ${req.paymentReference}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.SemiBold
+                )
             }
             if (req.adminNote.isNotBlank()) {
-                Text("Note: ${req.adminNote}", style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    text = "Note: ${req.adminNote}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(formatTimestamp(req.createdAt), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                if (canCancel) {
+
+            if (canCancel) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End
+                ) {
                     Arena3dCompactButton(
                         text = "Cancel & Release",
                         onClick = onCancel,

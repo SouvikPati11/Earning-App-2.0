@@ -55,6 +55,7 @@ import com.example.data.model.CmsConfigPayload
 import com.example.data.model.CmsFaqItem
 import com.example.data.model.CmsPageConfig
 import com.example.data.model.CustomCmsPage
+import com.example.data.model.GiftVoucherOption
 import com.example.data.model.WithdrawalSettingsPayload
 import com.example.data.model.WithdrawalSystemStatus
 import com.example.ui.components.Arena3dCard
@@ -82,12 +83,17 @@ fun AdminPaymentRailsEditor(
     onSave: (WithdrawalSettingsPayload) -> Unit
 ) {
     var systemStatus by remember(settings) { mutableStateOf(settings.systemStatusEnum()) }
+    var processingTimeText by remember(settings) {
+        mutableStateOf(settings.processingTime.ifBlank { "24–48 hours" })
+    }
     var inrRateText by remember(settings) { mutableStateOf(settings.bcpToInrRate.toString()) }
     var usdRateText by remember(settings) { mutableStateOf(settings.bcpToUsdRate.toString()) }
-    var giftDenoms by remember(settings) {
-        mutableStateOf(settings.giftCardDenominations.ifEmpty { listOf(10L, 20L, 50L, 100L, 1000L) })
+    var giftVouchers by remember(settings) {
+        mutableStateOf(settings.resolvedGiftVouchers())
     }
-    var newDenomText by remember { mutableStateOf("") }
+    var editingVoucherId by remember { mutableStateOf<String?>(null) }
+    var voucherBcpText by remember { mutableStateOf("") }
+    var voucherInrText by remember { mutableStateOf("") }
 
     var rules by remember(settings) { mutableStateOf(settings.methods) }
     var selectedIdx by remember { mutableStateOf(0) }
@@ -95,6 +101,9 @@ fun AdminPaymentRailsEditor(
 
     val parsedInrRate = inrRateText.toDoubleOrNull() ?: 0.0
     val parsedUsdRate = usdRateText.toDoubleOrNull() ?: 0.0
+    val parsedVoucherBcp = voucherBcpText.toLongOrNull() ?: 0L
+    val parsedVoucherInr = voucherInrText.toLongOrNull() ?: 0L
+    val voucherDraftValid = parsedVoucherBcp in 1L..1_000_000L && parsedVoucherInr in 1L..100_000L
 
     Arena3dCard(accentColor = MaterialTheme.colorScheme.primary, contentPadding = PaddingValues(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -105,8 +114,8 @@ fun AdminPaymentRailsEditor(
             )
             Spacer(Modifier.width(12.dp))
             SectionHeader(
-                title = "Payouts, Exchange Rates & Rails",
-                subtitle = "System status, INR/USD rates, gift card values & methods",
+                title = "Payouts, Processing & Gift Vouchers",
+                subtitle = "Status, processing time, vouchers & payment rails",
                 modifier = Modifier.weight(1f)
             )
         }
@@ -132,6 +141,14 @@ fun AdminPaymentRailsEditor(
         }
 
         Spacer(Modifier.height(10.dp))
+        Arena3dTextField(
+            value = processingTimeText,
+            onValueChange = { processingTimeText = it },
+            label = "Withdrawal Processing Time (e.g. 24–48 hours)",
+            modifier = Modifier.testTag("admin_processing_time_input")
+        )
+
+        Spacer(Modifier.height(10.dp))
         Text("Global BCP Exchange Rates", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.height(6.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -150,55 +167,116 @@ fun AdminPaymentRailsEditor(
                 modifier = Modifier.weight(1f)
             )
         }
-        if (parsedInrRate > 0.0 && parsedUsdRate > 0.0) {
-            Spacer(Modifier.height(4.dp))
-            Text(
-                text = "100 BCP = ₹${"%.2f".format(100 * parsedInrRate)}  •  $${"%.3f".format(100 * parsedUsdRate)}",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.primary
-            )
-        }
 
-        Spacer(Modifier.height(10.dp))
-        Text("Gift Card Denominations", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
-        Spacer(Modifier.height(6.dp))
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            items(giftDenoms) { denom ->
+        Spacer(Modifier.height(12.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Gift Voucher Denominations", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                Text(
+                    text = "Configure exact BCP = ₹ pairs (${giftVouchers.size} saved)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            if (editingVoucherId != null) {
                 Arena3dCompactButton(
-                    text = "₹$denom",
-                    icon = Icons.Filled.Close,
+                    text = "Cancel",
                     filled = false,
-                    containerColor = GoldAccent,
                     onClick = {
-                        if (giftDenoms.size > 1) {
-                            giftDenoms = giftDenoms.filterNot { it == denom }
-                        }
+                        editingVoucherId = null
+                        voucherBcpText = ""
+                        voucherInrText = ""
                     }
                 )
             }
         }
         Spacer(Modifier.height(6.dp))
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            giftVouchers.forEach { voucher ->
+                val isEditingThis = editingVoucherId == voucher.id
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    StatusPill(
+                        text = "${voucher.bcpAmount} BCP = ₹${voucher.inrAmount}",
+                        containerColor = if (isEditingThis) GoldAccent.copy(alpha = 0.24f) else MaterialTheme.colorScheme.secondaryContainer,
+                        contentColor = if (isEditingThis) GoldAccent else MaterialTheme.colorScheme.onSecondaryContainer
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Arena3dCompactButton(
+                            text = "Edit",
+                            icon = Icons.Filled.Edit,
+                            filled = false,
+                            onClick = {
+                                editingVoucherId = voucher.id
+                                voucherBcpText = voucher.bcpAmount.toString()
+                                voucherInrText = voucher.inrAmount.toString()
+                            }
+                        )
+                        if (giftVouchers.size > 1) {
+                            IconButton(
+                                onClick = {
+                                    if (editingVoucherId == voucher.id) {
+                                        editingVoucherId = null
+                                        voucherBcpText = ""
+                                        voucherInrText = ""
+                                    }
+                                    giftVouchers = giftVouchers.filterNot { it.id == voucher.id }
+                                }
+                            ) {
+                                Icon(Icons.Filled.Delete, contentDescription = "Delete Gift Voucher", tint = CoralDanger)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             Arena3dTextField(
-                value = newDenomText,
-                onValueChange = { newDenomText = it },
-                label = "Add Amount (e.g. 250)",
+                value = voucherBcpText,
+                onValueChange = { voucherBcpText = it },
+                label = "BCP (e.g. 100)",
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                modifier = Modifier.weight(1f)
+            )
+            Arena3dTextField(
+                value = voucherInrText,
+                onValueChange = { voucherInrText = it },
+                label = "INR ₹ (e.g. 10)",
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 modifier = Modifier.weight(1f)
             )
             Arena3dCompactButton(
-                text = "Add",
-                icon = Icons.Filled.Add,
+                text = if (editingVoucherId == null) "Add" else "Update",
+                icon = if (editingVoucherId == null) Icons.Filled.Add else Icons.Filled.Edit,
                 filled = true,
+                enabled = voucherDraftValid,
                 containerColor = EmeraldPrimary,
                 contentColor = Color.White,
                 onClick = {
-                    val v = newDenomText.toLongOrNull() ?: 0L
-                    if (v in 1L..100_000L && v !in giftDenoms) {
-                        giftDenoms = (giftDenoms + v).sorted()
-                        newDenomText = ""
-                    }
-                }
+                    val targetId = editingVoucherId ?: "gv_${parsedVoucherBcp}_${parsedVoucherInr}_${UUID.randomUUID().toString().take(4)}"
+                    val draft = GiftVoucherOption(
+                        id = targetId,
+                        bcpAmount = parsedVoucherBcp,
+                        inrAmount = parsedVoucherInr
+                    )
+                    giftVouchers = if (editingVoucherId != null) {
+                        giftVouchers.map { if (it.id == editingVoucherId) draft else it }
+                    } else {
+                        (giftVouchers.filterNot { it.bcpAmount == parsedVoucherBcp && it.inrAmount == parsedVoucherInr } + draft)
+                    }.sortedBy { it.bcpAmount }
+                    editingVoucherId = null
+                    voucherBcpText = ""
+                    voucherInrText = ""
+                },
+                modifier = Modifier.testTag("admin_voucher_save_button")
             )
         }
 
@@ -230,9 +308,10 @@ fun AdminPaymentRailsEditor(
                 parsedInrRate
             }
             val validRail = displayNameText.trim().length >= 2 &&
+                processingTimeText.trim().isNotBlank() &&
                 parsedInrRate > 0.0 &&
                 parsedUsdRate > 0.0 &&
-                giftDenoms.isNotEmpty() &&
+                giftVouchers.isNotEmpty() &&
                 parsedFee in 0.0..50.0 &&
                 parsedMin >= 10L &&
                 parsedMax >= parsedMin
@@ -285,7 +364,7 @@ fun AdminPaymentRailsEditor(
             }
             Spacer(Modifier.height(12.dp))
             Tactile3dButton(
-                text = "Save ${current.method} & Global Settings",
+                text = "Save ${current.method} & Voucher Settings",
                 enabled = validRail,
                 onClick = {
                     val updated = rules.mapIndexed { idx, r ->
@@ -309,12 +388,15 @@ fun AdminPaymentRailsEditor(
                         }
                     }
                     rules = updated
+                    val sortedVouchers = giftVouchers.sortedBy { it.bcpAmount }
                     onSave(
                         WithdrawalSettingsPayload(
                             withdrawalStatus = systemStatus.name,
+                            processingTime = processingTimeText.trim().ifBlank { "24–48 hours" },
                             bcpToInrRate = parsedInrRate,
                             bcpToUsdRate = parsedUsdRate,
-                            giftCardDenominations = giftDenoms.distinct().sorted(),
+                            giftVouchers = sortedVouchers,
+                            giftCardDenominations = sortedVouchers.map { it.inrAmount }.distinct().sorted(),
                             methods = updated
                         )
                     )

@@ -216,8 +216,8 @@ fun AuthenticatedAppScaffold(
         }
     }
 
-    LaunchedEffect(appConfig.adsEnabled, adMobSettings) {
-        if (appConfig.adsEnabled && adMobSettings.adsEnabled) {
+    LaunchedEffect(adMobSettings) {
+        if (adMobSettings.adsEnabled) {
             activeAdsManager.preloadConfiguredAds(adMobSettings)
         }
     }
@@ -345,6 +345,7 @@ fun AuthenticatedAppScaffold(
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = backStackEntry?.destination
     val showPrimaryChrome = currentDestination?.hasRoute<AppRoute.Admin>() != true
+    val showNavChrome = showPrimaryChrome && !localLudo.active
 
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.3f
 
@@ -353,7 +354,7 @@ fun AuthenticatedAppScaffold(
             val useRail = maxWidth >= 600.dp
 
             Row(modifier = Modifier.fillMaxSize()) {
-                if (useRail && showPrimaryChrome) {
+                if (useRail && showNavChrome) {
                     NavigationRail(
                         containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
                         modifier = Modifier
@@ -488,7 +489,7 @@ fun AuthenticatedAppScaffold(
                         }
                     },
                     bottomBar = {
-                        if (!useRail && showPrimaryChrome) {
+                        if (!useRail && showNavChrome) {
                             Surface(
                                 color = MaterialTheme.colorScheme.surface,
                                 tonalElevation = 2.dp,

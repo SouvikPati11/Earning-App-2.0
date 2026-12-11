@@ -584,7 +584,7 @@ class MainViewModel(
         claimId: String,
         adNetwork: AdNetworkType = AdNetworkType.ADMOB
     ) = viewModelScope.launch {
-        if (!appConfig.value.adsEnabled || !adMobSettings.value.adsEnabled) {
+        if (!adMobSettings.value.adsEnabled) {
             _adVerificationState.value = AdRewardVerificationState.Incomplete("Watch Ad rewards are currently disabled.")
             return@launch
         }

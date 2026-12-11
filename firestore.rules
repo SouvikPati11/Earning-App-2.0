@@ -708,7 +708,7 @@ service cloud.firestore {
                d.referrerUserId != d.referredUserId &&
                (!('referredUserName' in d) || (d.referredUserName is string && d.referredUserName.size() <= 80)) &&
                d.referralCode is string && d.referralCode.size() >= 4 && d.referralCode.size() <= 32 &&
-               (!('level' in d) || (d.level is int && d.level >= 1 && d.level <= 5)) &&
+               (!('level' in d) || (d.level is int && d.level >= 1 && d.level <= 10)) &&
                d.referrerRewardBcp is int && d.referrerRewardBcp >= 0 && d.referrerRewardBcp <= 10000 &&
                d.refereeRewardBcp is int && d.refereeRewardBcp >= 0 && d.refereeRewardBcp <= 10000 &&
                d.withdrawableEligible is bool &&
@@ -752,7 +752,7 @@ service cloud.firestore {
                d.referrerUserId != d.referredUserId &&
                (!('referredUserName' in d) || (d.referredUserName is string && d.referredUserName.size() <= 80)) &&
                d.referralCode is string && d.referralCode.size() >= 4 && d.referralCode.size() <= 32 &&
-               (!('level' in d) || (d.level is int && d.level >= 1 && d.level <= 5)) &&
+               (!('level' in d) || (d.level is int && d.level >= 1 && d.level <= 10)) &&
                d.referrerRewardBcp is int && d.referrerRewardBcp >= 0 && d.referrerRewardBcp <= 10000 &&
                d.refereeRewardBcp is int && d.refereeRewardBcp >= 0 && d.refereeRewardBcp <= 10000 &&
                d.withdrawableEligible is bool &&
@@ -771,8 +771,8 @@ service cloud.firestore {
         isAdmin()
       );
       allow create: if isValidId(payoutId) && request.auth != null &&
-                       request.resource.data.referredUserId == request.auth.uid &&
-                       request.resource.data.referrerUserId != request.auth.uid &&
+                       ((request.resource.data.referredUserId == request.auth.uid &&
+                         request.resource.data.referrerUserId != request.auth.uid) || isAdmin()) &&
                        request.resource.data.status == 'PENDING_REFERRER_CLAIM' &&
                        isValidRefPayout(request.resource.data) &&
                        request.resource.data.keys().hasAll(['referrerUserId', 'referredUserId', 'referralCode', 'level', 'referrerRewardBcp', 'refereeRewardBcp', 'withdrawableEligible', 'status', 'createdAt']) &&

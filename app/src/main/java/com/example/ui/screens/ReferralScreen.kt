@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -60,6 +61,7 @@ import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.StatusPill
 import com.example.ui.components.Tactile3dButton
+import com.example.ui.components.formatCommissionPercent
 import com.example.ui.components.formatTimestamp
 import com.example.ui.theme.BrandBlueSkirt
 import com.example.ui.theme.EmeraldBright
@@ -90,7 +92,7 @@ fun ReferralScreen(
     val isRedeeming = "redeem_referral" in inFlightActions
     val alreadyReferred = !profile?.referredBy.isNullOrBlank()
     val enabledLevels = remember(referralSettings) {
-        referralSettings.levels.filter { it.enabled && it.rewardBcp > 0L }.sortedBy { it.level }
+        referralSettings.levels.filter { it.enabled && (it.rewardBcp > 0L || it.commissionPercent > 0.0) }.sortedBy { it.level }
     }
     val combinedLedger = remember(myReferrals, myReferralPayouts) {
         (myReferrals + myReferralPayouts)
@@ -191,18 +193,17 @@ fun ReferralScreen(
                         }
                     }
                     Spacer(Modifier.height(12.dp))
-                    Row(
+                    LazyRow(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        enabledLevels.forEach { rule ->
+                        items(enabledLevels, key = { it.level }) { rule ->
                             Surface(
                                 color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier.weight(1f)
+                                shape = RoundedCornerShape(14.dp)
                             ) {
                                 Column(
-                                    modifier = Modifier.padding(10.dp),
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                                     horizontalAlignment = Alignment.CenterHorizontally
                                 ) {
                                     Text(
@@ -211,7 +212,12 @@ fun ReferralScreen(
                                         color = MaterialTheme.colorScheme.onPrimaryContainer
                                     )
                                     Text(
-                                        text = "+${rule.rewardBcp} BCP",
+                                        text = buildString {
+                                            append("+${rule.rewardBcp} BCP")
+                                            if (rule.commissionPercent > 0.0) {
+                                                append(" + ${formatCommissionPercent(rule.commissionPercent)}%")
+                                            }
+                                        },
                                         style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.Bold,
                                         color = MaterialTheme.colorScheme.primary
@@ -294,7 +300,8 @@ fun ReferralScreen(
                             text = cmsPage.buttonLabel.ifBlank { "Share Invite" },
                             icon = Icons.Filled.Share,
                             onClick = {
-                                val shareText = "Join me on BCP Arena! Enter my invite code $myCode after Google Sign-In to claim +${referralSettings.refereeRewardBcp} bonus BCP."
+                                val playStoreUrl = "https://play.google.com/store/apps/details?id=com.aistudio.bcparena.qzkmvx"
+                                val shareText = "Join me on BCP Arena! Download the app on Google Play: $playStoreUrl?ref=$myCode\nUse invite code $myCode after Google Sign-In to claim +${referralSettings.refereeRewardBcp} bonus BCP!"
                                 val intent = Intent(Intent.ACTION_SEND).apply {
                                     type = "text/plain"
                                     putExtra(Intent.EXTRA_TEXT, shareText)
