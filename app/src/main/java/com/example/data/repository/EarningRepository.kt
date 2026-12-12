@@ -11,6 +11,7 @@ import com.example.data.model.Campaign
 import com.example.data.model.DailyCheckinRecord
 import com.example.data.model.EarningTask
 import com.example.data.model.MiniGameRule
+import com.example.data.model.HtmlGameConfig
 import com.example.data.model.MiniGamesConfigPayload
 import com.example.data.model.QuizConfigPayload
 import com.example.data.model.ReferralSettingsPayload
@@ -129,6 +130,14 @@ class EarningRepository(
                         QuizConfigPayload()
                     }
                 } else QuizConfigPayload()
+            }
+
+    fun observeHtmlGames(): Flow<List<HtmlGameConfig>> =
+        db.collection("html_games")
+            .snapshots()
+            .map { snap ->
+                snap.toObjects(HtmlGameConfig::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    .sortedWith(compareBy({ it.displayOrder }, { it.title.lowercase() }))
             }
 
     suspend fun fetchServerClockOffsetMillis(): Long {

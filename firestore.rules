@@ -805,5 +805,29 @@ service cloud.firestore {
                        request.resource.data.createdAt is timestamp && request.resource.data.createdAt <= request.time;
       allow update, delete: if false;
     }
+
+    match /html_games/{gameId} {
+      function isValidHtmlGame(d) {
+        return d.title is string && d.title.size() >= 2 && d.title.size() <= 80 &&
+               d.subtitle is string && d.subtitle.size() <= 160 &&
+               d.gameUrl is string && d.gameUrl.size() >= 8 && d.gameUrl.size() <= 500 &&
+               d.gameUrl.matches('^https?://.+') &&
+               d.imageUrl is string && d.imageUrl.size() <= 150000 &&
+               d.rewardBcp is int && d.rewardBcp >= 0 && d.rewardBcp <= 1000 &&
+               d.timeLimitSeconds is int && d.timeLimitSeconds >= 0 && d.timeLimitSeconds <= 3600 &&
+               d.enabled is bool &&
+               d.interstitialEnabled is bool &&
+               d.rewardedAdEnabled is bool &&
+               d.displayOrder is int && d.displayOrder >= 0 && d.displayOrder <= 1000 &&
+               d.updatedAt is timestamp && d.updatedAt <= request.time;
+      }
+
+      allow get, list: if request.auth != null;
+      allow create, update: if isValidId(gameId) && isAdmin() &&
+                               request.resource.data.keys().hasAll(['title', 'subtitle', 'gameUrl', 'imageUrl', 'rewardBcp', 'timeLimitSeconds', 'enabled', 'interstitialEnabled', 'rewardedAdEnabled', 'displayOrder', 'updatedAt']) &&
+                               request.resource.data.keys().hasOnly(['title', 'subtitle', 'gameUrl', 'imageUrl', 'rewardBcp', 'timeLimitSeconds', 'enabled', 'interstitialEnabled', 'rewardedAdEnabled', 'displayOrder', 'updatedAt']) &&
+                               isValidHtmlGame(request.resource.data);
+      allow delete: if isValidId(gameId) && isAdmin();
+    }
   }
 }

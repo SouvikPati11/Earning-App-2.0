@@ -117,6 +117,12 @@ fun TicTacToeGameScreen(
         sessionId = UUID.randomUUID().toString().take(12)
     }
 
+    LaunchedEffect(adsGloballyEnabled, adMobSettings, rule.rewardedAdEnabled) {
+        if (adsGloballyEnabled && adMobSettings.adsEnabled && rule.rewardedAdEnabled) {
+            unifiedAdsManager?.loadRewardedAd(adMobSettings)
+        }
+    }
+
     LaunchedEffect(board, isPlayerTurn, winResult, isDraw) {
         if (!isPlayerTurn && winResult == null && !isDraw) {
             delay(360)

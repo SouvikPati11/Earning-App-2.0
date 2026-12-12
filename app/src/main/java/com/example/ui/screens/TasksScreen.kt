@@ -102,19 +102,24 @@ internal fun decodeProofImageBitmap(proofUrl: String): ImageBitmap? {
     }
 }
 
-private fun encodeProofImageToDataUri(context: Context, uri: Uri): String? {
+internal fun encodeProofImageToDataUri(
+    context: Context,
+    uri: Uri,
+    maxDimension: Int = 720,
+    quality: Int = 72
+): String? {
     return try {
         val resolver = context.contentResolver
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
         val maxSide = maxOf(bounds.outWidth, bounds.outHeight).coerceAtLeast(1)
         var sample = 1
-        while (maxSide / sample > 720) sample *= 2
+        while (maxSide / sample > maxDimension) sample *= 2
         val opts = BitmapFactory.Options().apply { inSampleSize = sample }
         val decoded = resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
             ?: return null
-        val scaled = if (maxOf(decoded.width, decoded.height) > 720) {
-            val scale = 720f / maxOf(decoded.width, decoded.height).toFloat()
+        val scaled = if (maxOf(decoded.width, decoded.height) > maxDimension) {
+            val scale = maxDimension.toFloat() / maxOf(decoded.width, decoded.height).toFloat()
             Bitmap.createScaledBitmap(
                 decoded,
                 (decoded.width * scale).toInt().coerceAtLeast(1),
@@ -123,7 +128,7 @@ private fun encodeProofImageToDataUri(context: Context, uri: Uri): String? {
             ).also { if (it !== decoded) decoded.recycle() }
         } else decoded
         val out = ByteArrayOutputStream()
-        scaled.compress(Bitmap.CompressFormat.JPEG, 72, out)
+        scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)
         scaled.recycle()
         val b64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
         "data:image/jpeg;base64,$b64"

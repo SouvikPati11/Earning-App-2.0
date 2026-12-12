@@ -1085,3 +1085,36 @@ data class QuizConfigPayload(
     }
 }
 
+data class HtmlGameConfig(
+    @DocumentId val id: String = "",
+    val title: String = "",
+    val subtitle: String = "",
+    val gameUrl: String = "",
+    val imageUrl: String = "",
+    val rewardBcp: Long = 15L,
+    val timeLimitSeconds: Long = 60L,
+    val enabled: Boolean = true,
+    val interstitialEnabled: Boolean = true,
+    val rewardedAdEnabled: Boolean = true,
+    val displayOrder: Long = 0L,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun miniGameKey(): String = "html_${id.trim()}"
+
+    fun toMiniGameRule(): MiniGameRule = MiniGameRule(
+        gameKey = miniGameKey(),
+        title = title.ifBlank { "HTML Game" },
+        subtitle = subtitle.ifBlank {
+            if (timeLimitSeconds > 0L) "Play for ${timeLimitSeconds}s & watch ad to claim"
+            else "Complete game & watch ad to claim"
+        },
+        enabled = enabled,
+        rewardBcp = rewardBcp.coerceAtLeast(0L),
+        timeLimitSeconds = timeLimitSeconds.coerceAtLeast(0L),
+        interstitialEnabled = interstitialEnabled,
+        rewardedAdEnabled = rewardedAdEnabled,
+        dailyRewardLimit = 0L
+    )
+}
+
+

@@ -348,4 +348,31 @@ class RewardSystemAndPolicyTest {
         assertTrue(AdGatePolicy.canCreditRewardedAction(requireRewardedAd = true, verifiedClaimId = "ad_quiz_1").isSuccess)
         assertEquals("tx_qz_q1_att1", WalletLedgerPolicy.txDocId(QuizPolicy.attemptIdempotencyKey("q1", "att1")))
     }
+
+    @Test
+    fun `html game policy validates url, image, reward, timer, and maps to mini game rule`() {
+        val valid = com.example.data.model.HtmlGameConfig(
+            id = "g1",
+            title = "Space Runner",
+            subtitle = "Dodge meteors for 45 seconds",
+            gameUrl = "https://games.example.com/space-runner/index.html",
+            imageUrl = "https://games.example.com/space-runner/cover.png",
+            rewardBcp = 25L,
+            timeLimitSeconds = 45L,
+            enabled = true,
+            interstitialEnabled = true,
+            rewardedAdEnabled = true
+        )
+        assertTrue(com.example.domain.HtmlGamePolicy.validateGame(valid).isSuccess)
+        assertTrue(com.example.domain.HtmlGamePolicy.validateGame(valid.copy(gameUrl = "javascript:alert(1)")).isFailure)
+        assertTrue(com.example.domain.HtmlGamePolicy.validateGame(valid.copy(title = "A")).isFailure)
+        assertTrue(com.example.domain.HtmlGamePolicy.validateGame(valid.copy(rewardBcp = 2000L)).isFailure)
+        assertTrue(com.example.domain.HtmlGamePolicy.validateGame(valid.copy(timeLimitSeconds = 4000L)).isFailure)
+
+        val rule = valid.toMiniGameRule()
+        assertEquals("html_g1", rule.gameKey)
+        assertEquals(45L, MiniGamePolicy.resolveTimeLimitSeconds(rule))
+        assertEquals(0L, MiniGamePolicy.resolveTimeLimitSeconds(valid.copy(timeLimitSeconds = 0L).toMiniGameRule()))
+        assertEquals("tx_mg_html_g1_sess9", WalletLedgerPolicy.txDocId(MiniGamePolicy.sessionIdempotencyKey(rule.gameKey, "sess9")))
+    }
 }

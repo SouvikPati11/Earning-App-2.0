@@ -85,10 +85,11 @@ import com.example.ui.components.StatusPill
 import com.example.ui.components.Tactile3dButton
 import com.example.ui.components.formatBcp
 import com.example.ui.components.formatTimestamp
-import com.example.ui.games.ArcheryWorldTourScreen
-import com.example.ui.games.ElementBlocksScreen
+import coil.compose.AsyncImage
+import com.example.data.model.HtmlGameConfig
+import com.example.ui.games.HtmlGameScreen
 import com.example.ui.games.TicTacToeGameScreen
-import com.example.ui.games.TowerCrash3DScreen
+import androidx.compose.material.icons.filled.Language
 import com.example.ui.theme.BrandBlueSkirt
 import com.example.ui.theme.CoralDanger
 import com.example.ui.theme.EmeraldPrimary
@@ -104,7 +105,8 @@ import com.example.ui.theme.WalletNavyStart
 import com.example.ui.viewmodel.LocalLudoState
 
 private enum class LudoTab(val label: String) {
-    CONTESTS("Games & Contests"),
+    CONTESTS("Ludo Contests"),
+    SKILL_GAMES("Skill Games"),
     HISTORY("Match History")
 }
 
@@ -118,6 +120,7 @@ fun LudoScreen(
     bcpBalance: Long = 0L,
     matchHistory: List<LudoMatchRecord>,
     miniGamesConfig: MiniGamesConfigPayload = MiniGamesConfigPayload(),
+    htmlGames: List<HtmlGameConfig> = emptyList(),
     localLudo: LocalLudoState,
     adsGloballyEnabled: Boolean = true,
     adMobSettings: AdMobSettingsPayload = AdMobSettingsPayload(),
@@ -139,9 +142,16 @@ fun LudoScreen(
     var selectedTab by remember { mutableStateOf(LudoTab.CONTESTS) }
     var selectedContestRules by remember { mutableStateOf<GameContestConfig?>(null) }
     var activeMiniGameKey by remember { mutableStateOf<String?>(null) }
+    var activeHtmlGame by remember { mutableStateOf<HtmlGameConfig?>(null) }
 
-    LaunchedEffect(activeMiniGameKey) {
-        onMiniGameActiveChanged(activeMiniGameKey != null)
+    LaunchedEffect(adsGloballyEnabled, adMobSettings) {
+        if (adsGloballyEnabled && adMobSettings.adsEnabled) {
+            unifiedAdsManager?.loadRewardedAd(adMobSettings)
+        }
+    }
+
+    LaunchedEffect(activeMiniGameKey, activeHtmlGame) {
+        onMiniGameActiveChanged(activeMiniGameKey != null || activeHtmlGame != null)
     }
     DisposableEffect(Unit) {
         onDispose { onMiniGameActiveChanged(false) }
@@ -163,6 +173,37 @@ fun LudoScreen(
         }
     }
 
+    val openHtmlGame: (HtmlGameConfig) -> Unit = { game ->
+        if (!ludoEnabled || !game.enabled) {
+            onShowMessage("${game.title} is currently disabled by Admin.")
+        } else {
+            context.findActivity()?.let { act ->
+                unifiedAdsManager?.showInterstitialIfReady(
+                    activity = act,
+                    settings = adMobSettings,
+                    placementEnabled = adsGloballyEnabled && adMobSettings.adsEnabled && game.interstitialEnabled
+                )
+            }
+            activeHtmlGame = game
+        }
+    }
+
+    if (activeHtmlGame != null && !localLudo.active) {
+        val currentHtml = activeHtmlGame!!
+        HtmlGameScreen(
+            game = currentHtml,
+            currentUserId = currentUserId,
+            adsGloballyEnabled = adsGloballyEnabled,
+            adMobSettings = adMobSettings,
+            unifiedAdsManager = unifiedAdsManager,
+            onClaimReward = { sid, claimId, _, done ->
+                onClaimMiniGameReward(currentHtml.miniGameKey(), sid, claimId, done)
+            },
+            onExit = { activeHtmlGame = null }
+        )
+        return
+    }
+
     if (activeMiniGameKey != null && !localLudo.active) {
         val rule = miniGamesConfig.ruleFor(activeMiniGameKey!!)
         when (activeMiniGameKey) {
@@ -174,39 +215,6 @@ fun LudoScreen(
                 unifiedAdsManager = unifiedAdsManager,
                 onClaimReward = { sid, claimId, _, done ->
                     onClaimMiniGameReward(MiniGameKeys.TIC_TAC_TOE, sid, claimId, done)
-                },
-                onExit = { activeMiniGameKey = null }
-            )
-            MiniGameKeys.ARCHERY_WORLD_TOUR -> ArcheryWorldTourScreen(
-                rule = rule,
-                currentUserId = currentUserId,
-                adsGloballyEnabled = adsGloballyEnabled,
-                adMobSettings = adMobSettings,
-                unifiedAdsManager = unifiedAdsManager,
-                onClaimReward = { sid, claimId, _, done ->
-                    onClaimMiniGameReward(MiniGameKeys.ARCHERY_WORLD_TOUR, sid, claimId, done)
-                },
-                onExit = { activeMiniGameKey = null }
-            )
-            MiniGameKeys.TOWER_CRASH_3D -> TowerCrash3DScreen(
-                rule = rule,
-                currentUserId = currentUserId,
-                adsGloballyEnabled = adsGloballyEnabled,
-                adMobSettings = adMobSettings,
-                unifiedAdsManager = unifiedAdsManager,
-                onClaimReward = { sid, claimId, _, done ->
-                    onClaimMiniGameReward(MiniGameKeys.TOWER_CRASH_3D, sid, claimId, done)
-                },
-                onExit = { activeMiniGameKey = null }
-            )
-            MiniGameKeys.ELEMENT_BLOCKS -> ElementBlocksScreen(
-                rule = rule,
-                currentUserId = currentUserId,
-                adsGloballyEnabled = adsGloballyEnabled,
-                adMobSettings = adMobSettings,
-                unifiedAdsManager = unifiedAdsManager,
-                onClaimReward = { sid, claimId, _, done ->
-                    onClaimMiniGameReward(MiniGameKeys.ELEMENT_BLOCKS, sid, claimId, done)
                 },
                 onExit = { activeMiniGameKey = null }
             )
@@ -550,84 +558,162 @@ fun LudoScreen(
         }
 
         when (selectedTab) {
-            LudoTab.CONTESTS -> {
-                val orderedMiniKeys = listOf(
-                    MiniGameKeys.TIC_TAC_TOE,
-                    MiniGameKeys.ARCHERY_WORLD_TOUR,
-                    MiniGameKeys.TOWER_CRASH_3D,
-                    MiniGameKeys.ELEMENT_BLOCKS
-                )
-                val enabledMiniGames = orderedMiniKeys.map { miniGamesConfig.ruleFor(it) }.filter { it.enabled }
+            LudoTab.SKILL_GAMES -> {
+                val ticTacToeRule = miniGamesConfig.ruleFor(MiniGameKeys.TIC_TAC_TOE)
+                val enabledHtmlGames = htmlGames.filter { it.enabled }
 
                 item {
                     SectionHeader(
                         title = "Skill Games",
-                        subtitle = "Complete a game & watch a Rewarded Ad to claim BCP Points"
+                        subtitle = "Complete a game or timer & watch Rewarded Ad to claim BCP Points"
                     )
                 }
 
-                if (enabledMiniGames.isEmpty()) {
+                if (!ticTacToeRule.enabled && enabledHtmlGames.isEmpty()) {
                     item {
                         EmptyStateCard(
-                            title = "Skill Games Paused",
-                            message = "All skill mini-games are currently disabled by Admin."
+                            title = "No Skill Games Active",
+                            message = "Admin has not enabled any skill or HTML games right now."
                         )
                     }
                 } else {
-                    items(enabledMiniGames, key = { it.gameKey }) { gameRule ->
-                        val (icon, accent, skirt) = when (gameRule.gameKey) {
-                            MiniGameKeys.TIC_TAC_TOE -> Triple(Icons.Filled.GridOn, MaterialTheme.colorScheme.primary, BrandBlueSkirt)
-                            MiniGameKeys.ARCHERY_WORLD_TOUR -> Triple(Icons.Filled.GpsFixed, EmeraldPrimary, EmeraldSkirt)
-                            MiniGameKeys.TOWER_CRASH_3D -> Triple(Icons.Filled.Apartment, IndigoAccent, IndigoSkirt)
-                            else -> Triple(Icons.Filled.ViewModule, GoldDeepLight, GoldSkirt)
-                        }
-                        val resolvedSec = MiniGamePolicy.resolveTimeLimitSeconds(gameRule)
-                        val timeLimitText = if (gameRule.gameKey == MiniGameKeys.TIC_TAC_TOE || resolvedSec <= 0L) {
-                            "No Limit"
-                        } else {
-                            "${resolvedSec}s"
-                        }
-
-                        Arena3dCard(
-                            cornerRadius = 22.dp,
-                            elevation = 5.dp,
-                            accentColor = accent,
-                            contentPadding = PaddingValues(16.dp),
-                            modifier = Modifier.testTag("minigame_card_${gameRule.gameKey}")
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                    if (ticTacToeRule.enabled) {
+                        item(key = ticTacToeRule.gameKey) {
+                            Arena3dCard(
+                                cornerRadius = 22.dp,
+                                elevation = 5.dp,
+                                accentColor = MaterialTheme.colorScheme.primary,
+                                contentPadding = PaddingValues(16.dp),
+                                modifier = Modifier.testTag("minigame_card_${ticTacToeRule.gameKey}")
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.weight(1f)
+                                    modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Arena3dIconBadge(
-                                        icon = icon,
-                                        accent = accent,
-                                        contentDescription = gameRule.title,
-                                        size = 44.dp,
-                                        iconSize = 22.dp
+                                        icon = Icons.Filled.GridOn,
+                                        accent = MaterialTheme.colorScheme.primary,
+                                        contentDescription = ticTacToeRule.title,
+                                        size = 52.dp,
+                                        iconSize = 26.dp
                                     )
                                     Spacer(Modifier.width(12.dp))
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            text = gameRule.title,
+                                            text = ticTacToeRule.title,
                                             style = MaterialTheme.typography.titleLarge,
                                             fontWeight = FontWeight.Bold,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
                                         Text(
-                                            text = gameRule.subtitle.ifBlank { "Watch Rewarded Ad after game to claim BCP" },
+                                            text = ticTacToeRule.subtitle.ifBlank { "Classic 3x3 strategy vs Arena Bot" },
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             maxLines = 2,
                                             overflow = TextOverflow.Ellipsis
                                         )
                                     }
+                                }
+                                Spacer(Modifier.height(10.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Column(modifier = Modifier.padding(10.dp)) {
+                                            Text("Time Limit", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            Text("No Limit", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Column(modifier = Modifier.padding(10.dp)) {
+                                            Text("Reward Points", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                                            Text("+${ticTacToeRule.rewardBcp} BCP", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = EmeraldPrimary)
+                                        }
+                                    }
+                                }
+                                Spacer(Modifier.height(12.dp))
+                                Tactile3dButton(
+                                    text = "Play Now",
+                                    icon = Icons.Filled.PlayArrow,
+                                    enabled = ludoEnabled && ticTacToeRule.enabled,
+                                    onClick = { openMiniGame(ticTacToeRule.gameKey) },
+                                    containerColor = MaterialTheme.colorScheme.primary,
+                                    skirtColor = BrandBlueSkirt,
+                                    height = 46.dp,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("play_minigame_${ticTacToeRule.gameKey}")
+                                )
+                            }
+                        }
+                    }
+
+                    items(enabledHtmlGames, key = { "html_${it.id}" }) { hGame ->
+                        val bitmapThumb = remember(hGame.imageUrl) { decodeProofImageBitmap(hGame.imageUrl) }
+                        val timeText = if (hGame.timeLimitSeconds > 0L) "${hGame.timeLimitSeconds}s" else "No Limit"
+
+                        Arena3dCard(
+                            cornerRadius = 22.dp,
+                            elevation = 5.dp,
+                            accentColor = GamePointsTeal,
+                            contentPadding = PaddingValues(16.dp),
+                            modifier = Modifier.testTag("html_game_card_${hGame.id}")
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                when {
+                                    bitmapThumb != null -> Image(
+                                        bitmap = bitmapThumb,
+                                        contentDescription = hGame.title,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .size(56.dp)
+                                            .clip(RoundedCornerShape(14.dp))
+                                    )
+                                    hGame.imageUrl.startsWith("http", ignoreCase = true) -> AsyncImage(
+                                        model = hGame.imageUrl,
+                                        contentDescription = hGame.title,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .size(56.dp)
+                                            .clip(RoundedCornerShape(14.dp))
+                                    )
+                                    else -> Arena3dIconBadge(
+                                        icon = Icons.Filled.Language,
+                                        accent = GamePointsTeal,
+                                        contentDescription = hGame.title,
+                                        size = 56.dp,
+                                        iconSize = 26.dp
+                                    )
+                                }
+                                Spacer(Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = hGame.title,
+                                        style = MaterialTheme.typography.titleLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = hGame.subtitle.ifBlank { "Play & watch Rewarded Ad to claim BCP" },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
                             }
                             Spacer(Modifier.height(10.dp))
@@ -641,17 +727,8 @@ fun LudoScreen(
                                     modifier = Modifier.weight(1f)
                                 ) {
                                     Column(modifier = Modifier.padding(10.dp)) {
-                                        Text(
-                                            text = "Time Limit",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                        Text(
-                                            text = timeLimitText,
-                                            style = MaterialTheme.typography.titleMedium,
-                                            fontWeight = FontWeight.Bold,
-                                            color = MaterialTheme.colorScheme.onSurface
-                                        )
+                                        Text("Time Limit", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        Text(timeText, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                                     }
                                 }
                                 Surface(
@@ -660,17 +737,8 @@ fun LudoScreen(
                                     modifier = Modifier.weight(1f)
                                 ) {
                                     Column(modifier = Modifier.padding(10.dp)) {
-                                        Text(
-                                            text = "Reward Points",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onPrimaryContainer
-                                        )
-                                        Text(
-                                            text = "+${gameRule.rewardBcp} BCP",
-                                            style = MaterialTheme.typography.titleMedium,
-                                            fontWeight = FontWeight.Bold,
-                                            color = EmeraldPrimary
-                                        )
+                                        Text("Reward Points", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                                        Text("+${hGame.rewardBcp} BCP", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = EmeraldPrimary)
                                     }
                                 }
                             }
@@ -678,19 +746,21 @@ fun LudoScreen(
                             Tactile3dButton(
                                 text = "Play Now",
                                 icon = Icons.Filled.PlayArrow,
-                                enabled = ludoEnabled && gameRule.enabled,
-                                onClick = { openMiniGame(gameRule.gameKey) },
-                                containerColor = accent,
-                                skirtColor = skirt,
+                                enabled = ludoEnabled && hGame.enabled,
+                                onClick = { openHtmlGame(hGame) },
+                                containerColor = GamePointsTeal,
+                                skirtColor = EmeraldSkirt,
                                 height = 46.dp,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .testTag("play_minigame_${gameRule.gameKey}")
+                                    .testTag("play_html_game_${hGame.id}")
                             )
                         }
                     }
                 }
+            }
 
+            LudoTab.CONTESTS -> {
                 if (contests.isEmpty()) {
                     item {
                         EmptyStateCard(

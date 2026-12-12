@@ -133,6 +133,7 @@ fun AdminPanelScreen(
     val gameContests by adminViewModel.gameContests.collectAsState()
     val miniGamesConfig by adminViewModel.miniGamesConfig.collectAsState()
     val quizConfig by adminViewModel.quizConfig.collectAsState()
+    val htmlGames by adminViewModel.htmlGames.collectAsState()
     val appConfig by adminViewModel.appConfig.collectAsState()
     val cmsConfig by adminViewModel.cmsConfig.collectAsState()
     val referralSettings by adminViewModel.referralSettings.collectAsState()
@@ -812,8 +813,11 @@ fun AdminPanelScreen(
                     AdminGameManagementSection(
                         miniGamesConfig = miniGamesConfig,
                         quizConfig = quizConfig,
+                        htmlGames = htmlGames,
                         onSaveMiniGamesConfig = { adminViewModel.saveMiniGamesConfig(it) },
-                        onSaveQuizConfig = { adminViewModel.saveQuizConfig(it) }
+                        onSaveQuizConfig = { adminViewModel.saveQuizConfig(it) },
+                        onSaveHtmlGame = { game, cb -> adminViewModel.saveHtmlGame(game, cb) },
+                        onDeleteHtmlGame = { game -> adminViewModel.deleteHtmlGame(game) }
                     )
                 }
                 item {

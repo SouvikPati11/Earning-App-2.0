@@ -20,7 +20,9 @@ import com.example.data.model.GameContestsPayload
 import com.example.data.model.LudoRoom
 import com.example.data.model.LudoSettingsPayload
 import com.example.data.model.MiniGameKeys
+import com.example.data.model.HtmlGameConfig
 import com.example.data.model.MiniGamesConfigPayload
+import com.example.domain.HtmlGamePolicy
 import com.example.data.model.QuizConfigPayload
 import com.example.data.model.ReferralRecord
 import com.example.data.model.ReferralSettingsPayload
@@ -253,6 +255,12 @@ class AdminRepository(
             if (setting != null && setting.payloadJson.isNotBlank()) {
                 try { json.decodeFromString<QuizConfigPayload>(setting.payloadJson) } catch (_: Exception) { QuizConfigPayload() }
             } else QuizConfigPayload()
+        }
+
+    fun observeHtmlGames(): Flow<List<HtmlGameConfig>> =
+        db.collection("html_games").snapshots().map { snap ->
+            snap.toObjects(HtmlGameConfig::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                .sortedWith(compareBy({ it.displayOrder }, { it.title.lowercase() }))
         }
 
     private suspend fun writeAuditLog(
@@ -1207,6 +1215,60 @@ class AdminRepository(
             json.encodeToString(MiniGamesConfigPayload(games = normalized)),
             "Updated Mini-Games & Ads configuration (${normalized.size} games)"
         )
+    }
+
+    suspend fun saveHtmlGame(game: HtmlGameConfig): Result<Unit> {
+        return try {
+            requireAdminActor()
+            val cleaned = game.copy(
+                title = game.title.trim(),
+                subtitle = game.subtitle.trim(),
+                gameUrl = game.gameUrl.trim(),
+                imageUrl = game.imageUrl.trim(),
+                rewardBcp = game.rewardBcp.coerceIn(0L, 1000L),
+                timeLimitSeconds = game.timeLimitSeconds.coerceIn(0L, 3600L),
+                displayOrder = game.displayOrder.coerceIn(0L, 1000L)
+            )
+            HtmlGamePolicy.validateGame(cleaned).onFailure { return Result.failure(it) }
+            val docId = cleaned.id.trim().ifBlank {
+                "hgame_${UUID.randomUUID().toString().replace("-", "").take(12)}"
+            }
+            val data = hashMapOf<String, Any>(
+                "title" to cleaned.title,
+                "subtitle" to cleaned.subtitle,
+                "gameUrl" to cleaned.gameUrl,
+                "imageUrl" to cleaned.imageUrl,
+                "rewardBcp" to cleaned.rewardBcp,
+                "timeLimitSeconds" to cleaned.timeLimitSeconds,
+                "enabled" to cleaned.enabled,
+                "interstitialEnabled" to cleaned.interstitialEnabled,
+                "rewardedAdEnabled" to cleaned.rewardedAdEnabled,
+                "displayOrder" to cleaned.displayOrder,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            db.collection("html_games").document(docId).set(data).await()
+            writeAuditLog("SAVE_HTML_GAME", "html_game", docId, "Saved HTML game: ${cleaned.title}")
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteHtmlGame(gameId: String, title: String = ""): Result<Unit> {
+        return try {
+            requireAdminActor()
+            val docId = gameId.trim()
+            if (docId.isBlank()) return Result.failure(IllegalArgumentException("Invalid game ID."))
+            db.collection("html_games").document(docId).delete().await()
+            writeAuditLog("DELETE_HTML_GAME", "html_game", docId, "Deleted HTML game: ${title.ifBlank { docId }}")
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
     }
 
     suspend fun saveQuizConfig(payload: QuizConfigPayload): Result<Unit> {

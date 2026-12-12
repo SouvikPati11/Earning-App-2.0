@@ -68,13 +68,21 @@ import java.util.UUID
 fun AdminGameManagementSection(
     miniGamesConfig: MiniGamesConfigPayload,
     quizConfig: QuizConfigPayload,
+    htmlGames: List<com.example.data.model.HtmlGameConfig> = emptyList(),
     onSaveMiniGamesConfig: (MiniGamesConfigPayload) -> Unit,
-    onSaveQuizConfig: (QuizConfigPayload) -> Unit
+    onSaveQuizConfig: (QuizConfigPayload) -> Unit,
+    onSaveHtmlGame: (com.example.data.model.HtmlGameConfig, (Result<Unit>) -> Unit) -> Unit = { _, cb -> cb(Result.success(Unit)) },
+    onDeleteHtmlGame: (com.example.data.model.HtmlGameConfig) -> Unit = {}
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         MiniGamesSettingsCard(
             miniGamesConfig = miniGamesConfig,
             onSaveMiniGamesConfig = onSaveMiniGamesConfig
+        )
+        HtmlGamesManagerCard(
+            htmlGames = htmlGames,
+            onSaveHtmlGame = onSaveHtmlGame,
+            onDeleteHtmlGame = onDeleteHtmlGame
         )
         QuizManagementCard(
             quizConfig = quizConfig,
@@ -88,10 +96,13 @@ private fun MiniGamesSettingsCard(
     miniGamesConfig: MiniGamesConfigPayload,
     onSaveMiniGamesConfig: (MiniGamesConfigPayload) -> Unit
 ) {
+    val activeBuiltInKeys = remember {
+        setOf(com.example.data.model.MiniGameKeys.TIC_TAC_TOE, com.example.data.model.MiniGameKeys.QUIZ)
+    }
     var rules by remember(miniGamesConfig) {
-        val merged = MiniGamesConfigPayload.defaultGames().map { def ->
-            miniGamesConfig.games.firstOrNull { it.gameKey == def.gameKey } ?: def
-        }
+        val merged = MiniGamesConfigPayload.defaultGames()
+            .filter { it.gameKey in activeBuiltInKeys }
+            .map { def -> miniGamesConfig.games.firstOrNull { it.gameKey == def.gameKey } ?: def }
         mutableStateOf(merged)
     }
 
@@ -100,8 +111,8 @@ private fun MiniGamesSettingsCard(
             Arena3dIconBadge(icon = Icons.Filled.SportsEsports, accent = GamePointsTeal, contentDescription = null)
             Spacer(Modifier.width(12.dp))
             SectionHeader(
-                title = "Game Settings & Ad Controls",
-                subtitle = "Enable/disable games, rewards, timers & per-game ads",
+                title = "Built-in Games & Ad Controls",
+                subtitle = "Manage Tic Tac Toe and Quiz rewards & ads",
                 modifier = Modifier.weight(1f)
             )
         }

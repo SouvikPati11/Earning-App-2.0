@@ -7,6 +7,7 @@ import com.example.data.model.GameContestConfig
 import com.example.data.model.LudoMode
 import com.example.data.model.LudoSettingsPayload
 import com.example.data.model.MiniGameKeys
+import com.example.data.model.HtmlGameConfig
 import com.example.data.model.MiniGameRule
 import com.example.data.model.QuizCategory
 import com.example.data.model.QuizQuestion
@@ -805,9 +806,15 @@ object MiniGamePolicy {
         return gameKey != MiniGameKeys.TIC_TAC_TOE && gameKey != MiniGameKeys.QUIZ
     }
 
+    fun isHtmlGameKey(gameKey: String): Boolean = gameKey.startsWith("html_")
+
     fun effectiveTimeLimitSeconds(gameKey: String, requestedSeconds: Long): Long {
-        return if (!supportsCustomTimeLimit(gameKey)) 0L
-        else if (requestedSeconds > 0L) requestedSeconds else 60L
+        return when {
+            !supportsCustomTimeLimit(gameKey) -> 0L
+            isHtmlGameKey(gameKey) -> requestedSeconds.coerceIn(0L, 3600L)
+            requestedSeconds > 0L -> requestedSeconds
+            else -> 60L
+        }
     }
 
     fun resolveTimeLimitSeconds(rule: MiniGameRule): Long {
@@ -832,6 +839,47 @@ object MiniGamePolicy {
 
     fun sessionIdempotencyKey(gameKey: String, sessionId: String): String =
         WalletLedgerPolicy.sanitizeKey("mg_${gameKey}_${sessionId}")
+}
+
+object HtmlGamePolicy {
+    fun isValidHttpUrl(url: String): Boolean {
+        val trimmed = url.trim()
+        return trimmed.length in 8..500 &&
+            (trimmed.startsWith("https://", ignoreCase = true) || trimmed.startsWith("http://", ignoreCase = true)) &&
+            !trimmed.contains(' ')
+    }
+
+    fun isValidImageValue(imageUrl: String): Boolean {
+        val trimmed = imageUrl.trim()
+        if (trimmed.isEmpty()) return true
+        if (trimmed.startsWith("data:image/")) return trimmed.length <= 150_000
+        return isValidHttpUrl(trimmed)
+    }
+
+    fun validateGame(game: HtmlGameConfig): Result<Unit> {
+        if (game.title.trim().length < 2) {
+            return Result.failure(IllegalArgumentException("Game name must be at least 2 characters."))
+        }
+        if (game.title.trim().length > 80) {
+            return Result.failure(IllegalArgumentException("Game name must be 80 characters or less."))
+        }
+        if (game.subtitle.trim().length > 160) {
+            return Result.failure(IllegalArgumentException("Short description must be 160 characters or less."))
+        }
+        if (!isValidHttpUrl(game.gameUrl)) {
+            return Result.failure(IllegalArgumentException("Enter a valid http:// or https:// HTML Game URL."))
+        }
+        if (!isValidImageValue(game.imageUrl)) {
+            return Result.failure(IllegalArgumentException("Game image must be a valid URL or a smaller picked photo."))
+        }
+        if (game.rewardBcp !in 0L..1000L) {
+            return Result.failure(IllegalArgumentException("Reward points must be between 0 and 1,000 BCP."))
+        }
+        if (game.timeLimitSeconds !in 0L..3600L) {
+            return Result.failure(IllegalArgumentException("Time limit must be between 0 and 3,600 seconds (0 = No Limit)."))
+        }
+        return Result.success(Unit)
+    }
 }
 
 object QuizPolicy {

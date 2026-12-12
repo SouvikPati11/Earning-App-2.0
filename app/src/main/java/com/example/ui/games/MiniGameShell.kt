@@ -18,6 +18,7 @@ import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -136,11 +137,16 @@ fun GameCompletionRewardPopup(
 
     val rewardBcp = rule.rewardBcp.coerceAtLeast(0L)
     val adsReady = adsGloballyEnabled && adMobSettings.adsEnabled && unifiedAdsManager != null
+    val idleStateFlow = remember { kotlinx.coroutines.flow.MutableStateFlow<com.example.core.AdLoadState>(com.example.core.AdLoadState.Idle) }
+    val adLoadState by (unifiedAdsManager?.rewardedState ?: idleStateFlow).collectAsState()
 
     androidx.compose.runtime.LaunchedEffect(sessionId, adsReady, rule.rewardedAdEnabled) {
         if (adsReady && rule.rewardedAdEnabled) {
             unifiedAdsManager?.loadRewardedAd(adMobSettings)
         }
+    }
+    androidx.compose.runtime.DisposableEffect(sessionId) {
+        onDispose { unifiedAdsManager?.cancelPendingRewardedShow() }
     }
 
     Arena3dDialog(
@@ -159,12 +165,12 @@ fun GameCompletionRewardPopup(
                     skirtColor = BrandBlueSkirt,
                     height = 46.dp,
                     modifier = Modifier
-                        .widthIn(min = 136.dp)
+                        .widthIn(min = 132.dp)
                         .testTag("minigame_play_again_button")
                 )
             } else if (!rule.rewardedAdEnabled) {
                 Tactile3dButton(
-                    text = if (isClaiming) "Claiming..." else "Claim +$rewardBcp BCP",
+                    text = if (isClaiming) "Claiming..." else "Claim +$rewardBcp",
                     enabled = !isClaiming,
                     onClick = {
                         if (isClaiming || claimedBcp != null) return@Tactile3dButton
@@ -180,15 +186,15 @@ fun GameCompletionRewardPopup(
                     skirtColor = EmeraldSkirt,
                     height = 46.dp,
                     modifier = Modifier
-                        .widthIn(min = 156.dp)
+                        .widthIn(min = 148.dp)
                         .testTag("minigame_direct_claim_button")
                 )
             } else {
                 Tactile3dButton(
                     text = when {
                         isClaiming -> "Verifying..."
-                        isShowingAd -> "Opening Ad..."
-                        else -> "Watch Ad & Claim +$rewardBcp BCP"
+                        isShowingAd -> "Loading Ad..."
+                        else -> "Watch Ad +$rewardBcp"
                     },
                     icon = Icons.Filled.OndemandVideo,
                     enabled = !isClaiming && !isShowingAd && adsReady,
@@ -221,7 +227,7 @@ fun GameCompletionRewardPopup(
                             },
                             onDismissedWithoutReward = {
                                 isShowingAd = false
-                                statusNotice = "Ad skipped or closed early — 0 BCP awarded. Watch full ad to claim."
+                                statusNotice = "Ad closed early — 0 BCP awarded. Watch full ad to claim."
                             },
                             onFailedToShow = { msg ->
                                 isShowingAd = false
@@ -233,18 +239,18 @@ fun GameCompletionRewardPopup(
                     skirtColor = GoldSkirt,
                     height = 46.dp,
                     modifier = Modifier
-                        .fillMaxWidth()
+                        .widthIn(min = 160.dp)
                         .testTag("minigame_watch_ad_claim_button")
                 )
             }
         },
         dismissContent = {
             Arena3dSecondaryButton(
-                text = if (claimedBcp == null && rewardBcp > 0L) "Skip (0 BCP)" else "Games Lobby",
+                text = if (claimedBcp == null && rewardBcp > 0L) "Skip" else "Games Lobby",
                 enabled = !isClaiming && !isShowingAd,
                 onClick = onExitToGames,
                 modifier = Modifier
-                    .widthIn(min = 120.dp)
+                    .widthIn(min = 96.dp)
                     .testTag("minigame_back_lobby_button")
             )
         }
@@ -265,19 +271,34 @@ fun GameCompletionRewardPopup(
             } else if (rewardBcp > 0L) {
                 StatusPill(
                     text = if (rule.rewardedAdEnabled) {
-                        "Reward: +$rewardBcp BCP (Watch full ad to claim)"
+                        "Reward: +$rewardBcp BCP (Full ad required)"
                     } else {
                         "Reward: +$rewardBcp BCP"
                     },
                     containerColor = GoldAccent.copy(alpha = 0.18f),
                     contentColor = GoldDeepLight
                 )
-                if (rule.rewardedAdEnabled && !adsReady) {
-                    Text(
-                        text = "Rewarded Ads are currently paused — 0 BCP can be claimed.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = CoralDanger
-                    )
+                if (rule.rewardedAdEnabled) {
+                    if (!adsReady) {
+                        Text(
+                            text = "Rewarded Ads are currently paused — 0 BCP can be claimed.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = CoralDanger
+                        )
+                    } else {
+                        val currentAdState = adLoadState
+                        val adStatusText = when (currentAdState) {
+                            com.example.core.AdLoadState.Ready -> "Ad ready — tap Watch Ad to claim."
+                            com.example.core.AdLoadState.Loading -> "Preparing Rewarded Ad..."
+                            is com.example.core.AdLoadState.Failed -> "Ad failed to preload (${currentAdState.reason}). Tap Watch Ad to retry."
+                            com.example.core.AdLoadState.Idle -> "Tap Watch Ad to load & claim points."
+                        }
+                        Text(
+                            text = adStatusText,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (adLoadState is com.example.core.AdLoadState.Ready) EmeraldPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             }
             statusNotice?.let { notice ->

@@ -78,6 +78,17 @@ class UnifiedAdsManager(
     private var lastUnityInterstitialPlacement: String = ""
     private var lastPreloadKey: String = ""
     private val pendingUnityCallbacks = mutableListOf<() -> Unit>()
+    private var pendingUnityShow: PendingUnityRewardedShow? = null
+    private var pendingUnityShowTimeout: Runnable? = null
+
+    private data class PendingUnityRewardedShow(
+        val activityRef: java.lang.ref.WeakReference<Activity>,
+        val userId: String,
+        val placement: String,
+        val onEarnedReward: (network: AdNetworkType, resolvedUnitId: String, claimId: String) -> Unit,
+        val onDismissedWithoutReward: () -> Unit,
+        val onFailedToShow: (String) -> Unit
+    )
 
     @Volatile
     private var activeRewardedNetwork: AdNetworkType = AdNetworkType.ADMOB
@@ -108,6 +119,15 @@ class UnifiedAdsManager(
 
     fun resetAdShowPhase() {
         _adShowPhase.value = AdShowPhase.Idle
+    }
+
+    fun cancelPendingRewardedShow() {
+        adMobManager.cancelPendingRewardedShow()
+        runOnMain {
+            pendingUnityShowTimeout?.let { mainHandler.removeCallbacks(it) }
+            pendingUnityShowTimeout = null
+            pendingUnityShow = null
+        }
     }
 
     fun ensureUnityInitialized(
@@ -160,9 +180,11 @@ class UnifiedAdsManager(
                         runOnMain {
                             _unityInitStarted.set(false)
                             synchronized(pendingUnityCallbacks) { pendingUnityCallbacks.clear() }
+                            val detail = message ?: error?.name ?: "Unity init failed"
                             if (activeRewardedNetwork == AdNetworkType.UNITY) {
-                                _rewardedState.value = AdLoadState.Failed(message ?: error?.name ?: "Unity init failed")
+                                _rewardedState.value = AdLoadState.Failed(detail)
                             }
+                            failPendingUnityShow("Unity Ads init failed: $detail")
                             Log.w(TAG, "Unity Ads init failed: $error - $message")
                         }
                     }
@@ -171,6 +193,7 @@ class UnifiedAdsManager(
         } catch (e: Exception) {
             _unityInitStarted.set(false)
             synchronized(pendingUnityCallbacks) { pendingUnityCallbacks.clear() }
+            failPendingUnityShow("Unity Ads init error: ${e.message}")
             Log.w(TAG, "Unity Ads init exception: ${e.message}")
         }
     }
@@ -252,6 +275,37 @@ class UnifiedAdsManager(
         }
     }
 
+    private fun consumePendingUnityShow(placement: String) {
+        val pending = pendingUnityShow ?: return
+        if (pending.placement != placement) return
+        pendingUnityShowTimeout?.let { mainHandler.removeCallbacks(it) }
+        pendingUnityShowTimeout = null
+        pendingUnityShow = null
+        val act = pending.activityRef.get()
+        if (act == null || act.isFinishing || act.isDestroyed) {
+            _adShowPhase.value = AdShowPhase.Failed("Screen closed before ad could open.")
+            pending.onFailedToShow("Screen closed before ad could open.")
+            return
+        }
+        presentUnityRewarded(
+            activity = act,
+            userId = pending.userId,
+            placement = placement,
+            onEarnedReward = pending.onEarnedReward,
+            onDismissedWithoutReward = pending.onDismissedWithoutReward,
+            onFailedToShow = pending.onFailedToShow
+        )
+    }
+
+    private fun failPendingUnityShow(message: String) {
+        val pending = pendingUnityShow ?: return
+        pendingUnityShowTimeout?.let { mainHandler.removeCallbacks(it) }
+        pendingUnityShowTimeout = null
+        pendingUnityShow = null
+        _adShowPhase.value = AdShowPhase.Failed(message)
+        pending.onFailedToShow(message)
+    }
+
     private fun loadUnityRewarded(placementId: String, forceReload: Boolean = false) {
         val placement = placementId.trim().ifBlank { DEFAULT_UNITY_REWARDED_PLACEMENT }
         val placementChanged = lastUnityRewardedPlacement != placement
@@ -259,6 +313,7 @@ class UnifiedAdsManager(
             if (activeRewardedNetwork == AdNetworkType.UNITY) {
                 _rewardedState.value = AdLoadState.Ready
             }
+            consumePendingUnityShow(placement)
             return
         }
         lastUnityRewardedPlacement = placement
@@ -276,6 +331,7 @@ class UnifiedAdsManager(
                         if (activeRewardedNetwork == AdNetworkType.UNITY) {
                             _rewardedState.value = AdLoadState.Ready
                         }
+                        consumePendingUnityShow(placement)
                     }
                 }
 
@@ -287,9 +343,11 @@ class UnifiedAdsManager(
                     runOnMain {
                         if (lastUnityRewardedPlacement != placement) return@runOnMain
                         _unityRewardedReady.value = false
+                        val detail = message ?: error?.name ?: "Unity rewarded load failed"
                         if (activeRewardedNetwork == AdNetworkType.UNITY) {
-                            _rewardedState.value = AdLoadState.Failed(message ?: error?.name ?: "Unity rewarded load failed")
+                            _rewardedState.value = AdLoadState.Failed(detail)
                         }
+                        failPendingUnityShow(detail)
                     }
                 }
             }
@@ -363,14 +421,54 @@ class UnifiedAdsManager(
         }
 
         val placement = settings.unityRewardedPlacement.trim().ifBlank { DEFAULT_UNITY_REWARDED_PLACEMENT }
-        if (!UnityAds.isInitialized || !_unityRewardedReady.value || lastUnityRewardedPlacement != placement) {
-            val msg = "Unity Rewarded Ad is loading. Please try again in a moment."
-            _adShowPhase.value = AdShowPhase.Failed(msg)
-            loadRewardedAd(settings, forceReload = true)
-            onFailedToShow(msg)
+        if (UnityAds.isInitialized && _unityRewardedReady.value && lastUnityRewardedPlacement == placement) {
+            cancelPendingRewardedShow()
+            presentUnityRewarded(
+                activity = activity,
+                userId = userId,
+                placement = placement,
+                onEarnedReward = onEarnedReward,
+                onDismissedWithoutReward = onDismissedWithoutReward,
+                onFailedToShow = onFailedToShow
+            )
             return
         }
 
+        // Auto-load & wait up to 12s instead of immediately failing
+        runOnMain {
+            pendingUnityShowTimeout?.let { mainHandler.removeCallbacks(it) }
+            pendingUnityShow = PendingUnityRewardedShow(
+                activityRef = java.lang.ref.WeakReference(activity),
+                userId = userId,
+                placement = placement,
+                onEarnedReward = onEarnedReward,
+                onDismissedWithoutReward = onDismissedWithoutReward,
+                onFailedToShow = onFailedToShow
+            )
+            val timeoutRunnable = Runnable {
+                if (pendingUnityShow != null) {
+                    failPendingUnityShow("Unity Rewarded Ad took too long to load. Please retry.")
+                }
+            }
+            pendingUnityShowTimeout = timeoutRunnable
+            mainHandler.postDelayed(timeoutRunnable, 12_000L)
+            loadRewardedAd(settings, forceReload = true)
+        }
+    }
+
+    private fun presentUnityRewarded(
+        activity: Activity,
+        userId: String,
+        placement: String,
+        onEarnedReward: (network: AdNetworkType, resolvedUnitId: String, claimId: String) -> Unit,
+        onDismissedWithoutReward: () -> Unit,
+        onFailedToShow: (String) -> Unit
+    ) {
+        if (activity.isFinishing || activity.isDestroyed) {
+            _adShowPhase.value = AdShowPhase.Failed("Unable to open ad while screen is closing.")
+            onFailedToShow("Unable to open ad while screen is closing.")
+            return
+        }
         val dateKey = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
         val claimId = "ad_unity_${userId}_${dateKey}_${UUID.randomUUID().toString().replace("-", "").take(10)}"
         val completedGuard = AtomicBoolean(false)

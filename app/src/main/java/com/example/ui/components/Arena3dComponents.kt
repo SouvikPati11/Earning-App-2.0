@@ -336,68 +336,78 @@ fun Tactile3dButton(
     }
     val shape = RoundedCornerShape(cornerRadius)
 
-    Box(
+    androidx.compose.ui.layout.Layout(
         modifier = modifier
-            .height(height + depth)
             .clickable(
                 interactionSource = interaction,
                 indication = null,
                 enabled = enabled && !isLoading,
                 role = Role.Button,
                 onClick = onClick
+            ),
+        content = {
+            // 0: Base Skirt
+            Box(
+                modifier = Modifier
+                    .clip(shape)
+                    .background(effectiveSkirt)
             )
-    ) {
-        // Base Skirt
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(height)
-                .align(Alignment.BottomCenter)
-                .clip(shape)
-                .background(effectiveSkirt)
-        )
-        // Top Pressable Cap
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(height)
-                .offset(y = if (motionEnabled) pressOffset else 0.dp)
-                .clip(shape)
-                .background(effectiveContainer),
-            contentAlignment = Alignment.Center
-        ) {
-            CompositionLocalProvider(LocalContentColor provides effectiveContent) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center,
-                    modifier = Modifier.padding(horizontal = 16.dp)
-                ) {
-                    if (isLoading) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
-                            strokeWidth = 2.2.dp,
-                            color = effectiveContent
+            // 1: Top Pressable Cap
+            Box(
+                modifier = Modifier
+                    .clip(shape)
+                    .background(effectiveContainer),
+                contentAlignment = Alignment.Center
+            ) {
+                CompositionLocalProvider(LocalContentColor provides effectiveContent) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                        modifier = Modifier.padding(horizontal = 16.dp)
+                    ) {
+                        if (isLoading) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.2.dp,
+                                color = effectiveContent
+                            )
+                            Spacer(Modifier.width(8.dp))
+                        } else if (icon != null) {
+                            Icon(
+                                imageVector = icon,
+                                contentDescription = null,
+                                tint = effectiveContent,
+                                modifier = Modifier.size(19.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                        }
+                        Text(
+                            text = text,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = effectiveContent,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
-                        Spacer(Modifier.width(8.dp))
-                    } else if (icon != null) {
-                        Icon(
-                            imageVector = icon,
-                            contentDescription = null,
-                            tint = effectiveContent,
-                            modifier = Modifier.size(19.dp)
-                        )
-                        Spacer(Modifier.width(8.dp))
                     }
-                    Text(
-                        text = text,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = effectiveContent,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
                 }
             }
+        }
+    ) { measurables, constraints ->
+        val capHeightPx = height.roundToPx()
+        val depthPx = depth.roundToPx()
+        val pressPx = if (motionEnabled) pressOffset.roundToPx() else 0
+        val capConstraints = constraints.copy(
+            minHeight = capHeightPx,
+            maxHeight = capHeightPx
+        )
+        val capPlaceable = measurables[1].measure(capConstraints)
+        val skirtPlaceable = measurables[0].measure(
+            androidx.compose.ui.unit.Constraints.fixed(capPlaceable.width, capHeightPx)
+        )
+        layout(capPlaceable.width, capHeightPx + depthPx) {
+            skirtPlaceable.placeRelative(0, depthPx)
+            capPlaceable.placeRelative(0, pressPx)
         }
     }
 }
@@ -451,65 +461,77 @@ fun Arena3dSecondaryButton(
         MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
     }
 
-    Box(
+    androidx.compose.ui.layout.Layout(
         modifier = modifier
             .defaultMinSize(minHeight = 48.dp)
-            .height(height + depth)
             .clickable(
                 interactionSource = interaction,
                 indication = null,
                 enabled = enabled,
                 role = Role.Button,
                 onClick = onClick
+            ),
+        content = {
+            // 0: Base Skirt
+            Box(
+                modifier = Modifier
+                    .clip(shape)
+                    .background(skirtBg)
             )
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(height)
-                .align(Alignment.BottomCenter)
-                .clip(shape)
-                .background(skirtBg)
-        )
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(height)
-                .offset(y = if (motionEnabled) pressOffset else 0.dp)
-                .clip(shape)
-                .background(resolvedContainer)
-                .border(
-                    width = 1.15.dp,
-                    color = if (enabled) resolvedAccent.copy(alpha = 0.52f) else MaterialTheme.colorScheme.outline,
-                    shape = shape
-                ),
-            contentAlignment = Alignment.Center
-        ) {
-            CompositionLocalProvider(LocalContentColor provides effectiveContent) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center,
-                    modifier = Modifier.padding(horizontal = 14.dp)
-                ) {
-                    if (icon != null) {
-                        Icon(
-                            imageVector = icon,
-                            contentDescription = null,
-                            tint = effectiveContent,
-                            modifier = Modifier.size(18.dp)
+            // 1: Top Cap
+            Box(
+                modifier = Modifier
+                    .clip(shape)
+                    .background(resolvedContainer)
+                    .border(
+                        width = 1.15.dp,
+                        color = if (enabled) resolvedAccent.copy(alpha = 0.52f) else MaterialTheme.colorScheme.outline,
+                        shape = shape
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                CompositionLocalProvider(LocalContentColor provides effectiveContent) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                        modifier = Modifier.padding(horizontal = 14.dp)
+                    ) {
+                        if (icon != null) {
+                            Icon(
+                                imageVector = icon,
+                                contentDescription = null,
+                                tint = effectiveContent,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(7.dp))
+                        }
+                        Text(
+                            text = text,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = effectiveContent,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
-                        Spacer(Modifier.width(7.dp))
                     }
-                    Text(
-                        text = text,
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Bold,
-                        color = effectiveContent,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
                 }
             }
+        }
+    ) { measurables, constraints ->
+        val capHeightPx = height.roundToPx()
+        val depthPx = depth.roundToPx()
+        val pressPx = if (motionEnabled) pressOffset.roundToPx() else 0
+        val capConstraints = constraints.copy(
+            minHeight = capHeightPx,
+            maxHeight = capHeightPx
+        )
+        val capPlaceable = measurables[1].measure(capConstraints)
+        val skirtPlaceable = measurables[0].measure(
+            androidx.compose.ui.unit.Constraints.fixed(capPlaceable.width, capHeightPx)
+        )
+        layout(capPlaceable.width, capHeightPx + depthPx) {
+            skirtPlaceable.placeRelative(0, depthPx)
+            capPlaceable.placeRelative(0, pressPx)
         }
     }
 }

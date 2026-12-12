@@ -19,6 +19,7 @@ import com.example.data.model.GameContestsPayload
 import com.example.data.model.LudoRoom
 import com.example.data.model.LudoSettingsPayload
 import com.example.data.model.MiniGamesConfigPayload
+import com.example.data.model.HtmlGameConfig
 import com.example.data.model.QuizConfigPayload
 import com.example.data.model.ReferralRecord
 import com.example.data.model.ReferralSettingsPayload
@@ -158,6 +159,10 @@ class AdminViewModel(
         .catch { unwrapFirestoreError(it); emit(QuizConfigPayload()) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), QuizConfigPayload())
 
+    val htmlGames: StateFlow<List<HtmlGameConfig>> = repo.observeHtmlGames()
+        .catch { unwrapFirestoreError(it); emit(emptyList()) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
     fun observeUserTransactions(userId: String): Flow<List<WalletTransaction>> =
         repo.observeUserTransactions(userId)
             .catch { unwrapFirestoreError(it); emit(emptyList()) }
@@ -281,6 +286,19 @@ class AdminViewModel(
         repo.saveQuizConfig(payload)
             .onSuccess { _adminEvents.tryEmit("Quiz categories & questions saved.") }
             .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Quiz save failed.") }
+    }
+
+    fun saveHtmlGame(game: HtmlGameConfig, onResult: (Result<Unit>) -> Unit = {}) = viewModelScope.launch {
+        val res = repo.saveHtmlGame(game)
+        res.onSuccess { _adminEvents.tryEmit("HTML game saved: ${game.title.trim()}") }
+            .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "HTML game save failed.") }
+        onResult(res)
+    }
+
+    fun deleteHtmlGame(game: HtmlGameConfig) = viewModelScope.launch {
+        repo.deleteHtmlGame(game.id, game.title)
+            .onSuccess { _adminEvents.tryEmit("HTML game deleted.") }
+            .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Delete failed.") }
     }
 
     fun adjustGamePoints(userId: String, amountGp: Long, isCredit: Boolean, reason: String) =

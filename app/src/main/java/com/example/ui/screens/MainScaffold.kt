@@ -171,6 +171,7 @@ fun AuthenticatedAppScaffold(
     val gameContests by mainViewModel.gameContests.collectAsState()
     val miniGamesConfig by mainViewModel.miniGamesConfig.collectAsState()
     val quizConfig by mainViewModel.quizConfig.collectAsState()
+    val htmlGames by mainViewModel.htmlGames.collectAsState()
     val referralSettings by mainViewModel.referralSettings.collectAsState()
     val myReferrals by mainViewModel.myReferrals.collectAsState()
     val myReferralPayouts by mainViewModel.myReferralPayouts.collectAsState()
@@ -738,6 +739,7 @@ fun AuthenticatedAppScaffold(
                                     bcpBalance = wallet.totalBalance,
                                     matchHistory = matchHistory,
                                     miniGamesConfig = miniGamesConfig,
+                                    htmlGames = htmlGames,
                                     localLudo = localLudo,
                                     adsGloballyEnabled = appConfig.adsEnabled,
                                     adMobSettings = adMobSettings,

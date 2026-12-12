@@ -273,6 +273,11 @@ class MainViewModel(
             .catch { unwrapFirestoreError(it); emit(QuizConfigPayload()) }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_MS), QuizConfigPayload())
 
+    val htmlGames: StateFlow<List<com.example.data.model.HtmlGameConfig>> =
+        earningRepo.observeHtmlGames()
+            .catch { unwrapFirestoreError(it); emit(emptyList()) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_MS), emptyList())
+
     val ludoSettings: StateFlow<LudoSettingsPayload> =
         ludoRepo.observeLudoSettings()
             .catch { unwrapFirestoreError(it); emit(LudoSettingsPayload()) }
@@ -624,7 +629,13 @@ class MainViewModel(
             onResult(Result.failure(err))
             return@launch
         }
-        val rule = miniGamesConfig.value.ruleFor(gameKey)
+        val rule = if (gameKey.startsWith("html_")) {
+            val htmlId = gameKey.removePrefix("html_")
+            htmlGames.value.firstOrNull { it.id == htmlId }?.toMiniGameRule()
+                ?: miniGamesConfig.value.ruleFor(gameKey)
+        } else {
+            miniGamesConfig.value.ruleFor(gameKey)
+        }
         val lockKey = "mg_${gameKey}_$sessionId"
         if (!acquireActionLock(lockKey)) return@launch
         try {
