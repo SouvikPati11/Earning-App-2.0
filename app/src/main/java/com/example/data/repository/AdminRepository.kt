@@ -88,12 +88,14 @@ class AdminRepository(
                 .associateBy { it.userId.ifBlank { it.id } }
         }
 
-    fun observeRecentTransactions(limit: Int = 150): Flow<List<WalletTransaction>> =
+    fun observeAllTransactions(): Flow<List<WalletTransaction>> =
         db.collection("transactions").snapshots().map { snap ->
             snap.toObjects(WalletTransaction::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                 .sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
-                .take(limit)
         }
+
+    fun observeRecentTransactions(limit: Int = 150): Flow<List<WalletTransaction>> =
+        observeAllTransactions().map { it.take(limit) }
 
     fun observeUserTransactions(userId: String): Flow<List<WalletTransaction>> =
         db.collection("transactions")

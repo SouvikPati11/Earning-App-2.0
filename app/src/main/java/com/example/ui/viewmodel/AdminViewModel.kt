@@ -67,6 +67,10 @@ class AdminViewModel(
         .catch { unwrapFirestoreError(it); emit(emptyMap()) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyMap())
 
+    val allTransactions: StateFlow<List<WalletTransaction>> = repo.observeAllTransactions()
+        .catch { unwrapFirestoreError(it); emit(emptyList()) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
     val recentTransactions: StateFlow<List<WalletTransaction>> = repo.observeRecentTransactions()
         .catch { unwrapFirestoreError(it); emit(emptyList()) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())

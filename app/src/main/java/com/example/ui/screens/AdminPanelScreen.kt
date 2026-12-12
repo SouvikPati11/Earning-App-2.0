@@ -70,6 +70,8 @@ import com.example.data.model.TransactionSource
 import com.example.data.model.UserProfile
 import com.example.data.model.WithdrawalSettingsPayload
 import com.example.data.model.WithdrawalStatus
+import com.example.domain.AdminDateFilter
+import com.example.domain.AdminStatsCalculator
 import com.example.ui.components.Arena3dCard
 import com.example.ui.components.Arena3dCompactButton
 import com.example.ui.components.Arena3dIconBadge
@@ -116,9 +118,11 @@ fun AdminPanelScreen(
     BackHandler { onBack() }
 
     var selectedTab by remember { mutableStateOf(AdminTab.OVERVIEW) }
+    var selectedDateFilter by remember { mutableStateOf(AdminDateFilter.LIFETIME) }
 
     val users by adminViewModel.users.collectAsState()
     val wallets by adminViewModel.wallets.collectAsState()
+    val allTransactions by adminViewModel.allTransactions.collectAsState()
     val recentTransactions by adminViewModel.recentTransactions.collectAsState()
     val tasks by adminViewModel.tasks.collectAsState()
     val submissions by adminViewModel.submissions.collectAsState()
@@ -148,6 +152,16 @@ fun AdminPanelScreen(
     var editingTask by remember { mutableStateOf<EarningTask?>(null) }
     var deleteTaskConfirm by remember { mutableStateOf<EarningTask?>(null) }
     var showGlobalLedger by remember { mutableStateOf(false) }
+
+    val overviewStats = remember(selectedDateFilter, users, wallets, withdrawals, allTransactions) {
+        AdminStatsCalculator.compute(
+            filter = selectedDateFilter,
+            users = users,
+            wallets = wallets,
+            withdrawals = withdrawals,
+            transactions = allTransactions
+        )
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -205,54 +219,90 @@ fun AdminPanelScreen(
 
         when (selectedTab) {
             AdminTab.OVERVIEW -> {
-                val activeUsers = users.count { it.accountStatus == AccountStatus.ACTIVE.name }
-                val circulating = wallets.values.sumOf { it.totalBalance }
+                val stats = overviewStats
                 val totalEligible = wallets.values.sumOf { it.eligibleBalance }
                 val totalAdBcp = wallets.values.sumOf { it.nonCashableBalance }
                 val totalPending = wallets.values.sumOf { it.pendingReserved }
                 val approvedTasks = submissions.count { it.status == SubmissionStatus.APPROVED.name }
                 val pendingSubs = submissions.count { it.status == SubmissionStatus.PENDING.name }
-                val pendingWithdrawals = withdrawals.count {
-                    it.status in listOf(
-                        WithdrawalStatus.REQUESTED.name,
-                        WithdrawalStatus.PENDING.name,
-                        WithdrawalStatus.UNDER_REVIEW.name,
-                        WithdrawalStatus.APPROVED.name
-                    )
-                }
-                val paidWithdrawals = withdrawals.count { it.status == WithdrawalStatus.PAID.name }
-                val adTxList = recentTransactions.filter {
-                    it.source == TransactionSource.ADMOB_REWARD.name ||
-                        it.source == TransactionSource.UNITY_AD_REWARD.name ||
-                        it.source == TransactionSource.WINNER_AD_BONUS.name
-                }
                 val activeContestsCount = gameContests.contests.count { it.enabled }
 
                 item {
-                    AdminEconomyOverviewCanvasCard(
-                        totalEligibleBcp = totalEligible,
-                        totalNonCashableBcp = totalAdBcp,
-                        totalPendingReservedBcp = totalPending,
-                        totalReferrals = allReferrals.size,
-                        activeContestsCount = activeContestsCount
-                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SectionHeader(
+                            title = "Overview Statistics",
+                            subtitle = "Filter: ${selectedDateFilter.subtitle}"
+                        )
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(AdminDateFilter.entries) { filter ->
+                                Arena3dPillTab(
+                                    selected = selectedDateFilter == filter,
+                                    label = filter.label,
+                                    onClick = { selectedDateFilter = filter },
+                                    modifier = Modifier.testTag("admin_date_filter_${filter.name.lowercase()}")
+                                )
+                            }
+                        }
+                    }
                 }
 
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                             AdminMetricCard(
-                                title = "Users (Active)",
-                                value = "${users.size} ($activeUsers)",
+                                title = if (selectedDateFilter == AdminDateFilter.LIFETIME) "Total Users" else "New Users",
+                                value = "${stats.totalUsers}",
                                 icon = Icons.Filled.People,
                                 accent = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("admin_stat_total_users")
                             )
                             AdminMetricCard(
-                                title = "Circulating BCP",
-                                value = formatBcp(circulating),
+                                title = "Total BCP Available",
+                                value = formatBcp(stats.totalBcpAvailable),
                                 icon = Icons.Filled.AccountBalanceWallet,
                                 accent = EmeraldPrimary,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("admin_stat_bcp_available")
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                            AdminMetricCard(
+                                title = "Total BCP Withdrawn",
+                                value = formatBcp(stats.totalBcpWithdrawn),
+                                icon = Icons.Filled.Payments,
+                                accent = IndigoAccent,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("admin_stat_bcp_withdrawn")
+                            )
+                            AdminMetricCard(
+                                title = "Total Withdrawals",
+                                value = "${stats.totalWithdrawals} (${stats.paidWithdrawals} paid)",
+                                icon = Icons.Filled.ReceiptLong,
+                                accent = GoldAccent,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("admin_stat_total_withdrawals")
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                            AdminMetricCard(
+                                title = "Reward Ads Watched",
+                                value = "${stats.totalRewardAdsWatched}",
+                                icon = Icons.Filled.PlayCircle,
+                                accent = IndigoAccent,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("admin_stat_reward_ads_watched")
+                            )
+                            AdminMetricCard(
+                                title = "Ads BCP Credited",
+                                value = "+${formatBcp(stats.totalRewardAdsBcp)}",
+                                icon = Icons.Filled.AutoAwesome,
+                                accent = GamePointsTeal,
                                 modifier = Modifier.weight(1f)
                             )
                         }
@@ -265,22 +315,6 @@ fun AdminPanelScreen(
                                 modifier = Modifier.weight(1f)
                             )
                             AdminMetricCard(
-                                title = "Payouts (Open/Paid)",
-                                value = "$pendingWithdrawals / $paidWithdrawals",
-                                icon = Icons.Filled.Payments,
-                                accent = IndigoAccent,
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                            AdminMetricCard(
-                                title = "Ad Rewards (Recent)",
-                                value = "${adTxList.size} (+${formatBcp(adTxList.sumOf { it.amount })})",
-                                icon = Icons.Filled.PlayCircle,
-                                accent = IndigoAccent,
-                                modifier = Modifier.weight(1f)
-                            )
-                            AdminMetricCard(
                                 title = "Rooms / Open Tickets",
                                 value = "${ludoRooms.size} / ${supportRequests.count { it.status != "RESOLVED" }}",
                                 icon = Icons.Filled.SportsEsports,
@@ -289,6 +323,16 @@ fun AdminPanelScreen(
                             )
                         }
                     }
+                }
+
+                item {
+                    AdminEconomyOverviewCanvasCard(
+                        totalEligibleBcp = totalEligible,
+                        totalNonCashableBcp = totalAdBcp,
+                        totalPendingReservedBcp = totalPending,
+                        totalReferrals = allReferrals.size,
+                        activeContestsCount = activeContestsCount
+                    )
                 }
 
                 item {
@@ -328,21 +372,26 @@ fun AdminPanelScreen(
                     }
                 }
 
-                item { SectionHeader(title = "Immutable Audit Trail", subtitle = "Every admin change is logged") }
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            SectionHeader(
+                                title = "Immutable Audit Trail",
+                                subtitle = "Read-only history of admin actions"
+                            )
+                        }
+                        ImmutableAuditBadge(modifier = Modifier.testTag("admin_audit_immutable_badge"))
+                    }
+                }
                 if (auditLogs.isEmpty()) {
                     item { EmptyStateCard("No Audit Events", "Admin wallet adjustments, payouts, and config edits appear here.") }
                 } else {
-                    items(auditLogs.take(20), key = { it.id }) { log ->
-                        Arena3dCard(accentColor = MaterialTheme.colorScheme.outline, contentPadding = PaddingValues(12.dp)) {
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text(log.action, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                                Text(formatTimestamp(log.createdAt), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                            Text("Target: ${log.targetType} / ${log.targetId.take(12)} • By ${log.actorEmail}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-                            if (log.reason.isNotBlank()) {
-                                Text("Reason: ${log.reason}", style = MaterialTheme.typography.bodyMedium)
-                            }
-                        }
+                    items(auditLogs.take(30), key = { it.id }) { log ->
+                        AuditTrailCard(log = log)
                     }
                 }
             }

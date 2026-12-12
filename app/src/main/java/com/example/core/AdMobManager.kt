@@ -354,13 +354,24 @@ class AdMobManager(private val context: Context) {
     fun showInterstitialIfReady(
         activity: Activity,
         configuredUnitId: String,
-        useTestIds: Boolean = false
+        useTestIds: Boolean = false,
+        onClosed: () -> Unit = {}
     ) {
+        val closedGuard = java.util.concurrent.atomic.AtomicBoolean(false)
+        val notifyClosed: () -> Unit = {
+            if (closedGuard.compareAndSet(false, true)) {
+                runOnMain { onClosed() }
+            }
+        }
         runOnMain {
-            if (activity.isFinishing || activity.isDestroyed) return@runOnMain
+            if (activity.isFinishing || activity.isDestroyed) {
+                notifyClosed()
+                return@runOnMain
+            }
             val unitId = resolveInterstitialUnitId(configuredUnitId, useTestIds)
             val ad = (if (loadedInterstitialUnitId == unitId) interstitialAd else null) ?: run {
                 loadInterstitialAd(configuredUnitId, useTestIds)
+                notifyClosed()
                 return@runOnMain
             }
             interstitialAd = null
@@ -369,6 +380,7 @@ class AdMobManager(private val context: Context) {
                     runOnMain {
                         interstitialAd = null
                         loadInterstitialAd(configuredUnitId, useTestIds)
+                        notifyClosed()
                     }
                 }
 
@@ -376,6 +388,7 @@ class AdMobManager(private val context: Context) {
                     runOnMain {
                         interstitialAd = null
                         loadInterstitialAd(configuredUnitId, useTestIds)
+                        notifyClosed()
                     }
                 }
             }
@@ -383,6 +396,7 @@ class AdMobManager(private val context: Context) {
                 ad.show(activity)
             } catch (_: Exception) {
                 interstitialAd = null
+                notifyClosed()
             }
         }
     }

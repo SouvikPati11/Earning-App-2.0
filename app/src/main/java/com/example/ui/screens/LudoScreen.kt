@@ -59,6 +59,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.core.ArenaBannerAdSlot
 import com.example.core.UnifiedAdsManager
 import com.example.core.findActivity
 import com.example.data.model.AdMobSettingsPayload
@@ -105,8 +106,8 @@ import com.example.ui.theme.WalletNavyStart
 import com.example.ui.viewmodel.LocalLudoState
 
 private enum class LudoTab(val label: String) {
-    CONTESTS("Ludo Contests"),
     SKILL_GAMES("Skill Games"),
+    CONTESTS("Ludo Contests"),
     HISTORY("Match History")
 }
 
@@ -139,7 +140,7 @@ fun LudoScreen(
     onShowMessage: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
-    var selectedTab by remember { mutableStateOf(LudoTab.CONTESTS) }
+    var selectedTab by remember { mutableStateOf(LudoTab.SKILL_GAMES) }
     var selectedContestRules by remember { mutableStateOf<GameContestConfig?>(null) }
     var activeMiniGameKey by remember { mutableStateOf<String?>(null) }
     var activeHtmlGame by remember { mutableStateOf<HtmlGameConfig?>(null) }
@@ -162,14 +163,17 @@ fun LudoScreen(
         if (!ludoEnabled || !rule.enabled) {
             onShowMessage("${rule.title} is currently disabled by Admin.")
         } else {
-            context.findActivity()?.let { act ->
-                unifiedAdsManager?.showInterstitialIfReady(
+            val act = context.findActivity()
+            if (act != null && unifiedAdsManager != null) {
+                unifiedAdsManager.showInterstitialIfReady(
                     activity = act,
                     settings = adMobSettings,
-                    placementEnabled = adsGloballyEnabled && adMobSettings.adsEnabled && rule.interstitialEnabled
+                    placementEnabled = adsGloballyEnabled && adMobSettings.adsEnabled && rule.interstitialEnabled,
+                    onClosed = { activeMiniGameKey = key }
                 )
+            } else {
+                activeMiniGameKey = key
             }
-            activeMiniGameKey = key
         }
     }
 
@@ -177,14 +181,17 @@ fun LudoScreen(
         if (!ludoEnabled || !game.enabled) {
             onShowMessage("${game.title} is currently disabled by Admin.")
         } else {
-            context.findActivity()?.let { act ->
-                unifiedAdsManager?.showInterstitialIfReady(
+            val act = context.findActivity()
+            if (act != null && unifiedAdsManager != null) {
+                unifiedAdsManager.showInterstitialIfReady(
                     activity = act,
                     settings = adMobSettings,
-                    placementEnabled = adsGloballyEnabled && adMobSettings.adsEnabled && game.interstitialEnabled
+                    placementEnabled = adsGloballyEnabled && adMobSettings.adsEnabled && game.interstitialEnabled,
+                    onClosed = { activeHtmlGame = game }
                 )
+            } else {
+                activeHtmlGame = game
             }
-            activeHtmlGame = game
         }
     }
 
@@ -193,6 +200,7 @@ fun LudoScreen(
         HtmlGameScreen(
             game = currentHtml,
             currentUserId = currentUserId,
+            availableBalanceBcp = bcpBalance,
             adsGloballyEnabled = adsGloballyEnabled,
             adMobSettings = adMobSettings,
             unifiedAdsManager = unifiedAdsManager,
@@ -210,6 +218,7 @@ fun LudoScreen(
             MiniGameKeys.TIC_TAC_TOE -> TicTacToeGameScreen(
                 rule = rule,
                 currentUserId = currentUserId,
+                availableBalanceBcp = bcpBalance,
                 adsGloballyEnabled = adsGloballyEnabled,
                 adMobSettings = adMobSettings,
                 unifiedAdsManager = unifiedAdsManager,
@@ -356,48 +365,6 @@ fun LudoScreen(
                             }
                         }
 
-                        if (userWon && !localLudo.isPassAndPlay && localLudo.winnerAdBonusBcp > 0L && adsGloballyEnabled && adMobSettings.adsEnabled) {
-                            Spacer(Modifier.height(12.dp))
-                            if (localLudo.winnerAdBonusClaimed) {
-                                StatusPill(
-                                    text = "WINNER AD BONUS CLAIMED (+${localLudo.winnerAdBonusBcp} BCP)",
-                                    containerColor = MaterialTheme.colorScheme.primaryContainer,
-                                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    modifier = Modifier.testTag("local_winner_bonus_claimed_pill")
-                                )
-                            } else {
-                                Tactile3dButton(
-                                    text = "Watch Ad for +${localLudo.winnerAdBonusBcp} Bonus BCP",
-                                    icon = Icons.Filled.OndemandVideo,
-                                    onClick = {
-                                        val act = context.findActivity()
-                                        if (act == null || unifiedAdsManager == null) {
-                                            onShowMessage("Ad player unavailable right now.")
-                                        } else {
-                                            unifiedAdsManager.showRewardedAd(
-                                                activity = act,
-                                                userId = currentUserId,
-                                                settings = adMobSettings,
-                                                onEarnedReward = { network, unitId, claimId ->
-                                                    onClaimLocalWinnerAdBonus(network, unitId, claimId)
-                                                },
-                                                onDismissedWithoutReward = {
-                                                    onShowMessage("Ad closed early — watch the complete video for Winner Bonus.")
-                                                },
-                                                onFailedToShow = { msg -> onShowMessage(msg) }
-                                            )
-                                        }
-                                    },
-                                    containerColor = GoldDeepLight,
-                                    skirtColor = GoldSkirt,
-                                    height = 46.dp,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("local_winner_ad_bonus_button")
-                                )
-                            }
-                        }
-
                         Spacer(Modifier.height(12.dp))
                         Arena3dSecondaryButton(
                             text = "Back to Game Lobby",
@@ -457,11 +424,14 @@ fun LudoScreen(
         return
     }
 
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
-    ) {
+    Column(modifier = Modifier.fillMaxSize()) {
+        LazyColumn(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
         // Game Hero Banner
         item {
             Box(
@@ -835,21 +805,6 @@ fun LudoScreen(
                                         )
                                     }
                                 }
-                                Surface(
-                                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Column(modifier = Modifier.padding(10.dp)) {
-                                        Text("Ad Bonus", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSecondaryContainer)
-                                        Text(
-                                            text = "+${contest.winnerAdBonusBcp} BCP",
-                                            style = MaterialTheme.typography.titleMedium,
-                                            fontWeight = FontWeight.Bold,
-                                            color = GoldDeepLight
-                                        )
-                                    }
-                                }
                             }
                             Spacer(Modifier.height(12.dp))
                             Tactile3dButton(
@@ -919,6 +874,18 @@ fun LudoScreen(
                 }
             }
         }
+        }
+        if (adsGloballyEnabled && adMobSettings.adsEnabled && adMobSettings.bannerEnabled && unifiedAdsManager != null) {
+            ArenaBannerAdSlot(
+                settings = adMobSettings,
+                unifiedAdsManager = unifiedAdsManager,
+                placementTag = "game_page_bottom_banner",
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 4.dp)
+                    .testTag("game_page_bottom_banner_ad")
+            )
+        }
     }
 
     selectedContestRules?.let { c ->
@@ -942,7 +909,7 @@ fun LudoScreen(
             Text(c.rules.ifBlank { "Bring all 4 tokens home first to win the contest prize." }, style = MaterialTheme.typography.bodyMedium)
             Spacer(Modifier.height(6.dp))
             Text(
-                text = "Entry: ${c.entryFeeBcp} BCP • Winner Prize: ${c.winningPrizeBcp} BCP • Optional Winner Ad Bonus: +${c.winnerAdBonusBcp} BCP",
+                text = "Entry: ${c.entryFeeBcp} BCP • Winner Prize: ${c.winningPrizeBcp} BCP",
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.primary
             )

@@ -66,6 +66,7 @@ import com.example.ui.components.Arena3dDialog
 import com.example.ui.components.Arena3dIconBadge
 import com.example.ui.components.Arena3dSecondaryButton
 import com.example.ui.components.EmptyStateCard
+import com.example.ui.components.RewardedAdClaimDialog
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.StatusPill
 import com.example.ui.components.Tactile3dButton
@@ -92,6 +93,7 @@ fun QuizGameScreen(
     rule: MiniGameRule,
     quizConfig: QuizConfigPayload,
     currentUserId: String,
+    availableBalanceBcp: Long? = null,
     adsGloballyEnabled: Boolean,
     adMobSettings: AdMobSettingsPayload,
     unifiedAdsManager: UnifiedAdsManager?,
@@ -559,164 +561,126 @@ fun QuizGameScreen(
             currentIndex += 1
         }
 
-        Arena3dDialog(
-            title = if (st.isCorrect) "Correct Answer!" else "Incorrect Answer",
-            subtitle = if (st.isCorrect) "Great job!" else "Correct answer: $correctOptionText",
-            icon = if (st.isCorrect) Icons.Filled.CheckCircle else Icons.Filled.Cancel,
-            accentColor = if (st.isCorrect) EmeraldPrimary else CoralDanger,
-            onDismissRequest = { if (!isClaiming && !isShowingAd) advanceQuestion() },
-            confirmContent = {
-                if (claimedBcp != null || rewardBcp <= 0L) {
-                    Tactile3dButton(
-                        text = if (currentIndex + 1 < activeQuestions.size) "Next Question" else "Finish Quiz",
-                        icon = Icons.AutoMirrored.Filled.ArrowForward,
-                        onClick = advanceQuestion,
-                        containerColor = MaterialTheme.colorScheme.primary,
-                        skirtColor = BrandBlueSkirt,
-                        height = 44.dp,
-                        modifier = Modifier
-                            .widthIn(min = 148.dp)
-                            .testTag("quiz_next_question_button")
-                    )
-                } else if (!rule.rewardedAdEnabled) {
-                    Tactile3dButton(
-                        text = if (isClaiming) "Claiming..." else "Claim +$rewardBcp",
-                        enabled = !isClaiming,
-                        isLoading = isClaiming,
-                        onClick = {
-                            if (isClaiming || claimedBcp != null) return@Tactile3dButton
-                            isClaiming = true
-                            notice = null
-                            onClaimQuestionReward(st.question.id, st.attemptId, st.isCorrect, null) { res ->
-                                isClaiming = false
-                                res.onSuccess {
-                                    claimedBcp = it
-                                    totalClaimedBcp += it.toInt()
-                                }.onFailure { notice = it.localizedMessage ?: "Failed to claim." }
-                            }
-                        },
-                        containerColor = EmeraldPrimary,
-                        skirtColor = EmeraldSkirt,
-                        height = 44.dp,
-                        modifier = Modifier
-                            .widthIn(min = 144.dp)
-                            .testTag("quiz_direct_claim_button")
-                    )
-                } else {
-                    Tactile3dButton(
-                        text = when {
-                            isClaiming -> "Verifying..."
-                            isShowingAd -> "Loading Ad..."
-                            else -> "Watch Ad +$rewardBcp"
-                        },
-                        icon = Icons.Filled.OndemandVideo,
-                        enabled = !isClaiming && !isShowingAd && adsReady,
-                        isLoading = isClaiming || isShowingAd,
-                        onClick = {
-                            if (isClaiming || isShowingAd || claimedBcp != null) return@Tactile3dButton
-                            val act = context.findActivity()
-                            if (act == null || unifiedAdsManager == null) {
-                                notice = "Ad player unavailable — 0 BCP credited."
-                                return@Tactile3dButton
-                            }
-                            isShowingAd = true
-                            notice = null
-                            unifiedAdsManager.showRewardedAd(
-                                activity = act,
-                                userId = currentUserId,
-                                settings = adMobSettings,
-                                onEarnedReward = { _, _, claimId ->
-                                    isShowingAd = false
-                                    isClaiming = true
-                                    onClaimQuestionReward(st.question.id, st.attemptId, st.isCorrect, claimId) { res ->
-                                        isClaiming = false
-                                        res.onSuccess { credited ->
-                                            claimedBcp = credited
-                                            totalClaimedBcp += credited.toInt()
-                                            notice = null
-                                        }.onFailure { err ->
-                                            notice = err.localizedMessage ?: "Could not verify reward."
-                                        }
-                                    }
-                                },
-                                onDismissedWithoutReward = {
-                                    isShowingAd = false
-                                    notice = "Ad closed early — 0 BCP credited. Watch full ad to claim."
-                                },
-                                onFailedToShow = { msg ->
-                                    isShowingAd = false
-                                    notice = "$msg (0 BCP credited)"
-                                }
-                            )
-                        },
-                        containerColor = GoldDeepLight,
-                        skirtColor = GoldSkirt,
-                        height = 46.dp,
-                        modifier = Modifier
-                            .widthIn(min = 156.dp)
-                            .testTag("quiz_watch_ad_claim_button")
-                    )
-                }
+        val isCredited = claimedBcp != null
+        val primaryText = when {
+            isCredited || rewardBcp <= 0L -> if (currentIndex + 1 < activeQuestions.size) "Next Question" else "Finish Quiz"
+            !rule.rewardedAdEnabled -> if (isClaiming) "Claiming..." else "Claim +$rewardBcp BCP"
+            isClaiming -> "Verifying Reward..."
+            isShowingAd -> "Showing Ad..."
+            else -> "Watch Ad to Claim +$rewardBcp BCP"
+        }
+        val primaryTag = when {
+            isCredited || rewardBcp <= 0L -> "quiz_next_question_button"
+            !rule.rewardedAdEnabled -> "quiz_direct_claim_button"
+            else -> "quiz_watch_ad_claim_button"
+        }
+        val primaryIcon = when {
+            isCredited || rewardBcp <= 0L -> Icons.AutoMirrored.Filled.ArrowForward
+            !rule.rewardedAdEnabled -> Icons.Filled.CheckCircle
+            else -> Icons.Filled.OndemandVideo
+        }
+
+        RewardedAdClaimDialog(
+            title = when {
+                isCredited -> "Reward Credited!"
+                st.isCorrect -> "Correct Answer!"
+                else -> "Answer Submitted"
             },
-            dismissContent = {
-                if (claimedBcp == null) {
-                    Arena3dSecondaryButton(
-                        text = "Skip",
-                        enabled = !isClaiming && !isShowingAd,
-                        onClick = advanceQuestion,
-                        modifier = Modifier
-                            .widthIn(min = 84.dp)
-                            .testTag("quiz_skip_reward_button")
-                    )
-                }
-            }
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = if (st.isCorrect) {
-                        "Your answer is right! Watch the Rewarded Ad to credit +$rewardBcp BCP."
-                    } else {
-                        "Not quite right, but you still earn +$rewardBcp BCP after watching the full Rewarded Ad."
-                    },
-                    style = MaterialTheme.typography.bodyMedium
-                )
-                if (claimedBcp != null) {
-                    StatusPill(
-                        text = "CREDITED +$claimedBcp BCP",
-                        containerColor = EmeraldPrimary.copy(alpha = 0.16f),
-                        contentColor = EmeraldPrimary,
-                        modifier = Modifier.testTag("quiz_claimed_pill")
-                    )
-                }
-                if (rule.rewardedAdEnabled && claimedBcp == null) {
-                    if (!adsReady) {
-                        Text(
-                            text = "Rewarded Ads are paused — 0 BCP can be claimed.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = CoralDanger
-                        )
-                    } else {
-                        Text(
-                            text = when (adLoadState) {
-                                AdLoadState.Ready -> "Ad ready — tap Watch Ad to claim."
-                                AdLoadState.Loading -> "Preparing Rewarded Ad..."
-                                is AdLoadState.Failed -> "Ad preload failed — tap Watch Ad to retry."
-                                AdLoadState.Idle -> "Tap Watch Ad to load & claim points."
+            subtitle = if (st.isCorrect) "Quiz Bonus" else "Answer: $correctOptionText",
+            rewardBcp = claimedBcp ?: rewardBcp,
+            availableBalanceBcp = availableBalanceBcp,
+            description = when {
+                isCredited -> "+${claimedBcp ?: rewardBcp} BCP has been added to your BCP Wallet."
+                st.isCorrect -> "Awesome job! Watch the full Rewarded Ad to unlock +$rewardBcp BCP."
+                else -> "Good try! You can still unlock +$rewardBcp BCP by watching the full Rewarded Ad."
+            },
+            icon = if (st.isCorrect) Icons.Filled.CheckCircle else Icons.Filled.Cancel,
+            accentColor = if (isCredited || st.isCorrect) EmeraldPrimary else CoralDanger,
+            primaryButtonText = primaryText,
+            primaryButtonTag = primaryTag,
+            primaryButtonEnabled = when {
+                isCredited || rewardBcp <= 0L -> true
+                !rule.rewardedAdEnabled -> !isClaiming
+                else -> !isClaiming && !isShowingAd && adsReady
+            },
+            primaryButtonLoading = isClaiming || isShowingAd,
+            primaryButtonColor = when {
+                isCredited || rewardBcp <= 0L -> MaterialTheme.colorScheme.primary
+                !rule.rewardedAdEnabled -> EmeraldPrimary
+                else -> GoldDeepLight
+            },
+            primaryButtonSkirt = when {
+                isCredited || rewardBcp <= 0L -> BrandBlueSkirt
+                !rule.rewardedAdEnabled -> EmeraldSkirt
+                else -> GoldSkirt
+            },
+            primaryButtonIcon = primaryIcon,
+            secondaryButtonText = if (!isCredited) "Skip" else null,
+            secondaryButtonTag = if (!isCredited) "quiz_skip_reward_button" else null,
+            secondaryButtonEnabled = !isClaiming && !isShowingAd,
+            isCredited = isCredited,
+            creditedText = "CREDITED TO WALLET",
+            creditedTag = "quiz_claimed_pill",
+            adLoadState = adLoadState,
+            adsReady = adsReady,
+            requireAdStatus = rule.rewardedAdEnabled && rewardBcp > 0L,
+            notice = notice,
+            onPrimaryClick = {
+                when {
+                    isCredited || rewardBcp <= 0L -> advanceQuestion()
+                    !rule.rewardedAdEnabled -> {
+                        if (isClaiming || claimedBcp != null) return@RewardedAdClaimDialog
+                        isClaiming = true
+                        notice = null
+                        onClaimQuestionReward(st.question.id, st.attemptId, st.isCorrect, null) { res ->
+                            isClaiming = false
+                            res.onSuccess {
+                                claimedBcp = it
+                                totalClaimedBcp += it.toInt()
+                            }.onFailure { notice = it.localizedMessage ?: "Failed to claim." }
+                        }
+                    }
+                    else -> {
+                        if (isClaiming || isShowingAd || claimedBcp != null) return@RewardedAdClaimDialog
+                        val act = context.findActivity()
+                        if (act == null || unifiedAdsManager == null) {
+                            notice = "Ad player unavailable — 0 BCP credited."
+                            return@RewardedAdClaimDialog
+                        }
+                        isShowingAd = true
+                        notice = null
+                        unifiedAdsManager.showRewardedAd(
+                            activity = act,
+                            userId = currentUserId,
+                            settings = adMobSettings,
+                            onEarnedReward = { _, _, claimId ->
+                                isShowingAd = false
+                                isClaiming = true
+                                onClaimQuestionReward(st.question.id, st.attemptId, st.isCorrect, claimId) { res ->
+                                    isClaiming = false
+                                    res.onSuccess { credited ->
+                                        claimedBcp = credited
+                                        totalClaimedBcp += credited.toInt()
+                                        notice = null
+                                    }.onFailure { err ->
+                                        notice = err.localizedMessage ?: "Could not verify reward."
+                                    }
+                                }
                             },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (adLoadState is AdLoadState.Ready) EmeraldPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+                            onDismissedWithoutReward = {
+                                isShowingAd = false
+                                notice = "Ad closed early — 0 BCP credited. Watch full ad to claim."
+                            },
+                            onFailedToShow = { msg ->
+                                isShowingAd = false
+                                notice = "$msg (0 BCP credited)"
+                            }
                         )
                     }
                 }
-                notice?.let { msg ->
-                    Text(
-                        text = msg,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = CoralDanger,
-                        fontWeight = FontWeight.Medium
-                    )
-                }
-            }
-        }
+            },
+            onSecondaryClick = if (!isCredited) advanceQuestion else null,
+            onDismissRequest = { if (!isClaiming && !isShowingAd) advanceQuestion() }
+        )
     }
 }

@@ -842,6 +842,18 @@ object MiniGamePolicy {
 }
 
 object HtmlGamePolicy {
+    fun normalizeGameUrl(rawUrl: String): String {
+        val trimmed = rawUrl.trim()
+        if (trimmed.isEmpty()) return ""
+        val lower = trimmed.lowercase()
+        return when {
+            lower.startsWith("https://") || lower.startsWith("http://") -> trimmed
+            lower.startsWith("javascript:") || lower.startsWith("file:") || lower.startsWith("data:") || lower.startsWith("content:") || lower.startsWith("intent:") -> trimmed
+            trimmed.contains('.') && !trimmed.contains(' ') -> "https://$trimmed"
+            else -> trimmed
+        }
+    }
+
     fun isValidHttpUrl(url: String): Boolean {
         val trimmed = url.trim()
         return trimmed.length in 8..500 &&

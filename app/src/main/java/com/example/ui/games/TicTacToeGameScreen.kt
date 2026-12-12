@@ -97,6 +97,7 @@ private fun pickCpuMove(board: List<String>): Int {
 fun TicTacToeGameScreen(
     rule: MiniGameRule,
     currentUserId: String,
+    availableBalanceBcp: Long? = null,
     adsGloballyEnabled: Boolean,
     adMobSettings: AdMobSettingsPayload,
     unifiedAdsManager: UnifiedAdsManager?,
@@ -299,6 +300,7 @@ fun TicTacToeGameScreen(
             resultHeadline = headline,
             resultDetail = detail,
             currentUserId = currentUserId,
+            availableBalanceBcp = availableBalanceBcp,
             adsGloballyEnabled = adsGloballyEnabled,
             adMobSettings = adMobSettings,
             unifiedAdsManager = unifiedAdsManager,

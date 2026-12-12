@@ -635,6 +635,7 @@ fun AuthenticatedAppScaffold(
                                 EarnScreen(
                                     initialTab = selectedEarnTab,
                                     currentUserId = currentUserId,
+                                    availableBalanceBcp = wallet.totalBalance,
                                     todayKey = today,
                                     appConfig = appConfig,
                                     cmsPage = cmsConfig.pages["earn"] ?: CmsPageConfig(),
@@ -768,6 +769,7 @@ fun AuthenticatedAppScaffold(
                                     rule = quizRule,
                                     quizConfig = quizConfig,
                                     currentUserId = currentUserId,
+                                    availableBalanceBcp = wallet.totalBalance,
                                     adsGloballyEnabled = appConfig.adsEnabled,
                                     adMobSettings = adMobSettings,
                                     unifiedAdsManager = activeAdsManager,

@@ -85,6 +85,7 @@ import com.example.ui.components.Arena3dPillTab
 import com.example.ui.components.Arena3dTextField
 import com.example.ui.components.BcpWalletHeroCard
 import com.example.ui.components.EmptyStateCard
+import com.example.ui.components.PaymentMethodLogo
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.StatusPill
 import com.example.ui.components.Tactile3dButton
@@ -656,11 +657,9 @@ private fun WithdrawalRequestForm(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Arena3dIconBadge(
-                                    icon = ruleIcon,
-                                    accent = cardAccent,
-                                    size = 30.dp,
-                                    iconSize = 16.dp
+                                PaymentMethodLogo(
+                                    method = ruleEnum,
+                                    size = 32.dp
                                 )
                                 Text(
                                     text = rule.displayName.ifBlank { rule.method },
@@ -1116,12 +1115,9 @@ private fun WithdrawalHistoryCard(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.weight(1f)
                 ) {
-                    Arena3dIconBadge(
-                        icon = methodIcon,
-                        accent = accentColor,
-                        contentDescription = methodTitle,
-                        size = 44.dp,
-                        iconSize = 21.dp
+                    PaymentMethodLogo(
+                        method = methodEnum,
+                        size = 44.dp
                     )
                     Spacer(Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {

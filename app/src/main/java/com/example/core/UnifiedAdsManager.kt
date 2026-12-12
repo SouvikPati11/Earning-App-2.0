@@ -523,14 +523,25 @@ class UnifiedAdsManager(
     fun showInterstitialIfReady(
         activity: Activity,
         settings: AdMobSettingsPayload,
-        placementEnabled: Boolean = settings.interstitialEnabled
+        placementEnabled: Boolean = settings.interstitialEnabled,
+        onClosed: () -> Unit = {}
     ) {
-        if (!settings.adsEnabled || !placementEnabled) return
+        val closedGuard = java.util.concurrent.atomic.AtomicBoolean(false)
+        val notifyClosed: () -> Unit = {
+            if (closedGuard.compareAndSet(false, true)) {
+                runOnMain { onClosed() }
+            }
+        }
+        if (!settings.adsEnabled || !placementEnabled) {
+            notifyClosed()
+            return
+        }
         when (settings.interstitialNetworkEnum()) {
             AdNetworkType.ADMOB -> adMobManager.showInterstitialIfReady(
                 activity = activity,
                 configuredUnitId = settings.interstitialUnitId,
-                useTestIds = settings.admobTestMode
+                useTestIds = settings.admobTestMode,
+                onClosed = notifyClosed
             )
             AdNetworkType.UNITY -> {
                 val placement = settings.unityInterstitialPlacement.trim().ifBlank { DEFAULT_UNITY_INTERSTITIAL_PLACEMENT }
@@ -538,6 +549,7 @@ class UnifiedAdsManager(
                     ensureUnityInitialized(settings.unityGameId, settings.unityTestMode) {
                         loadUnityInterstitial(placement, forceReload = true)
                     }
+                    notifyClosed()
                     return
                 }
                 UnityAds.show(
@@ -549,6 +561,7 @@ class UnifiedAdsManager(
                             runOnMain {
                                 _unityInterstitialReady.value = false
                                 loadUnityInterstitial(placement, forceReload = true)
+                                notifyClosed()
                             }
                         }
                         override fun onUnityAdsShowStart(id: String?) {}
@@ -557,6 +570,7 @@ class UnifiedAdsManager(
                             runOnMain {
                                 _unityInterstitialReady.value = false
                                 loadUnityInterstitial(placement, forceReload = true)
+                                notifyClosed()
                             }
                         }
                     }

@@ -1,6 +1,7 @@
 package com.example.ui.games
 
 import android.annotation.SuppressLint
+import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -40,6 +41,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.core.UnifiedAdsManager
 import com.example.data.model.AdMobSettingsPayload
 import com.example.data.model.AdNetworkType
@@ -60,6 +64,7 @@ import java.util.UUID
 fun HtmlGameScreen(
     game: HtmlGameConfig,
     currentUserId: String,
+    availableBalanceBcp: Long? = null,
     adsGloballyEnabled: Boolean,
     adMobSettings: AdMobSettingsPayload,
     unifiedAdsManager: UnifiedAdsManager?,
@@ -69,21 +74,46 @@ fun HtmlGameScreen(
     val rule = remember(game) { game.toMiniGameRule() }
     val hasTimeLimit = game.timeLimitSeconds > 0L
     val initialSeconds = game.timeLimitSeconds.coerceIn(0L, 3600L).toInt()
-    val urlValid = remember(game.gameUrl) { HtmlGamePolicy.isValidHttpUrl(game.gameUrl) }
+    val normalizedUrl = remember(game.gameUrl) { HtmlGamePolicy.normalizeGameUrl(game.gameUrl) }
+    val urlValid = remember(normalizedUrl) { HtmlGamePolicy.isValidHttpUrl(normalizedUrl) }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var isAppResumed by remember {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+    }
 
     var sessionId by remember(game.id) { mutableStateOf(UUID.randomUUID().toString().take(12)) }
     var timeLeftSeconds by remember(sessionId, initialSeconds) { mutableIntStateOf(initialSeconds) }
-    var elapsedSeconds by remember(sessionId) { mutableIntStateOf(0) }
     var showCompletionPopup by remember(sessionId) { mutableStateOf(false) }
     var completionReason by remember(sessionId) { mutableStateOf("Game Complete!") }
     var pageProgress by remember(sessionId) { mutableIntStateOf(0) }
     var loadError by remember(sessionId) { mutableStateOf<String?>(null) }
+    var activeGameUrl by remember(game.id, normalizedUrl) { mutableStateOf(normalizedUrl) }
+    var triedHttpsUpgrade by remember(game.id) { mutableStateOf(false) }
     var webViewRef by remember(game.id) { mutableStateOf<WebView?>(null) }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> {
+                    isAppResumed = true
+                    webViewRef?.onResume()
+                }
+                Lifecycle.Event.ON_PAUSE -> {
+                    isAppResumed = false
+                    webViewRef?.onPause()
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     val resetRound: () -> Unit = {
         sessionId = UUID.randomUUID().toString().take(12)
         loadError = null
-        webViewRef?.reload()
+        webViewRef?.loadUrl(activeGameUrl)
     }
 
     LaunchedEffect(adsGloballyEnabled, adMobSettings, rule.rewardedAdEnabled) {
@@ -92,18 +122,18 @@ fun HtmlGameScreen(
         }
     }
 
-    LaunchedEffect(sessionId, hasTimeLimit, initialSeconds, showCompletionPopup, urlValid) {
-        if (!urlValid || showCompletionPopup) return@LaunchedEffect
-        while (!showCompletionPopup) {
+    // Countdown timer runs ONLY while screen is resumed, URL is valid, and no load error occurred.
+    // Completion popup for timed games opens strictly when timer reaches 0.
+    LaunchedEffect(sessionId, hasTimeLimit, initialSeconds, showCompletionPopup, urlValid, isAppResumed, loadError) {
+        if (!hasTimeLimit || !urlValid || showCompletionPopup || !isAppResumed || loadError != null) return@LaunchedEffect
+        while (!showCompletionPopup && timeLeftSeconds > 0 && isAppResumed && loadError == null) {
             delay(1000L)
-            elapsedSeconds += 1
-            if (hasTimeLimit) {
-                timeLeftSeconds = (timeLeftSeconds - 1).coerceAtLeast(0)
-                if (timeLeftSeconds == 0) {
-                    completionReason = "Time's Up!"
-                    showCompletionPopup = true
-                    break
-                }
+            if (!isAppResumed || loadError != null) break
+            timeLeftSeconds = (timeLeftSeconds - 1).coerceAtLeast(0)
+            if (timeLeftSeconds == 0) {
+                completionReason = "Time's Up!"
+                showCompletionPopup = true
+                break
             }
         }
     }
@@ -112,6 +142,7 @@ fun HtmlGameScreen(
         onDispose {
             webViewRef?.let { wv ->
                 wv.stopLoading()
+                wv.loadUrl("about:blank")
                 wv.destroy()
             }
             webViewRef = null
@@ -126,10 +157,16 @@ fun HtmlGameScreen(
     ) {
         MiniGameTopHeader(
             title = rule.title,
-            subtitle = if (hasTimeLimit) "Play until timer ends to claim +${rule.rewardBcp} BCP" else "Play & tap Finish to claim +${rule.rewardBcp} BCP",
+            subtitle = if (hasTimeLimit) {
+                "Play until the timer completes to unlock +${rule.rewardBcp} BCP"
+            } else {
+                "Play & tap Finish when ready to unlock +${rule.rewardBcp} BCP"
+            },
             accentColor = MaterialTheme.colorScheme.primary,
             timeLeftSeconds = if (hasTimeLimit) timeLeftSeconds else null,
             hasTimeLimit = hasTimeLimit,
+            totalTimeSeconds = if (hasTimeLimit) initialSeconds else null,
+            isPaused = hasTimeLimit && (!isAppResumed || loadError != null) && !showCompletionPopup,
             scoreText = "Reward +${rule.rewardBcp} BCP",
             onExit = onExit
         )
@@ -192,7 +229,7 @@ fun HtmlGameScreen(
                             icon = Icons.Filled.Refresh,
                             onClick = {
                                 loadError = null
-                                webViewRef?.reload()
+                                webViewRef?.loadUrl(activeGameUrl)
                             },
                             modifier = Modifier.fillMaxWidth()
                         )
@@ -203,15 +240,31 @@ fun HtmlGameScreen(
                     modifier = Modifier.fillMaxSize(),
                     factory = { ctx ->
                         WebView(ctx).apply {
-                            settings.javaScriptEnabled = true
-                            settings.domStorageEnabled = true
-                            settings.loadWithOverviewMode = true
-                            settings.useWideViewPort = true
-                            settings.mediaPlaybackRequiresUserGesture = false
-                            settings.cacheMode = WebSettings.LOAD_DEFAULT
-                            settings.allowFileAccess = false
-                            settings.allowContentAccess = false
-                            settings.setSupportMultipleWindows(false)
+                            settings.apply {
+                                javaScriptEnabled = true
+                                domStorageEnabled = true
+                                @Suppress("DEPRECATION")
+                                databaseEnabled = true
+                                loadWithOverviewMode = true
+                                useWideViewPort = true
+                                mediaPlaybackRequiresUserGesture = false
+                                javaScriptCanOpenWindowsAutomatically = false
+                                mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                                cacheMode = WebSettings.LOAD_DEFAULT
+                                allowFileAccess = false
+                                allowContentAccess = false
+                                setSupportMultipleWindows(false)
+                                // Remove "; wv" token so HTML5 portals treat this as a standard mobile browser
+                                val defaultUa = userAgentString.orEmpty()
+                                if (defaultUa.contains("; wv")) {
+                                    userAgentString = defaultUa.replace("; wv", "")
+                                }
+                            }
+                            runCatching {
+                                CookieManager.getInstance().setAcceptCookie(true)
+                                CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                            }
+                            setLayerType(WebView.LAYER_TYPE_HARDWARE, null)
 
                             webChromeClient = object : WebChromeClient() {
                                 override fun onProgressChanged(view: WebView?, newProgress: Int) {
@@ -232,13 +285,33 @@ fun HtmlGameScreen(
                                     request: WebResourceRequest?,
                                     error: WebResourceError?
                                 ) {
-                                    if (request?.isForMainFrame == true) {
-                                        loadError = error?.description?.toString() ?: "Please check your internet connection."
+                                    if (request?.isForMainFrame != true) return
+                                    val code = error?.errorCode ?: 0
+                                    val desc = error?.description?.toString().orEmpty()
+                                    // Ignore benign cancellations triggered by redirects inside HTML5 games
+                                    if (desc.contains("ERR_ABORTED", ignoreCase = true) || code == ERROR_CONNECT && desc.isBlank()) {
+                                        return
+                                    }
+                                    // Automatically retry once with https:// if an http:// game is blocked by cleartext policy
+                                    if (desc.contains("ERR_CLEARTEXT_NOT_PERMITTED", ignoreCase = true) &&
+                                        activeGameUrl.startsWith("http://", ignoreCase = true) &&
+                                        !triedHttpsUpgrade
+                                    ) {
+                                        triedHttpsUpgrade = true
+                                        val upgraded = "https://" + activeGameUrl.removePrefix("http://")
+                                        activeGameUrl = upgraded
+                                        view?.loadUrl(upgraded)
+                                        return
+                                    }
+                                    loadError = if (desc.contains("ERR_CLEARTEXT_NOT_PERMITTED", ignoreCase = true)) {
+                                        "This game uses an insecure http:// link. Ask Admin to update it to https://."
+                                    } else {
+                                        desc.ifBlank { "Please check your internet connection." }
                                     }
                                 }
                             }
                             webViewRef = this
-                            loadUrl(game.gameUrl.trim())
+                            loadUrl(activeGameUrl)
                         }
                     },
                     update = { view ->
@@ -248,7 +321,9 @@ fun HtmlGameScreen(
             }
         }
 
-        if (!hasTimeLimit || elapsedSeconds >= 5) {
+        // Strict timer gating:
+        // Timed games MUST NOT show any Finish/Claim button or Rewarded Ad popup before timer reaches 0.
+        if (!hasTimeLimit) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -259,7 +334,7 @@ fun HtmlGameScreen(
                     icon = Icons.Filled.Refresh,
                     onClick = {
                         loadError = null
-                        webViewRef?.reload()
+                        webViewRef?.loadUrl(activeGameUrl)
                     },
                     height = 44.dp
                 )
@@ -285,12 +360,14 @@ fun HtmlGameScreen(
                 icon = Icons.Filled.Refresh,
                 onClick = {
                     loadError = null
-                    webViewRef?.reload()
+                    webViewRef?.loadUrl(activeGameUrl)
                 },
                 containerColor = MaterialTheme.colorScheme.primary,
                 skirtColor = BrandBlueSkirt,
-                height = 42.dp,
-                modifier = Modifier.fillMaxWidth()
+                height = 44.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("html_game_reload_button")
             )
         }
     }
@@ -307,6 +384,7 @@ fun HtmlGameScreen(
             resultHeadline = completionReason,
             resultDetail = detail,
             currentUserId = currentUserId,
+            availableBalanceBcp = availableBalanceBcp,
             adsGloballyEnabled = adsGloballyEnabled,
             adMobSettings = adMobSettings,
             unifiedAdsManager = unifiedAdsManager,

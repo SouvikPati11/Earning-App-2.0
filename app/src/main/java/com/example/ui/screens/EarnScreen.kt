@@ -113,6 +113,7 @@ import com.example.ui.components.Arena3dPageHeroHeader
 import com.example.ui.components.Arena3dPillTab
 import com.example.ui.components.Arena3dSecondaryButton
 import com.example.ui.components.ArenaFeedback
+import com.example.ui.components.RewardedAdClaimDialog
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.StatusPill
 import com.example.ui.components.Tactile3dButton
@@ -171,6 +172,7 @@ internal fun formatCountdown(millis: Long): String {
 fun EarnScreen(
     initialTab: EarnTab = EarnTab.CHECKIN,
     currentUserId: String,
+    availableBalanceBcp: Long? = null,
     todayKey: String,
     appConfig: AppConfigPayload,
     cmsPage: CmsPageConfig = CmsPageConfig(),
@@ -358,6 +360,7 @@ fun EarnScreen(
                 val cfg = rewardConfigs["scratch_card"]
                 ScratchCardModule(
                     todayKey = todayKey,
+                    availableBalanceBcp = availableBalanceBcp,
                     featureEnabled = appConfig.scratchEnabled && (cfg?.enabled ?: true),
                     isInFlight = ("scratch" in inFlightActions) || adPlaybackBusy,
                     requireAd = true,
@@ -405,6 +408,7 @@ fun EarnScreen(
                 val cfg = rewardConfigs["spin_wheel"]
                 SpinWheelModule(
                     todayKey = todayKey,
+                    availableBalanceBcp = availableBalanceBcp,
                     featureEnabled = appConfig.spinEnabled && (cfg?.enabled ?: true),
                     isInFlight = ("spin" in inFlightActions) || adPlaybackBusy,
                     requireAd = true,
@@ -452,6 +456,7 @@ fun EarnScreen(
             EarnTab.WATCH_AD -> item {
                 WatchAdModule(
                     todayKey = todayKey,
+                    availableBalanceBcp = availableBalanceBcp,
                     adsEnabled = adMobSettings.adsEnabled,
                     adMobSettings = adMobSettings,
                     adCooldownConfig = adCooldownConfig,
@@ -726,6 +731,7 @@ private data class ScratchStroke(val points: List<Offset>)
 @Composable
 private fun ScratchCardModule(
     todayKey: String,
+    availableBalanceBcp: Long? = null,
     featureEnabled: Boolean,
     isInFlight: Boolean,
     requireAd: Boolean,
@@ -1110,92 +1116,59 @@ private fun ScratchCardModule(
     if (showWinPopup && pendingRoundId != null) {
         val claimedAmount = revealedSession?.rewardBcp
         val alreadyClaimed = claimedAmount != null || (pendingRoundId in claimedRoundIds)
-        Arena3dDialog(
-            title = if (alreadyClaimed) "Reward Credited!" else "You Won +$pendingRewardBcp BCP!",
+        RewardedAdClaimDialog(
+            title = if (alreadyClaimed) "Reward Credited!" else "You Won!",
             subtitle = "Scratch Card",
+            rewardBcp = claimedAmount ?: pendingRewardBcp,
+            availableBalanceBcp = availableBalanceBcp,
+            description = if (alreadyClaimed) {
+                "+${claimedAmount ?: pendingRewardBcp} BCP has been added to your BCP Wallet."
+            } else {
+                "Watch the full Rewarded Ad to credit +$pendingRewardBcp BCP to your wallet. Skipping awards 0 BCP."
+            },
             icon = if (alreadyClaimed) Icons.Filled.CheckCircle else Icons.Filled.AutoAwesome,
             accentColor = if (alreadyClaimed) EmeraldPrimary else GoldDeepLight,
-            onDismissRequest = { if (!isInFlight && !claimStarted) showWinPopup = false },
-            confirmContent = {
+            primaryButtonText = when {
+                alreadyClaimed -> "Next Scratch Card"
+                isInFlight || claimStarted -> "Verifying Reward..."
+                adState is AdLoadState.Loading -> "Loading Ad..."
+                else -> "Watch Ad & Claim +$pendingRewardBcp BCP"
+            },
+            primaryButtonTag = if (alreadyClaimed) "scratch_popup_next_button" else "scratch_popup_watch_ad_button",
+            primaryButtonEnabled = if (alreadyClaimed) true else (!isInFlight && !claimStarted && adState !is AdLoadState.Loading),
+            primaryButtonLoading = !alreadyClaimed && (isInFlight || claimStarted || adState is AdLoadState.Loading),
+            primaryButtonColor = if (alreadyClaimed) EmeraldPrimary else GoldDeepLight,
+            primaryButtonSkirt = if (alreadyClaimed) EmeraldSkirt else GoldSkirt,
+            primaryButtonIcon = if (alreadyClaimed) Icons.Filled.CheckCircle else Icons.Filled.OndemandVideo,
+            secondaryButtonText = if (!alreadyClaimed) "Close" else null,
+            secondaryButtonTag = if (!alreadyClaimed) "scratch_popup_close_button" else null,
+            secondaryButtonEnabled = !isInFlight && !claimStarted,
+            isCredited = alreadyClaimed,
+            creditedText = "CREDITED TO WALLET",
+            adLoadState = adState,
+            adsReady = requireAd,
+            requireAdStatus = requireAd,
+            notice = popupNotice,
+            onPrimaryClick = {
                 if (alreadyClaimed) {
-                    Tactile3dButton(
-                        text = "Next Scratch Card",
-                        onClick = resetCardForNext,
-                        containerColor = EmeraldPrimary,
-                        skirtColor = EmeraldSkirt,
-                        height = 46.dp,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("scratch_popup_next_button")
-                    )
+                    resetCardForNext()
+                } else if (adState !is AdLoadState.Ready) {
+                    onReloadAd()
+                    popupNotice = "Loading rewarded ad... Tap again when ready."
                 } else {
-                    Tactile3dButton(
-                        text = when {
-                            isInFlight || claimStarted -> "Verifying..."
-                            adState is AdLoadState.Loading -> "Loading Ad..."
-                            else -> "Watch Ad & Claim +$pendingRewardBcp BCP"
-                        },
-                        icon = Icons.Filled.OndemandVideo,
-                        enabled = !isInFlight && !claimStarted && adState !is AdLoadState.Loading,
-                        isLoading = isInFlight || claimStarted || adState is AdLoadState.Loading,
-                        onClick = {
-                            if (adState !is AdLoadState.Ready) {
-                                onReloadAd()
-                                popupNotice = "Loading rewarded ad... Tap again when ready."
-                            } else {
-                                startClaimAfterScratch()
-                            }
-                        },
-                        containerColor = GoldDeepLight,
-                        skirtColor = GoldSkirt,
-                        height = 46.dp,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("scratch_popup_watch_ad_button")
-                    )
+                    startClaimAfterScratch()
                 }
             },
-            dismissContent = {
-                if (!alreadyClaimed) {
-                    Arena3dSecondaryButton(
-                        text = "Close",
-                        enabled = !isInFlight && !claimStarted,
-                        onClick = { showWinPopup = false },
-                        modifier = Modifier.testTag("scratch_popup_close_button")
-                    )
-                }
-            }
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (alreadyClaimed) {
-                    StatusPill(
-                        text = "CREDITED +${claimedAmount ?: pendingRewardBcp} BCP TO WALLET",
-                        containerColor = EmeraldPrimary.copy(alpha = 0.16f),
-                        contentColor = EmeraldPrimary
-                    )
-                } else {
-                    Text(
-                        text = "Watch the full Rewarded Ad to credit +$pendingRewardBcp BCP to your wallet. Skipping awards 0 BCP.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                popupNotice?.let { msg ->
-                    Text(
-                        text = msg,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = CoralDanger,
-                        fontWeight = FontWeight.Medium
-                    )
-                }
-            }
-        }
+            onSecondaryClick = if (!alreadyClaimed) ({ showWinPopup = false }) else null,
+            onDismissRequest = { if (!isInFlight && !claimStarted) showWinPopup = false }
+        )
     }
 }
 
 @Composable
 private fun SpinWheelModule(
     todayKey: String,
+    availableBalanceBcp: Long? = null,
     featureEnabled: Boolean,
     isInFlight: Boolean,
     requireAd: Boolean,
@@ -1519,96 +1492,61 @@ private fun SpinWheelModule(
     if (showWinPopup && pendingRoundId != null) {
         val roundId = pendingRoundId!!
         val alreadyClaimed = roundId in claimedRoundIds
-        Arena3dDialog(
-            title = if (alreadyClaimed) "Reward Credited!" else "You Won +$pendingWonBcp BCP!",
+        RewardedAdClaimDialog(
+            title = if (alreadyClaimed) "Reward Credited!" else "You Won!",
             subtitle = segments.getOrNull(pendingSpinSegmentIdx)?.label ?: "Spin Wheel",
+            rewardBcp = pendingWonBcp,
+            availableBalanceBcp = availableBalanceBcp,
+            description = if (alreadyClaimed) {
+                "+$pendingWonBcp BCP has been added to your BCP Wallet."
+            } else {
+                "Watch the full Rewarded Ad to credit +$pendingWonBcp BCP to your wallet. Skipping awards 0 BCP."
+            },
             icon = if (alreadyClaimed) Icons.Filled.CheckCircle else Icons.Filled.AutoAwesome,
             accentColor = if (alreadyClaimed) EmeraldPrimary else GoldDeepLight,
-            onDismissRequest = { if (!isInFlight && !claimStarted) showWinPopup = false },
-            confirmContent = {
+            primaryButtonText = when {
+                alreadyClaimed -> "Done"
+                isInFlight || claimStarted -> "Verifying Reward..."
+                adState is AdLoadState.Loading -> "Loading Ad..."
+                else -> "Watch Ad & Claim +$pendingWonBcp BCP"
+            },
+            primaryButtonTag = if (alreadyClaimed) "spin_popup_done_button" else "spin_popup_watch_ad_button",
+            primaryButtonEnabled = if (alreadyClaimed) true else (!isInFlight && !claimStarted && adState !is AdLoadState.Loading),
+            primaryButtonLoading = !alreadyClaimed && (isInFlight || claimStarted || adState is AdLoadState.Loading),
+            primaryButtonColor = if (alreadyClaimed) EmeraldPrimary else GoldDeepLight,
+            primaryButtonSkirt = if (alreadyClaimed) EmeraldSkirt else GoldSkirt,
+            primaryButtonIcon = if (alreadyClaimed) Icons.Filled.CheckCircle else Icons.Filled.OndemandVideo,
+            secondaryButtonText = if (!alreadyClaimed) "Close" else null,
+            secondaryButtonTag = if (!alreadyClaimed) "spin_popup_close_button" else null,
+            secondaryButtonEnabled = !isInFlight && !claimStarted,
+            isCredited = alreadyClaimed,
+            creditedText = "CREDITED TO WALLET",
+            adLoadState = adState,
+            adsReady = requireAd,
+            requireAdStatus = requireAd,
+            notice = popupNotice,
+            onPrimaryClick = {
                 if (alreadyClaimed) {
-                    Tactile3dButton(
-                        text = "Done",
-                        onClick = {
-                            showWinPopup = false
-                            pendingRoundId = null
-                            pendingSpinSegmentIdx = -1
-                        },
-                        containerColor = EmeraldPrimary,
-                        skirtColor = EmeraldSkirt,
-                        height = 46.dp,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("spin_popup_done_button")
-                    )
+                    showWinPopup = false
+                    pendingRoundId = null
+                    pendingSpinSegmentIdx = -1
+                } else if (adState !is AdLoadState.Ready) {
+                    onReloadAd()
+                    popupNotice = "Loading rewarded ad... Tap again when ready."
                 } else {
-                    Tactile3dButton(
-                        text = when {
-                            isInFlight || claimStarted -> "Verifying..."
-                            adState is AdLoadState.Loading -> "Loading Ad..."
-                            else -> "Watch Ad & Claim +$pendingWonBcp BCP"
-                        },
-                        icon = Icons.Filled.OndemandVideo,
-                        enabled = !isInFlight && !claimStarted && adState !is AdLoadState.Loading,
-                        isLoading = isInFlight || claimStarted || adState is AdLoadState.Loading,
-                        onClick = {
-                            if (adState !is AdLoadState.Ready) {
-                                onReloadAd()
-                                popupNotice = "Loading rewarded ad... Tap again when ready."
-                            } else {
-                                startClaimForCurrentSpin()
-                            }
-                        },
-                        containerColor = GoldDeepLight,
-                        skirtColor = GoldSkirt,
-                        height = 46.dp,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("spin_popup_watch_ad_button")
-                    )
+                    startClaimForCurrentSpin()
                 }
             },
-            dismissContent = {
-                if (!alreadyClaimed) {
-                    Arena3dSecondaryButton(
-                        text = "Close",
-                        enabled = !isInFlight && !claimStarted,
-                        onClick = { showWinPopup = false },
-                        modifier = Modifier.testTag("spin_popup_close_button")
-                    )
-                }
-            }
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (alreadyClaimed) {
-                    StatusPill(
-                        text = "CREDITED +$pendingWonBcp BCP TO WALLET",
-                        containerColor = EmeraldPrimary.copy(alpha = 0.16f),
-                        contentColor = EmeraldPrimary
-                    )
-                } else {
-                    Text(
-                        text = "Watch the full Rewarded Ad to credit +$pendingWonBcp BCP to your wallet. Skipping awards 0 BCP.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                popupNotice?.let { msg ->
-                    Text(
-                        text = msg,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = CoralDanger,
-                        fontWeight = FontWeight.Medium
-                    )
-                }
-            }
-        }
+            onSecondaryClick = if (!alreadyClaimed) ({ showWinPopup = false }) else null,
+            onDismissRequest = { if (!isInFlight && !claimStarted) showWinPopup = false }
+        )
     }
 }
 
 @Composable
 private fun WatchAdModule(
     todayKey: String,
+    availableBalanceBcp: Long? = null,
     adsEnabled: Boolean,
     adMobSettings: AdMobSettingsPayload,
     adCooldownConfig: AdCooldownConfigPayload,
@@ -1627,6 +1565,8 @@ private fun WatchAdModule(
     val lifetimeExhausted = totalLimit > 0 && watchRecords.size >= totalLimit
     val isVerifying = adVerificationState is AdRewardVerificationState.Verifying
     val inCooldown = cooldownSecondsRemaining > 0L
+    var showWatchAdPopup by remember { mutableStateOf(false) }
+    var popupWatchTriggered by remember { mutableStateOf(false) }
 
     val nextTierReward = AdCooldownPolicy.rewardBcpForAdNumber(
         adNumber = (todayCount + 1).toLong(),
@@ -1805,7 +1745,14 @@ private fun WatchAdModule(
                     adState is AdLoadState.Failed -> "Reload Ad"
                     else -> "Load Ad"
                 },
-                onClick = if (adState is AdLoadState.Ready) onWatchAd else onLoadAd,
+                onClick = {
+                    if (adState is AdLoadState.Ready) {
+                        popupWatchTriggered = false
+                        showWatchAdPopup = true
+                    } else {
+                        onLoadAd()
+                    }
+                },
                 enabled = adsEnabled && !lifetimeExhausted && todayCount < adMobSettings.dailyAdLimit && !inCooldown && !adBusy,
                 isLoading = adBusy,
                 containerColor = MaterialTheme.colorScheme.primary,
@@ -1839,5 +1786,83 @@ private fun WatchAdModule(
                 }
             }
         }
+    }
+
+    if (showWatchAdPopup) {
+        val popupCredited = popupWatchTriggered && adVerificationState is AdRewardVerificationState.Credited
+        val popupNotice = if (popupWatchTriggered) {
+            when (adVerificationState) {
+                is AdRewardVerificationState.Incomplete -> adVerificationState.reason
+                is AdRewardVerificationState.Failed -> adVerificationState.reason
+                else -> null
+            }
+        } else {
+            null
+        }
+        val popupReward = if (popupCredited) {
+            (adVerificationState as? AdRewardVerificationState.Credited)?.amountBcp ?: nextTierReward
+        } else {
+            nextTierReward
+        }
+        val adPlaying = adShowPhase is AdShowPhase.Playing || adShowPhase is AdShowPhase.Loading
+
+        RewardedAdClaimDialog(
+            title = if (popupCredited) "Reward Credited!" else "Watch Rewarded Ad",
+            subtitle = "Daily Watch Ad • $todayCount/${adMobSettings.dailyAdLimit}",
+            rewardBcp = popupReward,
+            availableBalanceBcp = availableBalanceBcp,
+            description = if (popupCredited) {
+                "+$popupReward BCP has been verified and credited to your wallet."
+            } else {
+                "Watch the full video ad to earn +$nextTierReward BCP instantly. Closing early awards 0 BCP."
+            },
+            icon = if (popupCredited) Icons.Filled.CheckCircle else Icons.Filled.OndemandVideo,
+            accentColor = if (popupCredited) EmeraldPrimary else GoldDeepLight,
+            primaryButtonText = when {
+                popupCredited -> "Done"
+                isVerifying -> "Verifying Reward..."
+                adPlaying -> "Showing Ad..."
+                adState is AdLoadState.Loading -> "Loading Ad..."
+                else -> "Watch Ad (+$nextTierReward BCP)"
+            },
+            primaryButtonTag = "watch_ad_popup_confirm_button",
+            primaryButtonEnabled = if (popupCredited) true else (adsEnabled && !inCooldown && !isVerifying && !adPlaying && adState !is AdLoadState.Loading),
+            primaryButtonLoading = !popupCredited && (isVerifying || adPlaying || adState is AdLoadState.Loading),
+            primaryButtonColor = if (popupCredited) EmeraldPrimary else GoldDeepLight,
+            primaryButtonSkirt = if (popupCredited) EmeraldSkirt else GoldSkirt,
+            primaryButtonIcon = if (popupCredited) Icons.Filled.CheckCircle else Icons.Filled.OndemandVideo,
+            secondaryButtonText = if (!popupCredited) "Cancel" else null,
+            secondaryButtonTag = if (!popupCredited) "watch_ad_popup_close_button" else null,
+            secondaryButtonEnabled = !isVerifying && !adPlaying,
+            isCredited = popupCredited,
+            creditedText = "CREDITED TO WALLET",
+            adLoadState = adState,
+            adsReady = adsEnabled,
+            requireAdStatus = true,
+            notice = popupNotice,
+            onPrimaryClick = {
+                when {
+                    popupCredited -> {
+                        showWatchAdPopup = false
+                        popupWatchTriggered = false
+                    }
+                    adState !is AdLoadState.Ready -> onLoadAd()
+                    else -> {
+                        popupWatchTriggered = true
+                        onWatchAd()
+                    }
+                }
+            },
+            onSecondaryClick = if (!popupCredited) ({
+                showWatchAdPopup = false
+                popupWatchTriggered = false
+            }) else null,
+            onDismissRequest = {
+                if (!isVerifying && !adPlaying) {
+                    showWatchAdPopup = false
+                    popupWatchTriggered = false
+                }
+            }
+        )
     }
 }
