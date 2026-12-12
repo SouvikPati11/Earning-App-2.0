@@ -91,9 +91,11 @@ import androidx.navigation.toRoute
 import com.example.core.AdMobManager
 import com.example.core.UiState
 import com.example.core.UnifiedAdsManager
+import com.example.core.findActivity
 import com.example.data.model.BcpWallet
 import com.example.data.model.CmsPageConfig
 import com.example.data.model.CustomCmsPage
+import com.example.data.model.MiniGameKeys
 import com.example.ui.components.Arena3dAtmosphericBackground
 import com.example.ui.components.Arena3dCard
 import com.example.ui.components.Arena3dCompactButton
@@ -104,6 +106,7 @@ import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.Tactile3dButton
 import com.example.ui.components.formatBcp
 import com.example.ui.components.rememberMotionEnabled
+import com.example.ui.games.QuizGameScreen
 import com.example.ui.navigation.AppRoute
 import com.example.ui.theme.AuthCardBorderLight
 import com.example.ui.theme.AuthRoyalBlue
@@ -311,6 +314,24 @@ fun AuthenticatedAppScaffold(
         }
     }
 
+    val quizRule = miniGamesConfig.ruleFor(MiniGameKeys.QUIZ)
+    val openQuizFromHome: () -> Unit = {
+        if (!quizRule.enabled) {
+            mainViewModel.emitMessage("${quizRule.title} is currently disabled by Admin.")
+        } else {
+            context.findActivity()?.let { act ->
+                activeAdsManager.showInterstitialIfReady(
+                    activity = act,
+                    settings = adMobSettings,
+                    placementEnabled = appConfig.adsEnabled && adMobSettings.adsEnabled && quizRule.interstitialEnabled
+                )
+            }
+            navController.navigate(AppRoute.Quiz) {
+                launchSingleTop = true
+            }
+        }
+    }
+
     val navigateDeepLink: (String) -> Unit = { routeStr ->
         when {
             routeStr.startsWith("ludo_room:") -> {
@@ -332,6 +353,7 @@ fun AuthenticatedAppScaffold(
             }
             routeStr == "tasks" -> navController.navigate(AppRoute.Tasks)
             routeStr == "referral" -> navController.navigate(AppRoute.Referral)
+            routeStr == "quiz" -> openQuizFromHome()
             routeStr == "earn" -> {
                 selectedEarnTab = EarnTab.CHECKIN
                 navigateTopLevel(AppRoute.Earn)
@@ -352,8 +374,9 @@ fun AuthenticatedAppScaffold(
 
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = backStackEntry?.destination
+    val isQuizRoute = currentDestination?.hasRoute<AppRoute.Quiz>() == true
     val showPrimaryChrome = currentDestination?.hasRoute<AppRoute.Admin>() != true
-    val showNavChrome = showPrimaryChrome && !localLudo.active && !isMiniGameActive
+    val showNavChrome = showPrimaryChrome && !localLudo.active && !isMiniGameActive && !isQuizRoute
 
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.3f
 
@@ -574,6 +597,8 @@ fun AuthenticatedAppScaffold(
                                     spinUsedToday = spinUsedToday,
                                     adsWatchedToday = adsWatchedToday,
                                     unreadNotifications = unreadCount,
+                                    quizRule = quizRule,
+                                    quizCategoryCount = quizConfig.categories.count { it.enabled },
                                     onNavigateEarnTab = { tab ->
                                         selectedEarnTab = tab
                                         navigateTopLevel(AppRoute.Earn)
@@ -586,6 +611,7 @@ fun AuthenticatedAppScaffold(
                                         navigateTopLevel(AppRoute.Wallet, resetWalletWithdraw = false)
                                     },
                                     onNavigateLudo = { navigateTopLevel(AppRoute.Ludo) },
+                                    onNavigateQuiz = openQuizFromHome,
                                     onNavigateWallet = {
                                         openWalletInWithdrawMode = false
                                         navigateTopLevel(AppRoute.Wallet)
@@ -712,7 +738,6 @@ fun AuthenticatedAppScaffold(
                                     bcpBalance = wallet.totalBalance,
                                     matchHistory = matchHistory,
                                     miniGamesConfig = miniGamesConfig,
-                                    quizConfig = quizConfig,
                                     localLudo = localLudo,
                                     adsGloballyEnabled = appConfig.adsEnabled,
                                     adMobSettings = adMobSettings,
@@ -731,11 +756,23 @@ fun AuthenticatedAppScaffold(
                                     onClaimMiniGameReward = { gameKey, sessionId, claimId, cb ->
                                         mainViewModel.claimMiniGameReward(gameKey, sessionId, claimId, cb)
                                     },
-                                    onClaimQuizQuestionReward = { questionId, attemptId, isCorrect, claimId, cb ->
-                                        mainViewModel.claimQuizQuestionReward(questionId, attemptId, isCorrect, claimId, cb)
-                                    },
                                     onMiniGameActiveChanged = { isMiniGameActive = it },
                                     onShowMessage = { msg -> mainViewModel.emitMessage(msg) }
+                                )
+                            }
+
+                            composable<AppRoute.Quiz> {
+                                QuizGameScreen(
+                                    rule = quizRule,
+                                    quizConfig = quizConfig,
+                                    currentUserId = currentUserId,
+                                    adsGloballyEnabled = appConfig.adsEnabled,
+                                    adMobSettings = adMobSettings,
+                                    unifiedAdsManager = activeAdsManager,
+                                    onClaimQuestionReward = { questionId, attemptId, isCorrect, claimId, cb ->
+                                        mainViewModel.claimQuizQuestionReward(questionId, attemptId, isCorrect, claimId, cb)
+                                    },
+                                    onExit = { navController.popBackStack() }
                                 )
                             }
 

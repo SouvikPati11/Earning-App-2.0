@@ -131,17 +131,24 @@ fun GameCompletionRewardPopup(
     val context = LocalContext.current
     var claimedBcp by remember(sessionId) { mutableStateOf<Long?>(null) }
     var isClaiming by remember(sessionId) { mutableStateOf(false) }
+    var isShowingAd by remember(sessionId) { mutableStateOf(false) }
     var statusNotice by remember(sessionId) { mutableStateOf<String?>(null) }
 
     val rewardBcp = rule.rewardBcp.coerceAtLeast(0L)
     val adsReady = adsGloballyEnabled && adMobSettings.adsEnabled && unifiedAdsManager != null
+
+    androidx.compose.runtime.LaunchedEffect(sessionId, adsReady, rule.rewardedAdEnabled) {
+        if (adsReady && rule.rewardedAdEnabled) {
+            unifiedAdsManager?.loadRewardedAd(adMobSettings)
+        }
+    }
 
     Arena3dDialog(
         title = resultHeadline,
         subtitle = rule.title,
         icon = if (claimedBcp != null) Icons.Filled.CheckCircle else Icons.Filled.EmojiEvents,
         accentColor = if (claimedBcp != null) EmeraldPrimary else GoldAccent,
-        onDismissRequest = { if (!isClaiming) onExitToGames() },
+        onDismissRequest = { if (!isClaiming && !isShowingAd) onExitToGames() },
         confirmContent = {
             if (claimedBcp != null || rewardBcp <= 0L) {
                 Tactile3dButton(
@@ -150,7 +157,7 @@ fun GameCompletionRewardPopup(
                     onClick = onPlayAgain,
                     containerColor = MaterialTheme.colorScheme.primary,
                     skirtColor = BrandBlueSkirt,
-                    height = 44.dp,
+                    height = 46.dp,
                     modifier = Modifier
                         .widthIn(min = 136.dp)
                         .testTag("minigame_play_again_button")
@@ -171,29 +178,36 @@ fun GameCompletionRewardPopup(
                     },
                     containerColor = EmeraldPrimary,
                     skirtColor = EmeraldSkirt,
-                    height = 44.dp,
+                    height = 46.dp,
                     modifier = Modifier
                         .widthIn(min = 156.dp)
                         .testTag("minigame_direct_claim_button")
                 )
             } else {
                 Tactile3dButton(
-                    text = if (isClaiming) "Verifying..." else "Watch Ad & Claim +$rewardBcp BCP",
+                    text = when {
+                        isClaiming -> "Verifying..."
+                        isShowingAd -> "Opening Ad..."
+                        else -> "Watch Ad & Claim +$rewardBcp BCP"
+                    },
                     icon = Icons.Filled.OndemandVideo,
-                    enabled = !isClaiming && adsReady,
+                    enabled = !isClaiming && !isShowingAd && adsReady,
+                    isLoading = isClaiming || isShowingAd,
                     onClick = {
-                        if (isClaiming || claimedBcp != null) return@Tactile3dButton
+                        if (isClaiming || isShowingAd || claimedBcp != null) return@Tactile3dButton
                         val act = context.findActivity()
                         if (act == null || unifiedAdsManager == null) {
                             statusNotice = "Ad player unavailable right now. 0 BCP awarded."
                             return@Tactile3dButton
                         }
+                        isShowingAd = true
                         statusNotice = null
                         unifiedAdsManager.showRewardedAd(
                             activity = act,
                             userId = currentUserId,
                             settings = adMobSettings,
                             onEarnedReward = { network, _, claimId ->
+                                isShowingAd = false
                                 isClaiming = true
                                 onClaimReward(sessionId, claimId, network) { res ->
                                     isClaiming = false
@@ -201,14 +215,16 @@ fun GameCompletionRewardPopup(
                                         claimedBcp = credited
                                         statusNotice = null
                                     }.onFailure { err ->
-                                        statusNotice = err.localizedMessage ?: "Verification failed."
+                                        statusNotice = err.localizedMessage ?: "Verification failed. 0 BCP awarded."
                                     }
                                 }
                             },
                             onDismissedWithoutReward = {
+                                isShowingAd = false
                                 statusNotice = "Ad skipped or closed early — 0 BCP awarded. Watch full ad to claim."
                             },
                             onFailedToShow = { msg ->
+                                isShowingAd = false
                                 statusNotice = "$msg (0 BCP awarded)"
                             }
                         )
@@ -224,8 +240,8 @@ fun GameCompletionRewardPopup(
         },
         dismissContent = {
             Arena3dSecondaryButton(
-                text = "Games Lobby",
-                enabled = !isClaiming,
+                text = if (claimedBcp == null && rewardBcp > 0L) "Skip (0 BCP)" else "Games Lobby",
+                enabled = !isClaiming && !isShowingAd,
                 onClick = onExitToGames,
                 modifier = Modifier
                     .widthIn(min = 120.dp)

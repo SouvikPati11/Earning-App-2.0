@@ -31,7 +31,6 @@ import androidx.compose.material.icons.filled.GpsFixed
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.OndemandVideo
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Quiz
 import androidx.compose.material.icons.filled.Vibration
 import androidx.compose.material.icons.filled.ViewModule
 import androidx.compose.material.icons.filled.Warning
@@ -57,6 +56,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.core.UnifiedAdsManager
@@ -70,7 +70,6 @@ import com.example.data.model.LudoMode
 import com.example.data.model.LudoSettingsPayload
 import com.example.data.model.MiniGameKeys
 import com.example.data.model.MiniGamesConfigPayload
-import com.example.data.model.QuizConfigPayload
 import com.example.domain.MiniGamePolicy
 import com.example.ludo.LudoBoardView
 import com.example.ui.components.Arena3dCard
@@ -88,18 +87,19 @@ import com.example.ui.components.formatBcp
 import com.example.ui.components.formatTimestamp
 import com.example.ui.games.ArcheryWorldTourScreen
 import com.example.ui.games.ElementBlocksScreen
-import com.example.ui.games.QuizGameScreen
 import com.example.ui.games.TicTacToeGameScreen
 import com.example.ui.games.TowerCrash3DScreen
 import com.example.ui.theme.BrandBlueSkirt
 import com.example.ui.theme.CoralDanger
 import com.example.ui.theme.EmeraldPrimary
+import com.example.ui.theme.EmeraldSkirt
 import com.example.ui.theme.GamePointsTeal
 import com.example.ui.theme.GamePointsTealBright
 import com.example.ui.theme.GoldAccent
 import com.example.ui.theme.GoldDeepLight
 import com.example.ui.theme.GoldSkirt
 import com.example.ui.theme.IndigoAccent
+import com.example.ui.theme.IndigoSkirt
 import com.example.ui.theme.WalletNavyStart
 import com.example.ui.viewmodel.LocalLudoState
 
@@ -118,7 +118,6 @@ fun LudoScreen(
     bcpBalance: Long = 0L,
     matchHistory: List<LudoMatchRecord>,
     miniGamesConfig: MiniGamesConfigPayload = MiniGamesConfigPayload(),
-    quizConfig: QuizConfigPayload = QuizConfigPayload(),
     localLudo: LocalLudoState,
     adsGloballyEnabled: Boolean = true,
     adMobSettings: AdMobSettingsPayload = AdMobSettingsPayload(),
@@ -133,7 +132,6 @@ fun LudoScreen(
     onClaimLocalWinnerAdBonus: (AdNetworkType, String, String) -> Unit = { _, _, _ -> },
     onExitLocalPractice: () -> Unit,
     onClaimMiniGameReward: (gameKey: String, sessionId: String, verifiedAdClaimId: String?, onDone: (Result<Long>) -> Unit) -> Unit = { _, _, _, cb -> cb(Result.success(0L)) },
-    onClaimQuizQuestionReward: (questionId: String, attemptId: String, isCorrect: Boolean, verifiedAdClaimId: String?, onDone: (Result<Long>) -> Unit) -> Unit = { _, _, _, _, cb -> cb(Result.success(0L)) },
     onMiniGameActiveChanged: (Boolean) -> Unit = {},
     onShowMessage: (String) -> Unit = {}
 ) {
@@ -210,16 +208,6 @@ fun LudoScreen(
                 onClaimReward = { sid, claimId, _, done ->
                     onClaimMiniGameReward(MiniGameKeys.ELEMENT_BLOCKS, sid, claimId, done)
                 },
-                onExit = { activeMiniGameKey = null }
-            )
-            MiniGameKeys.QUIZ -> QuizGameScreen(
-                rule = rule,
-                quizConfig = quizConfig,
-                currentUserId = currentUserId,
-                adsGloballyEnabled = adsGloballyEnabled,
-                adMobSettings = adMobSettings,
-                unifiedAdsManager = unifiedAdsManager,
-                onClaimQuestionReward = onClaimQuizQuestionReward,
                 onExit = { activeMiniGameKey = null }
             )
             else -> activeMiniGameKey = null
@@ -567,39 +555,37 @@ fun LudoScreen(
                     MiniGameKeys.TIC_TAC_TOE,
                     MiniGameKeys.ARCHERY_WORLD_TOUR,
                     MiniGameKeys.TOWER_CRASH_3D,
-                    MiniGameKeys.ELEMENT_BLOCKS,
-                    MiniGameKeys.QUIZ
+                    MiniGameKeys.ELEMENT_BLOCKS
                 )
                 val enabledMiniGames = orderedMiniKeys.map { miniGamesConfig.ruleFor(it) }.filter { it.enabled }
 
                 item {
                     SectionHeader(
-                        title = "Skill Games & Quiz",
-                        subtitle = "Play games and watch a Rewarded Ad on completion to earn BCP"
+                        title = "Skill Games",
+                        subtitle = "Complete a game & watch a Rewarded Ad to claim BCP Points"
                     )
                 }
 
                 if (enabledMiniGames.isEmpty()) {
                     item {
                         EmptyStateCard(
-                            title = "Arcade Games Paused",
-                            message = "All arcade mini-games and Quiz are currently disabled by Admin."
+                            title = "Skill Games Paused",
+                            message = "All skill mini-games are currently disabled by Admin."
                         )
                     }
                 } else {
                     items(enabledMiniGames, key = { it.gameKey }) { gameRule ->
-                        val (icon, accent) = when (gameRule.gameKey) {
-                            MiniGameKeys.TIC_TAC_TOE -> Icons.Filled.GridOn to MaterialTheme.colorScheme.primary
-                            MiniGameKeys.ARCHERY_WORLD_TOUR -> Icons.Filled.GpsFixed to EmeraldPrimary
-                            MiniGameKeys.TOWER_CRASH_3D -> Icons.Filled.Apartment to IndigoAccent
-                            MiniGameKeys.ELEMENT_BLOCKS -> Icons.Filled.ViewModule to GoldAccent
-                            else -> Icons.Filled.Quiz to GamePointsTeal
+                        val (icon, accent, skirt) = when (gameRule.gameKey) {
+                            MiniGameKeys.TIC_TAC_TOE -> Triple(Icons.Filled.GridOn, MaterialTheme.colorScheme.primary, BrandBlueSkirt)
+                            MiniGameKeys.ARCHERY_WORLD_TOUR -> Triple(Icons.Filled.GpsFixed, EmeraldPrimary, EmeraldSkirt)
+                            MiniGameKeys.TOWER_CRASH_3D -> Triple(Icons.Filled.Apartment, IndigoAccent, IndigoSkirt)
+                            else -> Triple(Icons.Filled.ViewModule, GoldDeepLight, GoldSkirt)
                         }
                         val resolvedSec = MiniGamePolicy.resolveTimeLimitSeconds(gameRule)
-                        val timeBadgeText = when {
-                            gameRule.gameKey == MiniGameKeys.TIC_TAC_TOE -> "No Time Limit"
-                            gameRule.gameKey == MiniGameKeys.QUIZ -> "Per Question"
-                            else -> "${resolvedSec}s Timer"
+                        val timeLimitText = if (gameRule.gameKey == MiniGameKeys.TIC_TAC_TOE || resolvedSec <= 0L) {
+                            "No Limit"
+                        } else {
+                            "${resolvedSec}s"
                         }
 
                         Arena3dCard(
@@ -611,49 +597,96 @@ fun LudoScreen(
                         ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Arena3dIconBadge(icon = icon, accent = accent, contentDescription = gameRule.title)
-                                Spacer(Modifier.width(12.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = gameRule.title,
-                                        style = MaterialTheme.typography.titleLarge,
-                                        fontWeight = FontWeight.Bold
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Arena3dIconBadge(
+                                        icon = icon,
+                                        accent = accent,
+                                        contentDescription = gameRule.title,
+                                        size = 44.dp,
+                                        iconSize = 22.dp
                                     )
-                                    Text(
-                                        text = gameRule.subtitle.ifBlank { "Play to earn +${gameRule.rewardBcp} BCP" },
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    Spacer(Modifier.height(6.dp))
-                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        StatusPill(
-                                            text = timeBadgeText,
-                                            containerColor = accent.copy(alpha = 0.14f),
-                                            contentColor = accent
+                                    Spacer(Modifier.width(12.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = gameRule.title,
+                                            style = MaterialTheme.typography.titleLarge,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
                                         )
-                                        StatusPill(
-                                            text = "+${gameRule.rewardBcp} BCP",
-                                            containerColor = GoldAccent.copy(alpha = 0.18f),
-                                            contentColor = GoldDeepLight
+                                        Text(
+                                            text = gameRule.subtitle.ifBlank { "Watch Rewarded Ad after game to claim BCP" },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                     }
                                 }
-                                Spacer(Modifier.width(10.dp))
-                                Tactile3dButton(
-                                    text = "Play",
-                                    icon = Icons.Filled.PlayArrow,
-                                    enabled = ludoEnabled,
-                                    onClick = { openMiniGame(gameRule.gameKey) },
-                                    containerColor = accent,
-                                    skirtColor = BrandBlueSkirt,
-                                    height = 44.dp,
-                                    modifier = Modifier
-                                        .widthIn(min = 96.dp)
-                                        .testTag("play_minigame_${gameRule.gameKey}")
-                                )
                             }
+                            Spacer(Modifier.height(10.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Column(modifier = Modifier.padding(10.dp)) {
+                                        Text(
+                                            text = "Time Limit",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Text(
+                                            text = timeLimitText,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
+                                }
+                                Surface(
+                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Column(modifier = Modifier.padding(10.dp)) {
+                                        Text(
+                                            text = "Reward Points",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                                        )
+                                        Text(
+                                            text = "+${gameRule.rewardBcp} BCP",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = EmeraldPrimary
+                                        )
+                                    }
+                                }
+                            }
+                            Spacer(Modifier.height(12.dp))
+                            Tactile3dButton(
+                                text = "Play Now",
+                                icon = Icons.Filled.PlayArrow,
+                                enabled = ludoEnabled && gameRule.enabled,
+                                onClick = { openMiniGame(gameRule.gameKey) },
+                                containerColor = accent,
+                                skirtColor = skirt,
+                                height = 46.dp,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("play_minigame_${gameRule.gameKey}")
+                            )
                         }
                     }
                 }

@@ -14,6 +14,7 @@ sealed interface AppRoute {
     @Serializable data object Withdraw : AppRoute
     @Serializable data object Notifications : AppRoute
     @Serializable data object Support : AppRoute
+    @Serializable data object Quiz : AppRoute
     @Serializable data object Admin : AppRoute
     @Serializable data class LudoMatch(val roomId: String) : AppRoute
     @Serializable data class CustomCms(val pageId: String) : AppRoute

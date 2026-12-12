@@ -34,7 +34,9 @@ import androidx.compose.material.icons.filled.Casino
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.OndemandVideo
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PlayCircle
+import androidx.compose.material.icons.filled.Quiz
 import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -68,6 +70,8 @@ import com.example.data.model.Campaign
 import com.example.data.model.CmsPageConfig
 import com.example.data.model.CustomCmsPage
 import com.example.data.model.EarningTask
+import com.example.data.model.MiniGameKeys
+import com.example.data.model.MiniGameRule
 import com.example.data.model.ReferralSettingsPayload
 import com.example.data.model.RewardConfig
 import com.example.data.model.TaskLifecycleStatus
@@ -85,6 +89,7 @@ import com.example.ui.components.SectionHeader
 import com.example.ui.components.ShimmerPlaceholder
 import com.example.ui.components.StatusPill
 import com.example.ui.components.StudentTipBanner
+import com.example.ui.components.Tactile3dButton
 import com.example.ui.components.formatBcp
 import com.example.ui.components.formatStatusLabel
 import com.example.ui.components.formatTimestamp
@@ -95,6 +100,8 @@ import com.example.ui.theme.EmeraldPrimary
 import com.example.ui.theme.GamePointsTeal
 import com.example.ui.theme.GoldAccent
 import com.example.ui.theme.GoldDeepLight
+import com.example.ui.theme.IndigoAccent
+import com.example.ui.theme.IndigoSkirt
 import com.example.ui.theme.VaultTextLight
 import com.example.ui.theme.WalletNavyStart
 import java.util.Calendar
@@ -126,11 +133,19 @@ fun HomeScreen(
     spinUsedToday: Int,
     adsWatchedToday: Int,
     unreadNotifications: Int,
+    quizRule: MiniGameRule = MiniGameRule(
+        gameKey = MiniGameKeys.QUIZ,
+        title = "Quiz",
+        subtitle = "Pick a category & earn BCP per question",
+        rewardBcp = 5L
+    ),
+    quizCategoryCount: Int = 0,
     onNavigateEarnTab: (EarnTab) -> Unit,
     onNavigateTasks: () -> Unit,
     onNavigateReferral: () -> Unit = {},
     onNavigateWithdraw: () -> Unit,
     onNavigateLudo: () -> Unit,
+    onNavigateQuiz: () -> Unit = {},
     onNavigateWallet: () -> Unit,
     onNavigateNotifications: () -> Unit,
     onOpenCustomPage: (String) -> Unit = {},
@@ -470,6 +485,109 @@ fun HomeScreen(
                         onClick = onNavigateLudo
                     )
                 }
+            }
+        }
+
+        // Dedicated Quiz Challenge Section (Separate from Game Page)
+        item {
+            SectionHeader(
+                title = "Quiz Challenge",
+                subtitle = "Answer MCQs & watch a Rewarded Ad to earn BCP"
+            )
+            Spacer(Modifier.height(10.dp))
+            Arena3dCard(
+                cornerRadius = 22.dp,
+                elevation = 5.dp,
+                accentColor = IndigoAccent,
+                contentPadding = PaddingValues(16.dp),
+                modifier = Modifier.testTag("home_quiz_card")
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Arena3dIconBadge(
+                        icon = Icons.Filled.Quiz,
+                        accent = IndigoAccent,
+                        contentDescription = quizRule.title,
+                        size = 46.dp,
+                        iconSize = 23.dp
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = quizRule.title.ifBlank { "BCP Quiz" },
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = quizRule.subtitle.ifBlank { "Choose a category and answer questions to earn points." },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp)) {
+                            Text(
+                                text = "Categories",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = if (quizCategoryCount > 0) "$quizCategoryCount Active" else "Available",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp)) {
+                            Text(
+                                text = "Reward Points",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                            Text(
+                                text = "+${quizRule.rewardBcp} BCP / Q",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = EmeraldPrimary
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                Tactile3dButton(
+                    text = if (quizRule.enabled) "Play Quiz" else "Quiz Paused",
+                    icon = Icons.Filled.PlayArrow,
+                    enabled = quizRule.enabled,
+                    onClick = onNavigateQuiz,
+                    containerColor = IndigoAccent,
+                    skirtColor = IndigoSkirt,
+                    height = 46.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("home_quiz_button")
+                )
             }
         }
 
