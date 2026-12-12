@@ -829,5 +829,9 @@ service cloud.firestore {
                                isValidHtmlGame(request.resource.data);
       allow delete: if isValidId(gameId) && isAdmin();
     }
+
+    match /{path=**}/ad_claims/{claimId} {
+      allow get, list: if isAdmin();
+    }
   }
 }

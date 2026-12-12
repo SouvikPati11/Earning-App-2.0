@@ -376,7 +376,9 @@ fun AuthenticatedAppScaffold(
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = backStackEntry?.destination
     val isQuizRoute = currentDestination?.hasRoute<AppRoute.Quiz>() == true
-    val showPrimaryChrome = currentDestination?.hasRoute<AppRoute.Admin>() != true
+    val isLegalRoute = currentDestination?.hasRoute<AppRoute.TermsOfUse>() == true ||
+        currentDestination?.hasRoute<AppRoute.PrivacyPolicy>() == true
+    val showPrimaryChrome = currentDestination?.hasRoute<AppRoute.Admin>() != true && !isLegalRoute
     val showNavChrome = showPrimaryChrome && !localLudo.active && !isMiniGameActive && !isQuizRoute
 
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.3f
@@ -834,9 +836,14 @@ fun AuthenticatedAppScaffold(
                                     onSetSoundEffects = { s -> mainViewModel.setSoundEffectsEnabled(s) },
                                     onOpenReferral = { navController.navigate(AppRoute.Referral) },
                                     onOpenSupport = { navController.navigate(AppRoute.Support) },
+                                    onOpenTerms = { navController.navigate(AppRoute.TermsOfUse) },
+                                    onOpenPrivacy = { navController.navigate(AppRoute.PrivacyPolicy) },
                                     onOpenCustomPage = { pageId -> navController.navigate(AppRoute.CustomCms(pageId)) },
                                     onOpenAdminPanel = {
                                         if (isAdmin) navController.navigate(AppRoute.Admin)
+                                    },
+                                    onDeleteAccount = { reason, onDone ->
+                                        mainViewModel.deleteAccount(reason, onDone)
                                     },
                                     onSignOut = onSignOut
                                 )
@@ -850,6 +857,20 @@ fun AuthenticatedAppScaffold(
                                     onSubmitSupport = { subj, cat, msg, onDone ->
                                         mainViewModel.submitSupportRequest(subj, cat, msg, onDone)
                                     }
+                                )
+                            }
+
+                            composable<AppRoute.TermsOfUse> {
+                                TermsOfUseScreen(
+                                    cmsConfig = cmsConfig,
+                                    onBack = { navController.popBackStack() }
+                                )
+                            }
+
+                            composable<AppRoute.PrivacyPolicy> {
+                                PrivacyPolicyScreen(
+                                    cmsConfig = cmsConfig,
+                                    onBack = { navController.popBackStack() }
                                 )
                             }
 

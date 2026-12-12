@@ -458,6 +458,18 @@ class MainViewModel(
             .onFailure { emitMessage(it.localizedMessage ?: "Failed to update name.") }
     }
 
+    fun deleteAccount(reason: String, onDone: (Result<String>) -> Unit) = viewModelScope.launch {
+        if (!acquireActionLock("delete_account")) return@launch
+        try {
+            val result = authRepo.requestAccountDeletion(currentUserId, reason)
+            result.onSuccess { msg -> emitMessage(msg) }
+                .onFailure { err -> emitMessage(err.localizedMessage ?: "Account deletion failed.") }
+            onDone(result)
+        } finally {
+            releaseActionLock("delete_account")
+        }
+    }
+
     // --- REFERRAL ---
     fun redeemReferralCode(rawCode: String, onDone: () -> Unit = {}) = viewModelScope.launch {
         if (!appConfig.value.referralsEnabled) {

@@ -26,6 +26,7 @@ import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Article
 import androidx.compose.material.icons.filled.CardGiftcard
+import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.HelpOutline
 import androidx.compose.material.icons.filled.Person
@@ -79,8 +80,6 @@ import com.example.ui.theme.EmeraldPrimary
 import com.example.ui.theme.EmeraldSkirt
 import com.example.ui.theme.GoldDeepLight
 
-private enum class ProfileLegalDoc { TERMS, PRIVACY }
-
 @Composable
 fun ProfileScreen(
     profileState: UiState<UserProfile?>,
@@ -93,13 +92,18 @@ fun ProfileScreen(
     onSetSoundEffects: (Boolean) -> Unit,
     onOpenReferral: () -> Unit = {},
     onOpenSupport: () -> Unit,
+    onOpenTerms: () -> Unit = {},
+    onOpenPrivacy: () -> Unit = {},
     onOpenCustomPage: (String) -> Unit = {},
     onOpenAdminPanel: () -> Unit,
+    onDeleteAccount: (reason: String, onDone: (Result<String>) -> Unit) -> Unit = { _, _ -> },
     onSignOut: () -> Unit
 ) {
     val profile = (profileState as? UiState.Success)?.data
     var editingName by remember(profile?.displayName) { mutableStateOf(profile?.displayName ?: "") }
-    var legalDoc by remember { mutableStateOf<ProfileLegalDoc?>(null) }
+    var showDeleteConfirm by remember { mutableStateOf(false) }
+    var deleteReason by remember { mutableStateOf("") }
+    var deletingAccount by remember { mutableStateOf(false) }
     val enabledCustomPages = remember(cmsConfig.customPages) {
         cmsConfig.customPages.filter { it.enabled }.sortedBy { it.displayOrder }
     }
@@ -325,7 +329,7 @@ fun ProfileScreen(
                         Arena3dSecondaryButton(
                             text = "Terms of Use",
                             icon = Icons.Filled.Description,
-                            onClick = { legalDoc = ProfileLegalDoc.TERMS },
+                            onClick = onOpenTerms,
                             modifier = Modifier
                                 .weight(1f)
                                 .testTag("profile_terms_button")
@@ -333,7 +337,7 @@ fun ProfileScreen(
                         Arena3dSecondaryButton(
                             text = "Privacy Policy",
                             icon = Icons.Filled.PrivacyTip,
-                            onClick = { legalDoc = ProfileLegalDoc.PRIVACY },
+                            onClick = onOpenPrivacy,
                             modifier = Modifier
                                 .weight(1f)
                                 .testTag("profile_privacy_button")
@@ -357,52 +361,89 @@ fun ProfileScreen(
         }
 
         item {
-            Tactile3dButton(
-                text = "Sign Out",
-                icon = Icons.AutoMirrored.Filled.Logout,
-                onClick = onSignOut,
-                containerColor = CoralDanger,
-                contentColor = Color.White,
-                skirtColor = CoralSkirt,
-                height = 50.dp,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("sign_out_button")
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Tactile3dButton(
+                    text = "Sign Out",
+                    icon = Icons.AutoMirrored.Filled.Logout,
+                    onClick = onSignOut,
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = Color.White,
+                    skirtColor = BrandBlueSkirt,
+                    height = 50.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("sign_out_button")
+                )
+                Arena3dSecondaryButton(
+                    text = "Delete Account",
+                    icon = Icons.Filled.DeleteForever,
+                    onClick = { showDeleteConfirm = true },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("profile_delete_account_button")
+                )
+            }
         }
     }
 
-    legalDoc?.let { doc ->
+    if (showDeleteConfirm) {
         Arena3dDialog(
-            title = if (doc == ProfileLegalDoc.TERMS) "Terms of Service" else "Privacy Policy",
-            subtitle = "BCP Arena Legal & Transparency",
-            icon = if (doc == ProfileLegalDoc.TERMS) Icons.Filled.Description else Icons.Filled.PrivacyTip,
-            accentColor = MaterialTheme.colorScheme.primary,
-            onDismissRequest = { legalDoc = null },
+            title = "Delete Account?",
+            subtitle = "This action cannot be undone",
+            icon = Icons.Filled.DeleteForever,
+            accentColor = CoralDanger,
+            onDismissRequest = { if (!deletingAccount) showDeleteConfirm = false },
             confirmContent = {
-                Tactile3dButton(
-                    text = "Close",
-                    onClick = { legalDoc = null },
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    skirtColor = BrandBlueSkirt,
-                    height = 44.dp,
-                    modifier = Modifier.widthIn(min = 120.dp)
-                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Arena3dSecondaryButton(
+                        text = "Cancel",
+                        onClick = { showDeleteConfirm = false },
+                        enabled = !deletingAccount,
+                        height = 44.dp,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Tactile3dButton(
+                        text = if (deletingAccount) "Deleting..." else "Delete Permanently",
+                        onClick = {
+                            deletingAccount = true
+                            onDeleteAccount(deleteReason) { result ->
+                                deletingAccount = false
+                                showDeleteConfirm = false
+                                if (result.isSuccess) {
+                                    onSignOut()
+                                }
+                            }
+                        },
+                        enabled = !deletingAccount,
+                        containerColor = CoralDanger,
+                        contentColor = Color.White,
+                        skirtColor = CoralSkirt,
+                        height = 44.dp,
+                        modifier = Modifier
+                            .weight(1.2f)
+                            .testTag("profile_confirm_delete_account_button")
+                    )
+                }
             }
         ) {
-            Text(
-                text = if (doc == ProfileLegalDoc.TERMS) {
-                    cmsConfig.termsText.ifBlank {
-                        "One Google account per player. All verified rewards and contest wins credit your unified BCP Wallet."
-                    }
-                } else {
-                    cmsConfig.privacyText.ifBlank {
-                        "BCP Arena stores your Google profile essentials, BCP Wallet ledger, task submissions, and match history securely in Firebase."
-                    }
-                },
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Deleting your account removes your sign-in access, clears personal profile identifiers (name, email, photo, push token), files a deletion request for remaining records, and forfeits any unclaimed BCP points.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Arena3dTextField(
+                    value = deleteReason,
+                    onValueChange = { deleteReason = it },
+                    label = "Reason (optional)",
+                    singleLine = false,
+                    minLines = 2,
+                    modifier = Modifier.testTag("profile_delete_reason_input")
+                )
+            }
         }
     }
 }

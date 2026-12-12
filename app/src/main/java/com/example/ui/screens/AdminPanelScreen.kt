@@ -39,6 +39,7 @@ import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.SportsEsports
+import androidx.compose.material.icons.filled.SupportAgent
 import androidx.compose.material.icons.filled.Tag
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Web
@@ -123,6 +124,7 @@ fun AdminPanelScreen(
     val users by adminViewModel.users.collectAsState()
     val wallets by adminViewModel.wallets.collectAsState()
     val allTransactions by adminViewModel.allTransactions.collectAsState()
+    val allAdClaims by adminViewModel.allAdClaims.collectAsState()
     val recentTransactions by adminViewModel.recentTransactions.collectAsState()
     val tasks by adminViewModel.tasks.collectAsState()
     val submissions by adminViewModel.submissions.collectAsState()
@@ -153,13 +155,19 @@ fun AdminPanelScreen(
     var deleteTaskConfirm by remember { mutableStateOf<EarningTask?>(null) }
     var showGlobalLedger by remember { mutableStateOf(false) }
 
-    val overviewStats = remember(selectedDateFilter, users, wallets, withdrawals, allTransactions) {
+    val overviewStats = remember(
+        selectedDateFilter, users, wallets, withdrawals, allTransactions,
+        allAdClaims, supportRequests, submissions
+    ) {
         AdminStatsCalculator.compute(
             filter = selectedDateFilter,
             users = users,
             wallets = wallets,
             withdrawals = withdrawals,
-            transactions = allTransactions
+            transactions = allTransactions,
+            adClaims = allAdClaims,
+            supportRequests = supportRequests,
+            submissions = submissions
         )
     }
 
@@ -259,6 +267,17 @@ fun AdminPanelScreen(
                                     .testTag("admin_stat_total_users")
                             )
                             AdminMetricCard(
+                                title = "Active Users",
+                                value = "${stats.activeUsers}",
+                                icon = Icons.Filled.CheckCircle,
+                                accent = EmeraldPrimary,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("admin_stat_active_users")
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                            AdminMetricCard(
                                 title = "Total BCP Available",
                                 value = formatBcp(stats.totalBcpAvailable),
                                 icon = Icons.Filled.AccountBalanceWallet,
@@ -267,8 +286,6 @@ fun AdminPanelScreen(
                                     .weight(1f)
                                     .testTag("admin_stat_bcp_available")
                             )
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                             AdminMetricCard(
                                 title = "Total BCP Withdrawn",
                                 value = formatBcp(stats.totalBcpWithdrawn),
@@ -278,6 +295,8 @@ fun AdminPanelScreen(
                                     .weight(1f)
                                     .testTag("admin_stat_bcp_withdrawn")
                             )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                             AdminMetricCard(
                                 title = "Total Withdrawals",
                                 value = "${stats.totalWithdrawals} (${stats.paidWithdrawals} paid)",
@@ -286,6 +305,35 @@ fun AdminPanelScreen(
                                 modifier = Modifier
                                     .weight(1f)
                                     .testTag("admin_stat_total_withdrawals")
+                            )
+                            AdminMetricCard(
+                                title = "Pending Withdrawals",
+                                value = "${stats.pendingWithdrawals}",
+                                icon = Icons.Filled.History,
+                                accent = CoralDanger,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("admin_stat_pending_withdrawals")
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                            AdminMetricCard(
+                                title = "Pending Support Tickets",
+                                value = "${stats.pendingSupportTickets}",
+                                icon = Icons.Filled.SupportAgent,
+                                accent = CoralDanger,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("admin_stat_pending_support_tickets")
+                            )
+                            AdminMetricCard(
+                                title = "Pending Tasks",
+                                value = "${stats.pendingTasks}",
+                                icon = Icons.Filled.AssignmentTurnedIn,
+                                accent = GoldAccent,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("admin_stat_pending_tasks")
                             )
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
@@ -299,24 +347,26 @@ fun AdminPanelScreen(
                                     .testTag("admin_stat_reward_ads_watched")
                             )
                             AdminMetricCard(
-                                title = "Ads BCP Credited",
+                                title = "Reward Ads BCP",
                                 value = "+${formatBcp(stats.totalRewardAdsBcp)}",
                                 icon = Icons.Filled.AutoAwesome,
                                 accent = GamePointsTeal,
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("admin_stat_reward_ads_bcp")
                             )
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                             AdminMetricCard(
-                                title = "Tasks (Pend/Appr)",
-                                value = "$pendingSubs / $approvedTasks",
-                                icon = Icons.Filled.AssignmentTurnedIn,
-                                accent = GoldAccent,
+                                title = "Approved Tasks",
+                                value = "$approvedTasks",
+                                icon = Icons.Filled.CheckCircle,
+                                accent = EmeraldPrimary,
                                 modifier = Modifier.weight(1f)
                             )
                             AdminMetricCard(
-                                title = "Rooms / Open Tickets",
-                                value = "${ludoRooms.size} / ${supportRequests.count { it.status != "RESOLVED" }}",
+                                title = "Ludo Rooms",
+                                value = "${ludoRooms.size}",
                                 icon = Icons.Filled.SportsEsports,
                                 accent = GamePointsTeal,
                                 modifier = Modifier.weight(1f)

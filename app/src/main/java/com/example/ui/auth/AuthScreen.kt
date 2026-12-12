@@ -69,8 +69,8 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
-import com.example.ui.components.Arena3dDialog
-import com.example.ui.components.Tactile3dButton
+import com.example.ui.screens.PrivacyPolicyScreen
+import com.example.ui.screens.TermsOfUseScreen
 import com.example.ui.theme.AuthCardBorderLight
 import com.example.ui.theme.AuthCardDividerLight
 import com.example.ui.theme.AuthGoldRich
@@ -193,43 +193,10 @@ fun AuthScreen(
         }
     }
 
-    legalDialog?.let { doc ->
-        Arena3dDialog(
-            title = if (doc == LegalDocType.TERMS) {
-                stringResource(R.string.auth_legal_terms)
-            } else {
-                stringResource(R.string.auth_legal_privacy)
-            },
-            subtitle = "BCP Arena Student Rewards Platform",
-            icon = Icons.Filled.VerifiedUser,
-            accentColor = AuthRoyalBlueBright,
-            onDismissRequest = { legalDialog = null },
-            confirmContent = {
-                Tactile3dButton(
-                    text = stringResource(R.string.auth_legal_close),
-                    onClick = { legalDialog = null },
-                    containerColor = AuthRoyalBlue,
-                    contentColor = Color.White,
-                    skirtColor = BrandBlueSkirt,
-                    height = 44.dp,
-                    modifier = Modifier.widthIn(min = 120.dp)
-                )
-            }
-        ) {
-            Text(
-                text = if (doc == LegalDocType.TERMS) {
-                    "• One Google account per student player; multi-account farming is prohibited.\n\n" +
-                        "• Approved tasks, daily rewards, and contest wins credit your unified BCP Wallet.\n\n" +
-                        "• Withdrawals require meeting minimum thresholds and admin review."
-                } else {
-                    "• BCP Arena uses Google Sign-In and Firebase Authentication to secure your account.\n\n" +
-                        "• We store your display name, profile photo URL, email, wallet ledger, tasks, and Ludo history in Firebase Firestore.\n\n" +
-                        "• Support tickets and payout details are accessible only to you and verified admins."
-                },
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
+    when (legalDialog) {
+        LegalDocType.TERMS -> TermsOfUseScreen(onBack = { legalDialog = null })
+        LegalDocType.PRIVACY -> PrivacyPolicyScreen(onBack = { legalDialog = null })
+        null -> Unit
     }
 }
 

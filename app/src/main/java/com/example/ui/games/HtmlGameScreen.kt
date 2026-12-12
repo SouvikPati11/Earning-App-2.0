@@ -244,12 +244,12 @@ fun HtmlGameScreen(
                                 javaScriptEnabled = true
                                 domStorageEnabled = true
                                 @Suppress("DEPRECATION")
-                                databaseEnabled = true
+                                databaseEnabled = false
                                 loadWithOverviewMode = true
                                 useWideViewPort = true
                                 mediaPlaybackRequiresUserGesture = false
                                 javaScriptCanOpenWindowsAutomatically = false
-                                mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                                mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                                 cacheMode = WebSettings.LOAD_DEFAULT
                                 allowFileAccess = false
                                 allowContentAccess = false

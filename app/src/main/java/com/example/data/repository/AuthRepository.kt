@@ -18,6 +18,7 @@ import com.example.domain.ReferralPolicy
 import com.example.domain.WalletLedgerPolicy
 import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.FirebaseAuthRecentLoginRequiredException
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
@@ -694,6 +695,68 @@ class AuthRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.UPDATE, "users/$userId")
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Play-policy-compliant in-app account deletion flow:
+     * 1. Files an ACCOUNT_DELETION support ticket so admins purge any remaining retained logs.
+     * 2. Clears personal profile identifiers (email, photoUrl, fcmToken, displayName) allowed by Firestore rules.
+     * 3. Attempts immediate Firebase Auth account deletion.
+     */
+    suspend fun requestAccountDeletion(userId: String, reason: String): Result<String> {
+        val user = try {
+            requireUser()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        val uid = user.uid
+        if (uid != userId) return Result.failure(IllegalStateException("User mismatch"))
+
+        val cleanReason = reason.trim().ifBlank { "User requested account deletion from Profile." }.take(1200)
+        val ticketId = "del_${uid.take(12)}_${System.currentTimeMillis()}"
+
+        return try {
+            // 1. Submit deletion ticket so admins can remove retained payout/task/audit records
+            db.collection("support_requests").document(ticketId).set(
+                mapOf(
+                    "userId" to uid,
+                    "subject" to "Account Deletion Request",
+                    "category" to "ACCOUNT_DELETION",
+                    "message" to "Please delete my account and associated data. Reason: $cleanReason",
+                    "status" to "OPEN",
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+
+            // 2. Immediately anonymize personal identifiers on the user profile document
+            runCatching {
+                db.collection("users").document(uid).update(
+                    mapOf(
+                        "displayName" to "Deleted User",
+                        "email" to "",
+                        "photoUrl" to "",
+                        "fcmToken" to "",
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+
+            // 3. Delete the Firebase Auth user account (may require recent login)
+            return try {
+                user.delete().await()
+                Result.success("Your account has been deleted and personal profile identifiers cleared.")
+            } catch (_: FirebaseAuthRecentLoginRequiredException) {
+                Result.success(
+                    "Deletion request submitted & profile cleared. For immediate login removal, please sign out, sign in again, and tap Delete Account."
+                )
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, "users/$uid")
             Result.failure(e)
         }
     }

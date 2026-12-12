@@ -43,6 +43,7 @@ import com.example.data.model.AdMobSettingsPayload
 import com.example.data.model.AdNetworkType
 import com.example.data.model.GameContestConfig
 import com.example.data.model.GameContestsPayload
+import com.example.data.model.GlobalAdMode
 import com.example.data.model.LudoMode
 import com.example.data.model.LudoRoom
 import com.example.data.model.LudoSettingsPayload
@@ -81,12 +82,9 @@ fun AdminAdsMediationSection(
         var earnBannerEnabled by remember(adMobSettings) { mutableStateOf(adMobSettings.earnBannerEnabled) }
         var ludoInterstitialEnabled by remember(adMobSettings) { mutableStateOf(adMobSettings.ludoInterstitialEnabled) }
 
-        var bannerNetwork by remember(adMobSettings) { mutableStateOf(adMobSettings.bannerNetworkEnum()) }
-        var interstitialNetwork by remember(adMobSettings) { mutableStateOf(adMobSettings.interstitialNetworkEnum()) }
-        var rewardedNetwork by remember(adMobSettings) { mutableStateOf(adMobSettings.rewardedNetworkEnum()) }
+        var selectedMode by remember(adMobSettings) { mutableStateOf(adMobSettings.effectiveAdMode()) }
 
         var unityGameId by remember(adMobSettings) { mutableStateOf(adMobSettings.unityGameId.ifBlank { "800500675" }) }
-        var unityTestMode by remember(adMobSettings) { mutableStateOf(adMobSettings.unityTestMode) }
         var unityBannerId by remember(adMobSettings) { mutableStateOf(adMobSettings.unityBannerPlacement.ifBlank { "BP_Banner_Android" }) }
         var unityInterstitialId by remember(adMobSettings) { mutableStateOf(adMobSettings.unityInterstitialPlacement.ifBlank { "BP_Interstitial_Android" }) }
         var unityRewardedId by remember(adMobSettings) { mutableStateOf(adMobSettings.unityRewardedPlacement.ifBlank { "BP_Rewarded_Android" }) }
@@ -94,7 +92,6 @@ fun AdminAdsMediationSection(
         var rewardedUnit by remember(adMobSettings) { mutableStateOf(adMobSettings.rewardedUnitId) }
         var bannerUnit by remember(adMobSettings) { mutableStateOf(adMobSettings.bannerUnitId) }
         var interstitialUnit by remember(adMobSettings) { mutableStateOf(adMobSettings.interstitialUnitId) }
-        var admobTestMode by remember(adMobSettings) { mutableStateOf(adMobSettings.admobTestMode) }
 
         var adRewardBcp by remember(adMobSettings) { mutableStateOf(adMobSettings.rewardBcpPerAd.toString()) }
         var adLimit by remember(adMobSettings) { mutableStateOf(adMobSettings.dailyAdLimit.toString()) }
@@ -102,41 +99,127 @@ fun AdminAdsMediationSection(
         var ssvEnabled by remember(adMobSettings) { mutableStateOf(adMobSettings.ssvEnabled) }
         var ssvNote by remember(adMobSettings) { mutableStateOf(adMobSettings.ssvNote) }
 
+        val activeAccent = if (selectedMode.testMode) GoldAccent else EmeraldPrimary
+        val missingRealAdMobIds = selectedMode == GlobalAdMode.ADMOB_REAL &&
+            (rewardedUnit.isBlank() || bannerUnit.isBlank() || interstitialUnit.isBlank())
+
         Arena3dCard(accentColor = IndigoAccent, contentPadding = PaddingValues(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Arena3dIconBadge(icon = Icons.Filled.PlayCircle, accent = IndigoAccent, contentDescription = null)
                 Spacer(Modifier.width(12.dp))
                 SectionHeader(
-                    title = "AdMob & Unity Ads Mediation",
-                    subtitle = "Choose AdMob or Unity Ads per format",
+                    title = "Active Ad Mode & Placements",
+                    subtitle = "One strict mode applies across all banners, interstitials & rewarded ads",
                     modifier = Modifier.weight(1f)
                 )
             }
             Spacer(Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Current Selection", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                StatusPill(
+                    text = selectedMode.label.uppercase(),
+                    containerColor = activeAccent.copy(alpha = 0.16f),
+                    contentColor = activeAccent
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    Arena3dPillTab(
+                        selected = selectedMode == GlobalAdMode.UNITY_REAL,
+                        label = GlobalAdMode.UNITY_REAL.label,
+                        selectedColor = EmeraldPrimary,
+                        selectedSecondaryColor = EmeraldPrimary,
+                        onClick = { selectedMode = GlobalAdMode.UNITY_REAL },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("admin_ad_mode_unity_real")
+                    )
+                    Arena3dPillTab(
+                        selected = selectedMode == GlobalAdMode.UNITY_TEST,
+                        label = GlobalAdMode.UNITY_TEST.label,
+                        selectedColor = GoldAccent,
+                        selectedSecondaryColor = GoldAccent,
+                        onClick = { selectedMode = GlobalAdMode.UNITY_TEST },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("admin_ad_mode_unity_test")
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    Arena3dPillTab(
+                        selected = selectedMode == GlobalAdMode.ADMOB_REAL,
+                        label = GlobalAdMode.ADMOB_REAL.label,
+                        selectedColor = EmeraldPrimary,
+                        selectedSecondaryColor = EmeraldPrimary,
+                        onClick = { selectedMode = GlobalAdMode.ADMOB_REAL },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("admin_ad_mode_admob_real")
+                    )
+                    Arena3dPillTab(
+                        selected = selectedMode == GlobalAdMode.ADMOB_TEST,
+                        label = GlobalAdMode.ADMOB_TEST.label,
+                        selectedColor = GoldAccent,
+                        selectedSecondaryColor = GoldAccent,
+                        onClick = { selectedMode = GlobalAdMode.ADMOB_TEST },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("admin_ad_mode_admob_test")
+                    )
+                }
+            }
+
+            if (missingRealAdMobIds) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = "Warning: One or more AdMob Real Unit IDs are blank. Real Mode will NOT fall back to Test Ads — fill in all Unit IDs before saving.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = CoralDanger,
+                    fontWeight = FontWeight.Medium
+                )
+            }
+            if (selectedMode.network == AdNetworkType.UNITY) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = "Note: If switching Unity between Real Ads and Test Ads on an open device, restart the app so Unity Ads re-initializes in the selected mode.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            if (selectedMode == GlobalAdMode.ADMOB_TEST) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = "Strict Test Mode: Only official Google test ads will be shown. Configured real Unit IDs are ignored.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            Spacer(Modifier.height(12.dp))
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Arena3dToggleRow("Enable Ads Globally", adsEnabled, { adsEnabled = it }, icon = Icons.Filled.PowerSettingsNew, accentColor = IndigoAccent)
                 Arena3dToggleRow("Home Screen Banner (Max 1)", homeBannerEnabled, { homeBannerEnabled = it }, accentColor = IndigoAccent)
                 Arena3dToggleRow("Earn Screen Banner (Max 1)", earnBannerEnabled, { earnBannerEnabled = it }, accentColor = IndigoAccent)
-                Arena3dToggleRow("Post-Match Game Interstitial", ludoInterstitialEnabled, { ludoInterstitialEnabled = it }, accentColor = IndigoAccent)
+                Arena3dToggleRow("Game Entry / Post-Match Interstitial", ludoInterstitialEnabled, { ludoInterstitialEnabled = it }, accentColor = IndigoAccent)
             }
 
             Spacer(Modifier.height(12.dp))
-            NetworkFormatRow("Banner Network", bannerNetwork) { bannerNetwork = it }
-            Spacer(Modifier.height(8.dp))
-            NetworkFormatRow("Interstitial Network", interstitialNetwork) { interstitialNetwork = it }
-            Spacer(Modifier.height(8.dp))
-            NetworkFormatRow("Rewarded Video Network", rewardedNetwork) { rewardedNetwork = it }
-
-            Spacer(Modifier.height(12.dp))
-            Text("Unity Ads Configuration", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(6.dp))
-            AdModeSelectorRow(
-                label = "Unity Ad Mode",
-                isTestMode = unityTestMode,
-                onSelectTestMode = { unityTestMode = it },
-                tagPrefix = "admin_unity"
+            Text(
+                text = if (selectedMode.network == AdNetworkType.UNITY) {
+                    "Unity Ads Configuration (ACTIVE)"
+                } else {
+                    "Unity Ads Configuration (Inactive)"
+                },
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                color = if (selectedMode.network == AdNetworkType.UNITY) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
             )
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(6.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Arena3dTextField(
                     value = unityGameId,
@@ -168,15 +251,17 @@ fun AdminAdsMediationSection(
             }
 
             Spacer(Modifier.height(12.dp))
-            Text("Google AdMob Configuration", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(6.dp))
-            AdModeSelectorRow(
-                label = "AdMob Ad Mode",
-                isTestMode = admobTestMode,
-                onSelectTestMode = { admobTestMode = it },
-                tagPrefix = "admin_admob"
+            Text(
+                text = if (selectedMode.network == AdNetworkType.ADMOB) {
+                    "Google AdMob Configuration (ACTIVE)"
+                } else {
+                    "Google AdMob Configuration (Inactive)"
+                },
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                color = if (selectedMode.network == AdNetworkType.ADMOB) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
             )
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(6.dp))
             Arena3dTextField(value = rewardedUnit, onValueChange = { rewardedUnit = it }, label = "AdMob Rewarded Unit ID")
             Spacer(Modifier.height(8.dp))
             Arena3dTextField(value = bannerUnit, onValueChange = { bannerUnit = it }, label = "AdMob Banner Unit ID")
@@ -223,22 +308,17 @@ fun AdminAdsMediationSection(
 
             Spacer(Modifier.height(12.dp))
             Tactile3dButton(
-                text = "Save Ad Mediation Config",
+                text = "Save ${selectedMode.label} Config",
                 onClick = {
                     onSaveAdMob(
-                        adMobSettings.copy(
+                        adMobSettings.withGlobalAdMode(selectedMode).copy(
                             adsEnabled = adsEnabled,
-                            admobTestMode = admobTestMode,
                             bannerEnabled = homeBannerEnabled || earnBannerEnabled,
                             homeBannerEnabled = homeBannerEnabled,
                             earnBannerEnabled = earnBannerEnabled,
                             interstitialEnabled = ludoInterstitialEnabled,
                             ludoInterstitialEnabled = ludoInterstitialEnabled,
-                            bannerNetwork = bannerNetwork.name,
-                            interstitialNetwork = interstitialNetwork.name,
-                            rewardedNetwork = rewardedNetwork.name,
                             unityGameId = unityGameId.trim().ifBlank { "800500675" },
-                            unityTestMode = unityTestMode,
                             unityBannerPlacement = unityBannerId.trim().ifBlank { "BP_Banner_Android" },
                             unityInterstitialPlacement = unityInterstitialId.trim().ifBlank { "BP_Interstitial_Android" },
                             unityRewardedPlacement = unityRewardedId.trim().ifBlank { "BP_Rewarded_Android" },
@@ -347,66 +427,6 @@ fun AdminAdsMediationSection(
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("admin_save_cooldowns_button")
-            )
-        }
-    }
-}
-
-@Composable
-private fun NetworkFormatRow(
-    label: String,
-    selected: AdNetworkType,
-    onSelect: (AdNetworkType) -> Unit
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            AdNetworkType.entries.forEach { network ->
-                Arena3dPillTab(
-                    selected = selected == network,
-                    label = if (network == AdNetworkType.ADMOB) "AdMob" else "Unity",
-                    selectedColor = IndigoAccent,
-                    selectedSecondaryColor = IndigoAccent,
-                    onClick = { onSelect(network) }
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun AdModeSelectorRow(
-    label: String,
-    isTestMode: Boolean,
-    onSelectTestMode: (Boolean) -> Unit,
-    tagPrefix: String
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Arena3dPillTab(
-                selected = !isTestMode,
-                label = "Real Ads",
-                selectedColor = EmeraldPrimary,
-                selectedSecondaryColor = EmeraldPrimary,
-                onClick = { onSelectTestMode(false) },
-                modifier = Modifier.testTag("${tagPrefix}_real_ads")
-            )
-            Arena3dPillTab(
-                selected = isTestMode,
-                label = "Test Ads",
-                selectedColor = GoldAccent,
-                selectedSecondaryColor = GoldAccent,
-                onClick = { onSelectTestMode(true) },
-                modifier = Modifier.testTag("${tagPrefix}_test_ads")
             )
         }
     }

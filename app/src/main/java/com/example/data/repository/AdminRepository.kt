@@ -3,6 +3,7 @@ package com.example.data.repository
 import com.example.core.OperationType
 import com.example.core.handleFirestoreError
 import com.example.data.model.AccountStatus
+import com.example.data.model.AdClaimRecord
 import com.example.data.model.AdCooldownConfigPayload
 import com.example.data.model.AdMobSettingsPayload
 import com.example.data.model.AdminRole
@@ -92,6 +93,14 @@ class AdminRepository(
         db.collection("transactions").snapshots().map { snap ->
             snap.toObjects(WalletTransaction::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                 .sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+        }
+
+    fun observeAllAdClaims(): Flow<List<AdClaimRecord>> =
+        db.collectionGroup("ad_claims").snapshots().map { snap ->
+            snap.documents.mapNotNull { doc ->
+                val claim = doc.toObject(AdClaimRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                claim?.copy(id = doc.reference.path)
+            }.sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
         }
 
     fun observeRecentTransactions(limit: Int = 150): Flow<List<WalletTransaction>> =

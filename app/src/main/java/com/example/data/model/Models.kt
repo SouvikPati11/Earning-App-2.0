@@ -19,6 +19,18 @@ enum class AdNetworkType(val label: String) {
     UNITY("Unity Ads")
 }
 
+enum class GlobalAdMode(
+    val label: String,
+    val shortLabel: String,
+    val network: AdNetworkType,
+    val testMode: Boolean
+) {
+    UNITY_REAL("Unity Real Ad", "Unity Real", AdNetworkType.UNITY, false),
+    UNITY_TEST("Unity Test Ad", "Unity Test", AdNetworkType.UNITY, true),
+    ADMOB_REAL("AdMob Real Ad", "AdMob Real", AdNetworkType.ADMOB, false),
+    ADMOB_TEST("AdMob Test Ad", "AdMob Test", AdNetworkType.ADMOB, true)
+}
+
 enum class TransactionType {
     CREDIT, DEBIT, REVERSAL, ADJUSTMENT,
     WITHDRAWAL_RESERVE, WITHDRAWAL_RELEASE, WITHDRAWAL_PAID,
@@ -550,9 +562,21 @@ data class ReferralCodeIndex(
     @ServerTimestamp val createdAt: Timestamp? = null
 )
 
+@Keep
+@IgnoreExtraProperties
+data class AdClaimRecord(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val claimId: String = "",
+    val featureKey: String = "",
+    val rewardBcp: Long = 0L,
+    @ServerTimestamp val createdAt: Timestamp? = null
+)
+
 @Serializable
 data class AdMobSettingsPayload(
     val adsEnabled: Boolean = true,
+    val activeAdMode: String = "",
     val admobTestMode: Boolean = false,
     val bannerEnabled: Boolean = true,
     val homeBannerEnabled: Boolean = true,
@@ -576,9 +600,35 @@ data class AdMobSettingsPayload(
     val ssvEnabled: Boolean = false,
     val ssvNote: String = ""
 ) {
-    fun bannerNetworkEnum(): AdNetworkType = safeEnumValueOf(bannerNetwork, AdNetworkType.ADMOB)
-    fun interstitialNetworkEnum(): AdNetworkType = safeEnumValueOf(interstitialNetwork, AdNetworkType.ADMOB)
-    fun rewardedNetworkEnum(): AdNetworkType = safeEnumValueOf(rewardedNetwork, AdNetworkType.ADMOB)
+    fun effectiveAdMode(): GlobalAdMode {
+        if (activeAdMode.isNotBlank()) {
+            GlobalAdMode.entries.firstOrNull { it.name == activeAdMode }?.let { return it }
+        }
+        val legacyNetwork = safeEnumValueOf(
+            rewardedNetwork.ifBlank { bannerNetwork },
+            AdNetworkType.ADMOB
+        )
+        return when (legacyNetwork) {
+            AdNetworkType.UNITY -> if (unityTestMode) GlobalAdMode.UNITY_TEST else GlobalAdMode.UNITY_REAL
+            AdNetworkType.ADMOB -> if (admobTestMode) GlobalAdMode.ADMOB_TEST else GlobalAdMode.ADMOB_REAL
+        }
+    }
+
+    fun effectiveNetwork(): AdNetworkType = effectiveAdMode().network
+    fun isTestModeActive(): Boolean = effectiveAdMode().testMode
+
+    fun withGlobalAdMode(mode: GlobalAdMode): AdMobSettingsPayload = copy(
+        activeAdMode = mode.name,
+        bannerNetwork = mode.network.name,
+        interstitialNetwork = mode.network.name,
+        rewardedNetwork = mode.network.name,
+        admobTestMode = if (mode.network == AdNetworkType.ADMOB) mode.testMode else admobTestMode,
+        unityTestMode = if (mode.network == AdNetworkType.UNITY) mode.testMode else unityTestMode
+    )
+
+    fun bannerNetworkEnum(): AdNetworkType = effectiveNetwork()
+    fun interstitialNetworkEnum(): AdNetworkType = effectiveNetwork()
+    fun rewardedNetworkEnum(): AdNetworkType = effectiveNetwork()
 }
 
 @Serializable

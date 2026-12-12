@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.core.unwrapFirestoreError
 import com.example.data.model.AccountStatus
+import com.example.data.model.AdClaimRecord
 import com.example.data.model.AdCooldownConfigPayload
 import com.example.data.model.AdMobSettingsPayload
 import com.example.data.model.AdminRole
@@ -68,6 +69,10 @@ class AdminViewModel(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyMap())
 
     val allTransactions: StateFlow<List<WalletTransaction>> = repo.observeAllTransactions()
+        .catch { unwrapFirestoreError(it); emit(emptyList()) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val allAdClaims: StateFlow<List<AdClaimRecord>> = repo.observeAllAdClaims()
         .catch { unwrapFirestoreError(it); emit(emptyList()) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 

@@ -52,6 +52,7 @@ class AdMobManager(private val context: Context) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var rewardedAd: RewardedAd? = null
     private var loadedRewardedUnitId: String = ""
+    private var loadedRewardedIsTestMode: Boolean? = null
     private var rewardedLoadStartedAtMs: Long = 0L
     private var rewardedLoadGeneration: Long = 0L
     private var pendingShow: PendingRewardedShow? = null
@@ -59,6 +60,7 @@ class AdMobManager(private val context: Context) {
 
     private var interstitialAd: InterstitialAd? = null
     private var loadedInterstitialUnitId: String = ""
+    private var loadedInterstitialIsTestMode: Boolean? = null
 
     private val _rewardedState = MutableStateFlow<AdLoadState>(AdLoadState.Idle)
     val rewardedState: StateFlow<AdLoadState> = _rewardedState.asStateFlow()
@@ -73,17 +75,31 @@ class AdMobManager(private val context: Context) {
 
     fun resolveBannerUnitId(configuredId: String, useTestIds: Boolean = false): String {
         val trimmed = configuredId.trim()
-        return if (useTestIds || trimmed.isBlank()) TEST_BANNER_ID else trimmed
+        return if (useTestIds) TEST_BANNER_ID else trimmed
     }
 
     fun resolveRewardedUnitId(configuredId: String, useTestIds: Boolean = false): String {
         val trimmed = configuredId.trim()
-        return if (useTestIds || trimmed.isBlank()) TEST_REWARDED_ID else trimmed
+        return if (useTestIds) TEST_REWARDED_ID else trimmed
     }
 
     fun resolveInterstitialUnitId(configuredId: String, useTestIds: Boolean = false): String {
         val trimmed = configuredId.trim()
-        return if (useTestIds || trimmed.isBlank()) TEST_INTERSTITIAL_ID else trimmed
+        return if (useTestIds) TEST_INTERSTITIAL_ID else trimmed
+    }
+
+    fun clearCachedAds() {
+        runOnMain {
+            cancelPendingRewardedShow()
+            rewardedLoadGeneration++
+            rewardedAd = null
+            loadedRewardedUnitId = ""
+            loadedRewardedIsTestMode = null
+            interstitialAd = null
+            loadedInterstitialUnitId = ""
+            loadedInterstitialIsTestMode = null
+            _rewardedState.value = AdLoadState.Idle
+        }
     }
 
     fun cancelPendingRewardedShow() {
@@ -101,7 +117,18 @@ class AdMobManager(private val context: Context) {
     ) {
         runOnMain {
             val unitId = resolveRewardedUnitId(configuredUnitId, useTestIds)
-            val unitChanged = loadedRewardedUnitId != unitId
+            if (unitId.isBlank()) {
+                rewardedLoadGeneration++
+                rewardedAd = null
+                loadedRewardedUnitId = ""
+                loadedRewardedIsTestMode = null
+                val msg = "AdMob Real Rewarded Unit ID is not configured in Admin Panel."
+                _rewardedState.value = AdLoadState.Failed(msg)
+                failPendingShowIfMatching(unitId, msg)
+                return@runOnMain
+            }
+            val modeChanged = loadedRewardedIsTestMode != null && loadedRewardedIsTestMode != useTestIds
+            val unitChanged = loadedRewardedUnitId != unitId || modeChanged
             val loadStale = _rewardedState.value is AdLoadState.Loading &&
                 (System.currentTimeMillis() - rewardedLoadStartedAtMs) > STALE_LOAD_MS
 
@@ -114,6 +141,7 @@ class AdMobManager(private val context: Context) {
                 rewardedAd = null
             }
             loadedRewardedUnitId = unitId
+            loadedRewardedIsTestMode = useTestIds
             rewardedLoadStartedAtMs = System.currentTimeMillis()
             val gen = ++rewardedLoadGeneration
             _rewardedState.value = AdLoadState.Loading
@@ -126,20 +154,26 @@ class AdMobManager(private val context: Context) {
                     object : RewardedAdLoadCallback() {
                         override fun onAdLoaded(ad: RewardedAd) {
                             runOnMain {
-                                if (gen != rewardedLoadGeneration || loadedRewardedUnitId != unitId) return@runOnMain
+                                if (gen != rewardedLoadGeneration ||
+                                    loadedRewardedUnitId != unitId ||
+                                    loadedRewardedIsTestMode != useTestIds
+                                ) return@runOnMain
                                 rewardedAd = ad
                                 _rewardedState.value = AdLoadState.Ready
-                                Log.d(TAG, "Rewarded ad loaded ($unitId)")
-                                consumePendingShowIfMatching(unitId, ad)
+                                Log.d(TAG, "Rewarded ad loaded ($unitId, testMode=$useTestIds)")
+                                consumePendingShowIfMatching(unitId, useTestIds, ad)
                             }
                         }
 
                         override fun onAdFailedToLoad(error: LoadAdError) {
                             runOnMain {
-                                if (gen != rewardedLoadGeneration || loadedRewardedUnitId != unitId) return@runOnMain
+                                if (gen != rewardedLoadGeneration ||
+                                    loadedRewardedUnitId != unitId ||
+                                    loadedRewardedIsTestMode != useTestIds
+                                ) return@runOnMain
                                 rewardedAd = null
                                 val detail = error.message.ifBlank { "Error code ${error.code}" }
-                                Log.w(TAG, "Rewarded ad failed ($unitId, code=${error.code}): $detail")
+                                Log.w(TAG, "Rewarded ad failed ($unitId, testMode=$useTestIds, code=${error.code}): $detail")
                                 _rewardedState.value = AdLoadState.Failed(detail)
                                 failPendingShowIfMatching(unitId, "Rewarded ad failed to load: $detail")
                             }
@@ -156,9 +190,9 @@ class AdMobManager(private val context: Context) {
         }
     }
 
-    private fun consumePendingShowIfMatching(unitId: String, ad: RewardedAd) {
+    private fun consumePendingShowIfMatching(unitId: String, useTestIds: Boolean, ad: RewardedAd) {
         val pending = pendingShow ?: return
-        if (pending.resolvedUnitId != unitId) return
+        if (pending.resolvedUnitId != unitId || pending.useTestIds != useTestIds) return
         pendingShowTimeout?.let { mainHandler.removeCallbacks(it) }
         pendingShowTimeout = null
         pendingShow = null
@@ -200,7 +234,15 @@ class AdMobManager(private val context: Context) {
     ) {
         runOnMain {
             val resolvedUnitId = resolveRewardedUnitId(configuredUnitId, useTestIds)
-            val cachedAd = if (loadedRewardedUnitId == resolvedUnitId) rewardedAd else null
+            if (resolvedUnitId.isBlank()) {
+                val msg = "AdMob Real Rewarded Unit ID is not configured in Admin Panel."
+                _rewardedState.value = AdLoadState.Failed(msg)
+                onFailedToShow(msg)
+                return@runOnMain
+            }
+            val cachedAd = if (loadedRewardedUnitId == resolvedUnitId && loadedRewardedIsTestMode == useTestIds) {
+                rewardedAd
+            } else null
             if (cachedAd != null) {
                 cancelPendingRewardedShow()
                 presentLoadedRewardedAd(
@@ -231,7 +273,7 @@ class AdMobManager(private val context: Context) {
             )
             val timeoutRunnable = Runnable {
                 val pending = pendingShow ?: return@Runnable
-                if (pending.resolvedUnitId == resolvedUnitId) {
+                if (pending.resolvedUnitId == resolvedUnitId && pending.useTestIds == useTestIds) {
                     pendingShow = null
                     pendingShowTimeout = null
                     _rewardedState.value = AdLoadState.Failed("Ad request timed out. Please retry.")
@@ -242,6 +284,7 @@ class AdMobManager(private val context: Context) {
             mainHandler.postDelayed(timeoutRunnable, SHOW_WAIT_TIMEOUT_MS)
 
             val needsForceReload = loadedRewardedUnitId != resolvedUnitId ||
+                loadedRewardedIsTestMode != useTestIds ||
                 _rewardedState.value !is AdLoadState.Loading ||
                 (System.currentTimeMillis() - rewardedLoadStartedAtMs) > STALE_LOAD_MS
             loadRewardedAd(configuredUnitId, forceReload = needsForceReload, useTestIds = useTestIds)
@@ -317,11 +360,20 @@ class AdMobManager(private val context: Context) {
     fun loadInterstitialAd(configuredUnitId: String, useTestIds: Boolean = false) {
         runOnMain {
             val unitId = resolveInterstitialUnitId(configuredUnitId, useTestIds)
-            if (interstitialAd != null && loadedInterstitialUnitId == unitId) return@runOnMain
-            if (loadedInterstitialUnitId != unitId) {
+            if (unitId.isBlank()) {
+                interstitialAd = null
+                loadedInterstitialUnitId = ""
+                loadedInterstitialIsTestMode = null
+                Log.w(TAG, "AdMob Real Interstitial Unit ID is not configured in Admin Panel.")
+                return@runOnMain
+            }
+            val modeChanged = loadedInterstitialIsTestMode != null && loadedInterstitialIsTestMode != useTestIds
+            if (!modeChanged && interstitialAd != null && loadedInterstitialUnitId == unitId) return@runOnMain
+            if (modeChanged || loadedInterstitialUnitId != unitId) {
                 interstitialAd = null
             }
             loadedInterstitialUnitId = unitId
+            loadedInterstitialIsTestMode = useTestIds
             try {
                 InterstitialAd.load(
                     context.applicationContext,
@@ -330,14 +382,14 @@ class AdMobManager(private val context: Context) {
                     object : InterstitialAdLoadCallback() {
                         override fun onAdLoaded(ad: InterstitialAd) {
                             runOnMain {
-                                if (loadedInterstitialUnitId != unitId) return@runOnMain
+                                if (loadedInterstitialUnitId != unitId || loadedInterstitialIsTestMode != useTestIds) return@runOnMain
                                 interstitialAd = ad
                             }
                         }
 
                         override fun onAdFailedToLoad(error: LoadAdError) {
                             runOnMain {
-                                if (loadedInterstitialUnitId != unitId) return@runOnMain
+                                if (loadedInterstitialUnitId != unitId || loadedInterstitialIsTestMode != useTestIds) return@runOnMain
                                 interstitialAd = null
                                 Log.d(TAG, "Interstitial load skipped: ${error.message}")
                             }
@@ -369,7 +421,14 @@ class AdMobManager(private val context: Context) {
                 return@runOnMain
             }
             val unitId = resolveInterstitialUnitId(configuredUnitId, useTestIds)
-            val ad = (if (loadedInterstitialUnitId == unitId) interstitialAd else null) ?: run {
+            if (unitId.isBlank()) {
+                interstitialAd = null
+                notifyClosed()
+                return@runOnMain
+            }
+            val ad = (if (loadedInterstitialUnitId == unitId && loadedInterstitialIsTestMode == useTestIds) {
+                interstitialAd
+            } else null) ?: run {
                 loadInterstitialAd(configuredUnitId, useTestIds)
                 notifyClosed()
                 return@runOnMain

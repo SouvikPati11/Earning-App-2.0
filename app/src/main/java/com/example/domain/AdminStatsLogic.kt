@@ -1,7 +1,12 @@
 package com.example.domain
 
 import com.example.data.model.AccountStatus
+import com.example.data.model.AdClaimRecord
 import com.example.data.model.BcpWallet
+import com.example.data.model.SubmissionStatus
+import com.example.data.model.SupportRequest
+import com.example.data.model.SupportStatus
+import com.example.data.model.TaskSubmission
 import com.example.data.model.TransactionSource
 import com.example.data.model.UserProfile
 import com.example.data.model.WalletTransaction
@@ -40,11 +45,23 @@ data class AdminOverviewStats(
     val totalWithdrawals: Int = 0,
     val paidWithdrawals: Int = 0,
     val pendingWithdrawals: Int = 0,
+    val pendingSupportTickets: Int = 0,
+    val pendingTasks: Int = 0,
     val totalRewardAdsWatched: Int = 0,
     val totalRewardAdsBcp: Long = 0L
 )
 
 object AdminStatsCalculator {
+    private val REWARDED_AD_FEATURE_KEYS = setOf(
+        "daily_checkin",
+        "scratch_card",
+        "spin_wheel",
+        "watch_ad",
+        "winner_ad_bonus",
+        "mini_game",
+        "quiz"
+    )
+
     private val AD_REWARD_SOURCES = setOf(
         TransactionSource.ADMOB_REWARD.name,
         TransactionSource.UNITY_AD_REWARD.name,
@@ -56,6 +73,11 @@ object AdminStatsCalculator {
         WithdrawalStatus.PENDING.name,
         WithdrawalStatus.UNDER_REVIEW.name,
         WithdrawalStatus.APPROVED.name
+    )
+
+    private val OPEN_SUPPORT_STATUSES = setOf(
+        SupportStatus.OPEN.name,
+        SupportStatus.IN_PROGRESS.name
     )
 
     fun dateRangeFor(
@@ -130,6 +152,9 @@ object AdminStatsCalculator {
         wallets: Map<String, BcpWallet>,
         withdrawals: List<WithdrawalRequest>,
         transactions: List<WalletTransaction>,
+        adClaims: List<AdClaimRecord> = emptyList(),
+        supportRequests: List<SupportRequest> = emptyList(),
+        submissions: List<TaskSubmission> = emptyList(),
         nowMillis: Long = System.currentTimeMillis(),
         timeZone: TimeZone = TimeZone.getDefault()
     ): AdminOverviewStats {
@@ -156,11 +181,55 @@ object AdminStatsCalculator {
             range.contains(ts)
         }
 
-        val adTransactions = transactions.filter { tx ->
-            if (tx.source !in AD_REWARD_SOURCES) return@filter false
-            if (tx.type.contains("DEBIT") || tx.type.contains("REVERSAL")) return@filter false
-            if (filter == AdminDateFilter.LIFETIME) return@filter true
-            range.contains(tx.createdAt?.toDate()?.time)
+        val filteredSupport = if (filter == AdminDateFilter.LIFETIME) {
+            supportRequests
+        } else {
+            supportRequests.filter { range.contains(it.createdAt?.toDate()?.time) }
+        }
+
+        val filteredSubmissions = if (filter == AdminDateFilter.LIFETIME) {
+            submissions
+        } else {
+            submissions.filter { range.contains(it.createdAt?.toDate()?.time) }
+        }
+
+        // Exact deduplicated count of every verified Rewarded Ad across ALL placements
+        // (Daily Check-In, Scratch Card, Spin Wheel, Watch Ad, Mini/HTML Games, Quiz, Winner Bonus).
+        // Banner and Interstitial ads never write to ad_claims and are strictly excluded.
+        val uniqueAdClaimsInRange = adClaims
+            .filter { claim ->
+                val feature = claim.featureKey.trim().lowercase()
+                if (feature !in REWARDED_AD_FEATURE_KEYS) return@filter false
+                if (filter == AdminDateFilter.LIFETIME) return@filter true
+                range.contains(claim.createdAt?.toDate()?.time)
+            }
+            .distinctBy { claim ->
+                val uid = claim.userId.trim()
+                val key = claim.claimId.ifBlank { claim.id }.trim()
+                if (key.isNotBlank()) "$uid::$key" else "${claim.id}::${claim.createdAt?.seconds ?: 0L}"
+            }
+
+        val legacyAdTransactions = if (adClaims.isEmpty()) {
+            transactions.filter { tx ->
+                if (tx.source !in AD_REWARD_SOURCES) return@filter false
+                if (tx.type.contains("DEBIT") || tx.type.contains("REVERSAL")) return@filter false
+                if (filter == AdminDateFilter.LIFETIME) return@filter true
+                range.contains(tx.createdAt?.toDate()?.time)
+            }.distinctBy { tx ->
+                tx.idempotencyKey.ifBlank { tx.id }
+            }
+        } else emptyList()
+
+        val rewardedAdsWatched = if (adClaims.isNotEmpty()) {
+            uniqueAdClaimsInRange.size
+        } else {
+            legacyAdTransactions.size
+        }
+
+        val rewardedAdsBcp = if (adClaims.isNotEmpty()) {
+            uniqueAdClaimsInRange.sumOf { it.rewardBcp.coerceAtLeast(0L) }
+        } else {
+            legacyAdTransactions.sumOf { it.amount.coerceAtLeast(0L) }
         }
 
         return AdminOverviewStats(
@@ -171,8 +240,10 @@ object AdminStatsCalculator {
             totalWithdrawals = filteredWithdrawals.size,
             paidWithdrawals = paidWithdrawalsInRange.size,
             pendingWithdrawals = filteredWithdrawals.count { it.status in OPEN_WITHDRAWAL_STATUSES },
-            totalRewardAdsWatched = adTransactions.size,
-            totalRewardAdsBcp = adTransactions.sumOf { it.amount.coerceAtLeast(0L) }
+            pendingSupportTickets = filteredSupport.count { it.status in OPEN_SUPPORT_STATUSES },
+            pendingTasks = filteredSubmissions.count { it.status == SubmissionStatus.PENDING.name },
+            totalRewardAdsWatched = rewardedAdsWatched,
+            totalRewardAdsBcp = rewardedAdsBcp
         )
     }
 }
