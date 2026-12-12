@@ -10,6 +10,9 @@ import com.example.data.model.AppSetting
 import com.example.data.model.Campaign
 import com.example.data.model.DailyCheckinRecord
 import com.example.data.model.EarningTask
+import com.example.data.model.MiniGameRule
+import com.example.data.model.MiniGamesConfigPayload
+import com.example.data.model.QuizConfigPayload
 import com.example.data.model.ReferralSettingsPayload
 import com.example.data.model.RewardConfig
 import com.example.data.model.ScratchConfigPayload
@@ -26,6 +29,8 @@ import com.example.data.remote.BackendClientProvider
 import com.example.data.remote.IdempotentActionRequest
 import com.example.domain.AdCooldownPolicy
 import com.example.domain.AdGatePolicy
+import com.example.domain.MiniGamePolicy
+import com.example.domain.QuizPolicy
 import com.example.domain.ReferralPolicy
 import com.example.domain.RewardEngineLogic
 import com.example.domain.SpinWheelPolicy
@@ -96,6 +101,34 @@ class EarningRepository(
             .map { snap ->
                 snap.toObjects(AdCooldownRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                     .associateBy { it.featureKey.ifBlank { it.id } }
+            }
+
+    fun observeMiniGamesConfig(): Flow<MiniGamesConfigPayload> =
+        db.collection("app_settings").document("mini_games")
+            .snapshots()
+            .map { snap ->
+                val setting = snap.toObject(AppSetting::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                if (setting != null && setting.payloadJson.isNotBlank()) {
+                    try {
+                        json.decodeFromString<MiniGamesConfigPayload>(setting.payloadJson)
+                    } catch (_: Exception) {
+                        MiniGamesConfigPayload()
+                    }
+                } else MiniGamesConfigPayload()
+            }
+
+    fun observeQuizConfig(): Flow<QuizConfigPayload> =
+        db.collection("app_settings").document("quiz_config")
+            .snapshots()
+            .map { snap ->
+                val setting = snap.toObject(AppSetting::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                if (setting != null && setting.payloadJson.isNotBlank()) {
+                    try {
+                        json.decodeFromString<QuizConfigPayload>(setting.payloadJson)
+                    } catch (_: Exception) {
+                        QuizConfigPayload()
+                    }
+                } else QuizConfigPayload()
             }
 
     suspend fun fetchServerClockOffsetMillis(): Long {
@@ -487,6 +520,8 @@ class EarningRepository(
         todayCount: Int,
         totalCount: Int = 0,
         verifiedAdClaimId: String? = null,
+        clientRoundId: String? = null,
+        fixedRewardBcp: Long? = null,
         cooldownConfig: AdCooldownConfigPayload = AdCooldownConfigPayload(),
         currentScratchCooldown: AdCooldownRecord? = null,
         serverClockOffsetMillis: Long = 0L
@@ -501,7 +536,7 @@ class EarningRepository(
             totalCount = totalCount
         ).onFailure { return Result.failure(it) }
 
-        val requireAd = config?.requireRewardedAd ?: false
+        val requireAd = true
         val nowServerMillis = System.currentTimeMillis() + serverClockOffsetMillis
         if (requireAd && cooldownConfig.scratchCooldownEnabled && currentScratchCooldown != null) {
             val remMillis = AdCooldownPolicy.remainingCooldownMillis(
@@ -522,12 +557,16 @@ class EarningRepository(
         ).onFailure { return Result.failure(it) }
 
         val dateKey = todayKey(serverClockOffsetMillis)
-        val idempotencyKey = WalletLedgerPolicy.sanitizeKey("scratch_${userId}_${dateKey}_${UUID.randomUUID().toString().take(8)}")
+        val roundSuffix = clientRoundId?.trim()?.takeIf { it.isNotBlank() } ?: "${dateKey}_${UUID.randomUUID().toString().take(8)}"
+        val idempotencyKey = WalletLedgerPolicy.sanitizeKey("scratch_${userId}_$roundSuffix")
 
         val backendApi = BackendClientProvider.createOrNull(auth)
         if (backendApi != null) {
             return try {
-                val payload = if (!verifiedAdClaimId.isNullOrBlank()) mapOf("adClaimId" to verifiedAdClaimId) else emptyMap()
+                val payload = buildMap {
+                    if (!verifiedAdClaimId.isNullOrBlank()) put("adClaimId", verifiedAdClaimId)
+                    if (fixedRewardBcp != null) put("previewRewardBcp", fixedRewardBcp.toString())
+                }
                 val resp = backendApi.playScratchCard(IdempotentActionRequest(idempotencyKey = idempotencyKey, payload = payload))
                 val body = resp.body()
                 if (resp.isSuccessful && body?.success == true) {
@@ -553,7 +592,8 @@ class EarningRepository(
 
         val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
         val scratchCfg = RewardEngineLogic.parseScratchConfig(config?.optionsJson, json)
-        val basePicked = RewardEngineLogic.selectScratchPrize(scratchCfg, secureRandom.nextDouble()).coerceIn(0L, 1000L)
+        val basePicked = fixedRewardBcp?.coerceIn(0L, 1000L)
+            ?: RewardEngineLogic.selectScratchPrize(scratchCfg, secureRandom.nextDouble()).coerceIn(0L, 1000L)
         val eligible = config?.withdrawableEligible ?: false
         val safeClaimId = verifiedAdClaimId?.takeIf { it.isNotBlank() }?.let { WalletLedgerPolicy.sanitizeKey(it) }
 
@@ -593,11 +633,15 @@ class EarningRepository(
                 val prevDaily = if (prevDate == dateKey) (scratchCooldownSnap?.getLong("dailyCount") ?: todayCount.toLong()) else todayCount.toLong()
                 val prevTotal = scratchCooldownSnap?.getLong("totalCount") ?: totalCount.toLong()
                 val adNumber = prevDaily + 1L
-                val picked = AdCooldownPolicy.rewardBcpForAdNumber(
-                    adNumber = adNumber,
-                    tiers = cooldownConfig.scratchTiers,
-                    fallbackRewardBcp = basePicked
-                ).coerceIn(0L, 1000L)
+                val picked = if (fixedRewardBcp != null) {
+                    fixedRewardBcp.coerceIn(0L, 1000L)
+                } else {
+                    AdCooldownPolicy.rewardBcpForAdNumber(
+                        adNumber = adNumber,
+                        tiers = cooldownConfig.scratchTiers,
+                        fallbackRewardBcp = basePicked
+                    ).coerceIn(0L, 1000L)
+                }
 
                 if (adClaimRef != null && safeClaimId != null) {
                     tx.set(
@@ -692,6 +736,8 @@ class EarningRepository(
         totalCount: Int = 0,
         verifiedAdClaimId: String? = null,
         preferredSegmentIndex: Int? = null,
+        clientRoundId: String? = null,
+        fixedRewardBcp: Long? = null,
         cooldownConfig: AdCooldownConfigPayload = AdCooldownConfigPayload(),
         currentSpinCooldown: AdCooldownRecord? = null,
         serverClockOffsetMillis: Long = 0L
@@ -706,7 +752,7 @@ class EarningRepository(
             totalCount = totalCount
         ).onFailure { return Result.failure(it) }
 
-        val requireAd = config?.requireRewardedAd ?: false
+        val requireAd = true
         val nowServerMillis = System.currentTimeMillis() + serverClockOffsetMillis
         if (requireAd && cooldownConfig.spinCooldownEnabled && currentSpinCooldown != null) {
             val remMillis = AdCooldownPolicy.remainingCooldownMillis(
@@ -728,7 +774,8 @@ class EarningRepository(
 
         val enabledSegments = parseEnabledSpinSegments(config?.optionsJson)
         val dateKey = todayKey(serverClockOffsetMillis)
-        val idempotencyKey = WalletLedgerPolicy.sanitizeKey("spin_${userId}_${dateKey}_${UUID.randomUUID().toString().take(8)}")
+        val roundSuffix = clientRoundId?.trim()?.takeIf { it.isNotBlank() } ?: "${dateKey}_${UUID.randomUUID().toString().take(8)}"
+        val idempotencyKey = WalletLedgerPolicy.sanitizeKey("spin_${userId}_$roundSuffix")
 
         val backendApi = BackendClientProvider.createOrNull(auth)
         if (backendApi != null) {
@@ -819,11 +866,15 @@ class EarningRepository(
                 val prevDaily = if (prevDate == dateKey) (spinCooldownSnap?.getLong("dailyCount") ?: todayCount.toLong()) else todayCount.toLong()
                 val prevTotal = spinCooldownSnap?.getLong("totalCount") ?: totalCount.toLong()
                 val adNumber = prevDaily + 1L
-                val rewardBcp = AdCooldownPolicy.rewardBcpForAdNumber(
-                    adNumber = adNumber,
-                    tiers = cooldownConfig.spinTiers,
-                    fallbackRewardBcp = chosen.rewardBcp
-                ).coerceIn(0L, 1000L)
+                val rewardBcp = if (fixedRewardBcp != null) {
+                    fixedRewardBcp.coerceIn(0L, 1000L)
+                } else {
+                    AdCooldownPolicy.rewardBcpForAdNumber(
+                        adNumber = adNumber,
+                        tiers = cooldownConfig.spinTiers,
+                        fallbackRewardBcp = chosen.rewardBcp
+                    ).coerceIn(0L, 1000L)
+                }
 
                 if (adClaimRef != null && safeClaimId != null) {
                     tx.set(
@@ -1247,6 +1298,173 @@ class EarningRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.CREATE, subRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun claimMiniGameReward(
+        userId: String,
+        rule: MiniGameRule,
+        sessionId: String,
+        verifiedAdClaimId: String?
+    ): Result<Long> {
+        if (!rule.enabled) {
+            return Result.failure(IllegalStateException("${rule.title} is currently disabled by Admin."))
+        }
+        AdGatePolicy.canCreditRewardedAction(
+            requireRewardedAd = rule.rewardedAdEnabled,
+            verifiedClaimId = verifiedAdClaimId
+        ).onFailure { return Result.failure(it) }
+
+        val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
+        if (uid != userId) return Result.failure(IllegalStateException("User session mismatch."))
+
+        val rewardBcp = rule.rewardBcp.coerceIn(0L, 1000L)
+        if (rewardBcp <= 0L) return Result.success(0L)
+
+        val safeKey = MiniGamePolicy.sessionIdempotencyKey(rule.gameKey, "${uid}_$sessionId")
+        val safeClaimId = verifiedAdClaimId?.takeIf { it.isNotBlank() }?.let { WalletLedgerPolicy.sanitizeKey(it) }
+        val adClaimRef = safeClaimId?.let { db.collection("users").document(uid).collection("ad_claims").document(it) }
+        val txRef = db.collection("transactions").document(WalletLedgerPolicy.txDocId(safeKey))
+        val walletRef = db.collection("wallets").document(uid)
+        val userRef = db.collection("users").document(uid)
+        val refSettingsRef = db.collection("app_settings").document("referral")
+
+        return try {
+            db.runTransaction { tx ->
+                val adClaimSnap = adClaimRef?.let { tx.get(it) }
+                val txSnap = tx.get(txRef)
+                val walletSnap = tx.get(walletRef)
+                val userSnap = tx.get(userRef)
+                val refSettingsSnap = tx.get(refSettingsRef)
+
+                if (txSnap.exists()) {
+                    throw IllegalStateException("Reward already claimed for this game session.")
+                }
+                if (adClaimSnap != null && adClaimSnap.exists()) {
+                    throw IllegalStateException("Rewarded ad claim was already redeemed.")
+                }
+
+                if (adClaimRef != null && safeClaimId != null) {
+                    tx.set(
+                        adClaimRef,
+                        mapOf(
+                            "userId" to uid,
+                            "claimId" to safeClaimId,
+                            "featureKey" to "mini_game",
+                            "rewardBcp" to rewardBcp,
+                            "createdAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+
+                applyWalletAndUserCreditInTx(
+                    tx = tx,
+                    userId = uid,
+                    walletSnap = walletSnap,
+                    userSnap = userSnap,
+                    walletRef = walletRef,
+                    userRef = userRef,
+                    txRef = txRef,
+                    amount = rewardBcp,
+                    source = TransactionSource.MINI_GAME_REWARD,
+                    requestedWithdrawable = false,
+                    description = "${rule.title} reward (+$rewardBcp BCP)",
+                    safeKey = safeKey,
+                    referenceId = sessionId.take(128)
+                )
+                queueUplineCommissionsInTx(tx, uid, userSnap, refSettingsSnap, rewardBcp, safeKey)
+            }.await()
+            Result.success(rewardBcp)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, txRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun claimQuizQuestionReward(
+        userId: String,
+        questionId: String,
+        attemptId: String,
+        isCorrect: Boolean,
+        rule: MiniGameRule,
+        verifiedAdClaimId: String?
+    ): Result<Long> {
+        if (!rule.enabled) {
+            return Result.failure(IllegalStateException("Quiz is currently disabled by Admin."))
+        }
+        AdGatePolicy.canCreditRewardedAction(
+            requireRewardedAd = rule.rewardedAdEnabled,
+            verifiedClaimId = verifiedAdClaimId
+        ).onFailure { return Result.failure(it) }
+
+        val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
+        if (uid != userId) return Result.failure(IllegalStateException("User session mismatch."))
+
+        val rewardBcp = rule.rewardBcp.coerceIn(0L, 1000L)
+        if (rewardBcp <= 0L) return Result.success(0L)
+
+        val safeKey = QuizPolicy.attemptIdempotencyKey(questionId, "${uid}_$attemptId")
+        val safeClaimId = verifiedAdClaimId?.takeIf { it.isNotBlank() }?.let { WalletLedgerPolicy.sanitizeKey(it) }
+        val adClaimRef = safeClaimId?.let { db.collection("users").document(uid).collection("ad_claims").document(it) }
+        val txRef = db.collection("transactions").document(WalletLedgerPolicy.txDocId(safeKey))
+        val walletRef = db.collection("wallets").document(uid)
+        val userRef = db.collection("users").document(uid)
+        val refSettingsRef = db.collection("app_settings").document("referral")
+
+        return try {
+            db.runTransaction { tx ->
+                val adClaimSnap = adClaimRef?.let { tx.get(it) }
+                val txSnap = tx.get(txRef)
+                val walletSnap = tx.get(walletRef)
+                val userSnap = tx.get(userRef)
+                val refSettingsSnap = tx.get(refSettingsRef)
+
+                if (txSnap.exists()) {
+                    throw IllegalStateException("Reward already claimed for this question.")
+                }
+                if (adClaimSnap != null && adClaimSnap.exists()) {
+                    throw IllegalStateException("Rewarded ad claim was already redeemed.")
+                }
+
+                if (adClaimRef != null && safeClaimId != null) {
+                    tx.set(
+                        adClaimRef,
+                        mapOf(
+                            "userId" to uid,
+                            "claimId" to safeClaimId,
+                            "featureKey" to "quiz",
+                            "rewardBcp" to rewardBcp,
+                            "createdAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+
+                val statusLabel = if (isCorrect) "Correct Answer" else "Participation Bonus"
+                applyWalletAndUserCreditInTx(
+                    tx = tx,
+                    userId = uid,
+                    walletSnap = walletSnap,
+                    userSnap = userSnap,
+                    walletRef = walletRef,
+                    userRef = userRef,
+                    txRef = txRef,
+                    amount = rewardBcp,
+                    source = TransactionSource.QUIZ_REWARD,
+                    requestedWithdrawable = false,
+                    description = "Quiz ($statusLabel): +$rewardBcp BCP",
+                    safeKey = safeKey,
+                    referenceId = questionId.take(128)
+                )
+                queueUplineCommissionsInTx(tx, uid, userSnap, refSettingsSnap, rewardBcp, safeKey)
+            }.await()
+            Result.success(rewardBcp)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, txRef.path)
             Result.failure(e)
         }
     }

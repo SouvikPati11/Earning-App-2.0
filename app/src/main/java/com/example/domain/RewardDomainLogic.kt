@@ -6,6 +6,10 @@ import com.example.data.model.EarningTask
 import com.example.data.model.GameContestConfig
 import com.example.data.model.LudoMode
 import com.example.data.model.LudoSettingsPayload
+import com.example.data.model.MiniGameKeys
+import com.example.data.model.MiniGameRule
+import com.example.data.model.QuizCategory
+import com.example.data.model.QuizQuestion
 import com.example.data.model.ReferralLevelRule
 import com.example.data.model.ReferralSettingsPayload
 import com.example.data.model.RemoveAdsSettingsPayload
@@ -56,7 +60,9 @@ object WalletLedgerPolicy {
             TransactionSource.UNITY_AD_REWARD,
             TransactionSource.WINNER_AD_BONUS,
             TransactionSource.LUDO_MATCH,
-            TransactionSource.GAME_POINTS_BONUS -> false
+            TransactionSource.GAME_POINTS_BONUS,
+            TransactionSource.MINI_GAME_REWARD,
+            TransactionSource.QUIZ_REWARD -> false
             else -> requestedWithdrawable
         }
     }
@@ -793,3 +799,70 @@ object TaskFilterLogic {
         return Result.success(Unit)
     }
 }
+
+object MiniGamePolicy {
+    fun supportsCustomTimeLimit(gameKey: String): Boolean {
+        return gameKey != MiniGameKeys.TIC_TAC_TOE && gameKey != MiniGameKeys.QUIZ
+    }
+
+    fun effectiveTimeLimitSeconds(gameKey: String, requestedSeconds: Long): Long {
+        return if (!supportsCustomTimeLimit(gameKey)) 0L
+        else if (requestedSeconds > 0L) requestedSeconds else 60L
+    }
+
+    fun resolveTimeLimitSeconds(rule: MiniGameRule): Long {
+        return effectiveTimeLimitSeconds(rule.gameKey, rule.timeLimitSeconds)
+    }
+
+    fun validateRule(rule: MiniGameRule): Result<Unit> {
+        if (rule.gameKey.isBlank() || rule.title.trim().length < 2) {
+            return Result.failure(IllegalArgumentException("Game title must be at least 2 characters."))
+        }
+        if (rule.rewardBcp !in 0L..1000L) {
+            return Result.failure(IllegalArgumentException("${rule.title}: Reward BCP must be between 0 and 1,000."))
+        }
+        if (rule.timeLimitSeconds !in 0L..3600L) {
+            return Result.failure(IllegalArgumentException("${rule.title}: Time limit must be 0–3,600 seconds."))
+        }
+        if (rule.dailyRewardLimit < 0L || rule.dailyRewardLimit > 1000L) {
+            return Result.failure(IllegalArgumentException("${rule.title}: Daily limit must be 0–1,000."))
+        }
+        return Result.success(Unit)
+    }
+
+    fun sessionIdempotencyKey(gameKey: String, sessionId: String): String =
+        WalletLedgerPolicy.sanitizeKey("mg_${gameKey}_${sessionId}")
+}
+
+object QuizPolicy {
+    fun validateCategory(cat: QuizCategory): Result<Unit> {
+        if (cat.name.trim().isEmpty()) {
+            return Result.failure(IllegalArgumentException("Category name cannot be empty."))
+        }
+        return Result.success(Unit)
+    }
+
+    fun validateQuestion(q: QuizQuestion): Result<Unit> {
+        if (q.categoryId.isBlank()) {
+            return Result.failure(IllegalArgumentException("Select a category for the question."))
+        }
+        if (q.question.trim().length < 3) {
+            return Result.failure(IllegalArgumentException("Question text must be at least 3 characters."))
+        }
+        if (q.options.size != 4 || q.options.any { it.trim().isEmpty() }) {
+            return Result.failure(IllegalArgumentException("All 4 MCQ options (A, B, C, D) are required."))
+        }
+        if (q.correctIndex !in 0..3) {
+            return Result.failure(IllegalArgumentException("Select a valid correct option (A–D)."))
+        }
+        return Result.success(Unit)
+    }
+
+    fun evaluateAnswer(question: QuizQuestion, selectedIndex: Int): Boolean {
+        return selectedIndex in question.options.indices && selectedIndex == question.correctIndex
+    }
+
+    fun attemptIdempotencyKey(questionId: String, attemptId: String): String =
+        WalletLedgerPolicy.sanitizeKey("qz_${questionId}_${attemptId}")
+}
+

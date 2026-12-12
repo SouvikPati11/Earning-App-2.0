@@ -18,6 +18,8 @@ import com.example.data.model.EarningTask
 import com.example.data.model.GameContestsPayload
 import com.example.data.model.LudoRoom
 import com.example.data.model.LudoSettingsPayload
+import com.example.data.model.MiniGamesConfigPayload
+import com.example.data.model.QuizConfigPayload
 import com.example.data.model.ReferralRecord
 import com.example.data.model.ReferralSettingsPayload
 import com.example.data.model.RemoveAdsSettingsPayload
@@ -148,6 +150,14 @@ class AdminViewModel(
         .catch { unwrapFirestoreError(it); emit(WithdrawalSettingsPayload()) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), WithdrawalSettingsPayload())
 
+    val miniGamesConfig: StateFlow<MiniGamesConfigPayload> = repo.observeMiniGamesConfig()
+        .catch { unwrapFirestoreError(it); emit(MiniGamesConfigPayload()) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), MiniGamesConfigPayload())
+
+    val quizConfig: StateFlow<QuizConfigPayload> = repo.observeQuizConfig()
+        .catch { unwrapFirestoreError(it); emit(QuizConfigPayload()) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), QuizConfigPayload())
+
     fun observeUserTransactions(userId: String): Flow<List<WalletTransaction>> =
         repo.observeUserTransactions(userId)
             .catch { unwrapFirestoreError(it); emit(emptyList()) }
@@ -259,6 +269,18 @@ class AdminViewModel(
         repo.saveGameContests(payload)
             .onSuccess { _adminEvents.tryEmit("Game contests updated.") }
             .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Contest save failed.") }
+    }
+
+    fun saveMiniGamesConfig(payload: MiniGamesConfigPayload) = viewModelScope.launch {
+        repo.saveMiniGamesConfig(payload)
+            .onSuccess { _adminEvents.tryEmit("Game settings & ad controls saved.") }
+            .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Game settings save failed.") }
+    }
+
+    fun saveQuizConfig(payload: QuizConfigPayload) = viewModelScope.launch {
+        repo.saveQuizConfig(payload)
+            .onSuccess { _adminEvents.tryEmit("Quiz categories & questions saved.") }
+            .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Quiz save failed.") }
     }
 
     fun adjustGamePoints(userId: String, amountGp: Long, isCredit: Boolean, reason: String) =

@@ -100,7 +100,7 @@ private enum class AdminTab(val label: String, val icon: ImageVector) {
     TASKS("Tasks", Icons.Filled.AssignmentTurnedIn),
     REWARDS("Rewards & Ref", Icons.Filled.CardGiftcard),
     ADS("Ads & Limits", Icons.Filled.PlayCircle),
-    CONTESTS("Contests", Icons.Filled.EmojiEvents),
+    CONTESTS("Games & Quiz", Icons.Filled.EmojiEvents),
     WITHDRAWALS("Payouts", Icons.Filled.Payments),
     CMS("App & CMS", Icons.Filled.Web),
     OPS("Ops & RBAC", Icons.Filled.AdminPanelSettings)
@@ -131,6 +131,8 @@ fun AdminPanelScreen(
     val adCooldownConfig by adminViewModel.adCooldownConfig.collectAsState()
     val ludoSettings by adminViewModel.ludoSettings.collectAsState()
     val gameContests by adminViewModel.gameContests.collectAsState()
+    val miniGamesConfig by adminViewModel.miniGamesConfig.collectAsState()
+    val quizConfig by adminViewModel.quizConfig.collectAsState()
     val appConfig by adminViewModel.appConfig.collectAsState()
     val cmsConfig by adminViewModel.cmsConfig.collectAsState()
     val referralSettings by adminViewModel.referralSettings.collectAsState()
@@ -806,6 +808,14 @@ fun AdminPanelScreen(
             }
 
             AdminTab.CONTESTS -> {
+                item {
+                    AdminGameManagementSection(
+                        miniGamesConfig = miniGamesConfig,
+                        quizConfig = quizConfig,
+                        onSaveMiniGamesConfig = { adminViewModel.saveMiniGamesConfig(it) },
+                        onSaveQuizConfig = { adminViewModel.saveQuizConfig(it) }
+                    )
+                }
                 item {
                     AdminGameContestsSection(
                         gameContests = gameContests,

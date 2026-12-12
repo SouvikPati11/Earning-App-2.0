@@ -174,7 +174,7 @@ service cloud.firestore {
         allow create: if isValidId(claimId) && request.auth != null && request.auth.uid == userId &&
                          request.resource.data.userId == userId &&
                          request.resource.data.claimId == claimId &&
-                         request.resource.data.featureKey in ['daily_checkin', 'scratch_card', 'spin_wheel', 'watch_ad', 'winner_ad_bonus'] &&
+                         request.resource.data.featureKey in ['daily_checkin', 'scratch_card', 'spin_wheel', 'watch_ad', 'winner_ad_bonus', 'mini_game', 'quiz'] &&
                          request.resource.data.rewardBcp is int && request.resource.data.rewardBcp >= 0 && request.resource.data.rewardBcp <= 1000 &&
                          request.resource.data.createdAt is timestamp && request.resource.data.createdAt <= request.time &&
                          request.resource.data.keys().hasAll(['userId', 'claimId', 'featureKey', 'rewardBcp', 'createdAt']) &&
@@ -275,7 +275,7 @@ service cloud.firestore {
       function isValidTx(d) {
         return d.userId is string && d.userId.size() >= 1 && d.userId.size() <= 128 &&
                d.type in ['CREDIT', 'DEBIT', 'REVERSAL', 'ADJUSTMENT', 'WITHDRAWAL_RESERVE', 'WITHDRAWAL_RELEASE', 'WITHDRAWAL_PAID', 'LUDO_ENTRY', 'LUDO_REWARD', 'GAME_POINTS_CREDIT', 'GAME_POINTS_DEBIT'] &&
-               d.source in ['DAILY_CHECKIN', 'SCRATCH_CARD', 'SPIN_WHEEL', 'TASK_REWARD', 'ADMOB_REWARD', 'UNITY_AD_REWARD', 'WINNER_AD_BONUS', 'WITHDRAWAL', 'LUDO_MATCH', 'ADMIN_ADJUSTMENT', 'CAMPAIGN', 'REFERRAL_BONUS', 'REMOVE_ADS', 'GAME_POINTS_BONUS'] &&
+               d.source in ['DAILY_CHECKIN', 'SCRATCH_CARD', 'SPIN_WHEEL', 'TASK_REWARD', 'ADMOB_REWARD', 'UNITY_AD_REWARD', 'WINNER_AD_BONUS', 'WITHDRAWAL', 'LUDO_MATCH', 'ADMIN_ADJUSTMENT', 'CAMPAIGN', 'REFERRAL_BONUS', 'REMOVE_ADS', 'GAME_POINTS_BONUS', 'MINI_GAME_REWARD', 'QUIZ_REWARD'] &&
                d.amount is int && d.amount > 0 && d.amount <= 10000000 &&
                d.withdrawableEligible is bool &&
                (!('currencyBucket' in d) || d.currencyBucket in ['BCP', 'GAME_POINTS']) &&
@@ -284,6 +284,8 @@ service cloud.firestore {
                (d.source != 'WINNER_AD_BONUS' || d.withdrawableEligible == false) &&
                (d.source != 'LUDO_MATCH' || d.withdrawableEligible == false) &&
                (d.source != 'GAME_POINTS_BONUS' || d.withdrawableEligible == false) &&
+               (d.source != 'MINI_GAME_REWARD' || d.withdrawableEligible == false) &&
+               (d.source != 'QUIZ_REWARD' || d.withdrawableEligible == false) &&
                (!('currencyBucket' in d) || d.currencyBucket != 'GAME_POINTS' || d.withdrawableEligible == false) &&
                d.status in ['PENDING', 'COMPLETED', 'REVERSED', 'FAILED'] &&
                d.description is string && d.description.size() >= 1 && d.description.size() <= 240 &&

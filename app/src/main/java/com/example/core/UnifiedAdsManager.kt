@@ -204,7 +204,7 @@ class UnifiedAdsManager(
                 if (rewNet == AdNetworkType.UNITY) {
                     loadUnityRewarded(settings.unityRewardedPlacement, forceReload = configChanged)
                 }
-                if (interNet == AdNetworkType.UNITY && settings.interstitialEnabled) {
+                if (interNet == AdNetworkType.UNITY) {
                     loadUnityInterstitial(settings.unityInterstitialPlacement, forceReload = configChanged)
                 }
             }
@@ -217,7 +217,7 @@ class UnifiedAdsManager(
             )
             _rewardedState.value = adMobManager.rewardedState.value
         }
-        if (interNet == AdNetworkType.ADMOB && settings.interstitialEnabled) {
+        if (interNet == AdNetworkType.ADMOB) {
             adMobManager.loadInterstitialAd(
                 configuredUnitId = settings.interstitialUnitId,
                 useTestIds = settings.admobTestMode
@@ -422,8 +422,12 @@ class UnifiedAdsManager(
         )
     }
 
-    fun showInterstitialIfReady(activity: Activity, settings: AdMobSettingsPayload) {
-        if (!settings.adsEnabled || !settings.interstitialEnabled) return
+    fun showInterstitialIfReady(
+        activity: Activity,
+        settings: AdMobSettingsPayload,
+        placementEnabled: Boolean = settings.interstitialEnabled
+    ) {
+        if (!settings.adsEnabled || !placementEnabled) return
         when (settings.interstitialNetworkEnum()) {
             AdNetworkType.ADMOB -> adMobManager.showInterstitialIfReady(
                 activity = activity,

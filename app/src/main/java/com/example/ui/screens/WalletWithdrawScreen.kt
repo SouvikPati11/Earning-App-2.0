@@ -40,6 +40,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -87,6 +88,7 @@ import java.util.Locale
 @Composable
 fun WalletWithdrawScreen(
     initialShowWithdraw: Boolean,
+    withdrawTrigger: Int = 0,
     cmsPage: CmsPageConfig = CmsPageConfig(),
     walletState: UiState<BcpWallet>,
     transactionsState: UiState<List<WalletTransaction>>,
@@ -98,9 +100,14 @@ fun WalletWithdrawScreen(
     onRequestWithdrawal: (PaymentMethodRule, Long, String, () -> Unit) -> Unit,
     onCancelWithdrawal: (WithdrawalRequest) -> Unit
 ) {
-    var showWithdrawTab by remember(initialShowWithdraw) { mutableStateOf(initialShowWithdraw) }
-    var isWithdrawalOpenFormVisible by remember { mutableStateOf(false) }
+    var showWithdrawTab by remember { mutableStateOf(initialShowWithdraw) }
+    var isWithdrawalOpenFormVisible by remember { mutableStateOf(initialShowWithdraw) }
     var txFilter by remember { mutableStateOf("ALL") }
+
+    LaunchedEffect(initialShowWithdraw, withdrawTrigger) {
+        showWithdrawTab = initialShowWithdraw
+        isWithdrawalOpenFormVisible = initialShowWithdraw
+    }
 
     val wallet = (walletState as? UiState.Success)?.data ?: BcpWallet()
     val allTransactions = (transactionsState as? UiState.Success)?.data ?: emptyList()
@@ -151,8 +158,11 @@ fun WalletWithdrawScreen(
                 )
                 Arena3dPillTab(
                     selected = showWithdrawTab,
-                    label = "Withdrawals (${withdrawals.size})",
-                    onClick = { showWithdrawTab = true },
+                    label = "Withdraw (${withdrawals.size})",
+                    onClick = {
+                        showWithdrawTab = true
+                        isWithdrawalOpenFormVisible = true
+                    },
                     modifier = Modifier.testTag("wallet_withdraw_tab")
                 )
             }
@@ -257,28 +267,7 @@ fun WalletWithdrawScreen(
                 }
             }
         } else {
-            // 1. Withdrawal History shown FIRST
-            item {
-                SectionHeader(
-                    title = "Withdrawal History",
-                    subtitle = "Track status, amount, and payout details"
-                )
-            }
-
-            if (withdrawals.isEmpty()) {
-                item {
-                    EmptyStateCard(
-                        title = "No Withdrawals Yet",
-                        message = "Open Withdrawal below once you are ready to redeem BCP Points."
-                    )
-                }
-            } else {
-                items(withdrawals, key = { it.id }) { req ->
-                    WithdrawalHistoryCard(req = req, onCancel = { onCancelWithdrawal(req) })
-                }
-            }
-
-            // 2. Separate "Withdrawal Open" section BELOW Withdrawal History
+            // 1. Direct "Withdrawal Open" header & expanded Withdrawal Request Form
             item {
                 val systemStatus = withdrawalSettings.systemStatusEnum()
                 val systemAllowsWithdraw = withdrawalsEnabled && systemStatus == WithdrawalSystemStatus.ACTIVE
@@ -356,6 +345,27 @@ fun WalletWithdrawScreen(
                             }
                         }
                     )
+                }
+            }
+
+            // 2. Separated Withdrawal History below
+            item {
+                SectionHeader(
+                    title = "Withdrawal History",
+                    subtitle = "Track status, amount, and payout details"
+                )
+            }
+
+            if (withdrawals.isEmpty()) {
+                item {
+                    EmptyStateCard(
+                        title = "No Withdrawals Yet",
+                        message = "Submit a withdrawal request above once you are ready to redeem BCP Points."
+                    )
+                }
+            } else {
+                items(withdrawals, key = { it.id }) { req ->
+                    WithdrawalHistoryCard(req = req, onCancel = { onCancelWithdrawal(req) })
                 }
             }
         }

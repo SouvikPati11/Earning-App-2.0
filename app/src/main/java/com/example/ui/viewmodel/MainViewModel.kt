@@ -31,7 +31,9 @@ import com.example.data.model.LudoMode
 import com.example.data.model.LudoRoom
 import com.example.data.model.LudoSettingsPayload
 import com.example.data.model.LudoVisibility
+import com.example.data.model.MiniGamesConfigPayload
 import com.example.data.model.PaymentMethodRule
+import com.example.data.model.QuizConfigPayload
 import com.example.data.model.ReferralRecord
 import com.example.data.model.ReferralSettingsPayload
 import com.example.data.model.RewardConfig
@@ -260,6 +262,16 @@ class MainViewModel(
             }
             .catch { unwrapFirestoreError(it); emit(AdMobSettingsPayload()) }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_MS), AdMobSettingsPayload())
+
+    val miniGamesConfig: StateFlow<MiniGamesConfigPayload> =
+        earningRepo.observeMiniGamesConfig()
+            .catch { unwrapFirestoreError(it); emit(MiniGamesConfigPayload()) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_MS), MiniGamesConfigPayload())
+
+    val quizConfig: StateFlow<QuizConfigPayload> =
+        earningRepo.observeQuizConfig()
+            .catch { unwrapFirestoreError(it); emit(QuizConfigPayload()) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_MS), QuizConfigPayload())
 
     val ludoSettings: StateFlow<LudoSettingsPayload> =
         ludoRepo.observeLudoSettings()
@@ -493,8 +505,37 @@ class MainViewModel(
         }
     }
 
+    fun previewScratchRewardBcp(): Long {
+        val today = todayKey()
+        val count = scratchSessions.value.count { it.dateKey == today }
+        val adNumber = count + 1L
+        val cfg = parseScratchConfig()
+        val basePicked = RewardEngineLogic.selectScratchPrize(cfg, java.security.SecureRandom().nextDouble()).coerceIn(0L, 1000L)
+        return AdCooldownPolicy.rewardBcpForAdNumber(
+            adNumber = adNumber,
+            tiers = adCooldownConfig.value.scratchTiers,
+            fallbackRewardBcp = basePicked
+        ).coerceIn(0L, 1000L)
+    }
+
+    fun previewSpinOutcome(): Pair<Int, Long> {
+        val today = todayKey()
+        val count = spinSessions.value.count { it.dateKey == today }
+        val adNumber = count + 1L
+        val segments = parseSpinSegments()
+        val selection = com.example.domain.SpinWheelPolicy.selectWeightedSegment(segments, java.security.SecureRandom().nextDouble())
+        val reward = AdCooldownPolicy.rewardBcpForAdNumber(
+            adNumber = adNumber,
+            tiers = adCooldownConfig.value.spinTiers,
+            fallbackRewardBcp = selection.segment.rewardBcp
+        ).coerceIn(0L, 1000L)
+        return selection.enabledIndex to reward
+    }
+
     fun playScratchCard(
         verifiedAdClaimId: String? = null,
+        clientRoundId: String? = null,
+        fixedRewardBcp: Long? = null,
         onResult: (Result<ScratchSession>) -> Unit
     ) = viewModelScope.launch {
         if (!appConfig.value.scratchEnabled) {
@@ -503,7 +544,8 @@ class MainViewModel(
             onResult(Result.failure(err))
             return@launch
         }
-        if (!acquireActionLock("scratch")) return@launch
+        val lockKey = if (!clientRoundId.isNullOrBlank()) "scratch_$clientRoundId" else "scratch"
+        if (!acquireActionLock(lockKey)) return@launch
         try {
             val today = todayKey()
             val count = scratchSessions.value.count { it.dateKey == today }
@@ -513,23 +555,27 @@ class MainViewModel(
                 todayCount = count,
                 totalCount = scratchSessions.value.size,
                 verifiedAdClaimId = verifiedAdClaimId,
+                clientRoundId = clientRoundId,
+                fixedRewardBcp = fixedRewardBcp,
                 cooldownConfig = adCooldownConfig.value,
                 currentScratchCooldown = adCooldowns.value["scratch"],
                 serverClockOffsetMillis = _serverClockOffsetMillis.value
             )
             res.onSuccess {
                 walletRepo.fetchWalletSnapshot(currentUserId)
-                emitMessage("Scratch revealed +${it.rewardBcp} BCP Points!")
+                emitMessage("Scratch reward claimed! +${it.rewardBcp} BCP Points")
             }.onFailure { emitMessage(it.localizedMessage ?: "Scratch failed.") }
             onResult(res)
         } finally {
-            releaseActionLock("scratch")
+            releaseActionLock(lockKey)
         }
     }
 
     fun playSpinWheel(
         verifiedAdClaimId: String? = null,
         preferredSegmentIndex: Int? = null,
+        clientRoundId: String? = null,
+        fixedRewardBcp: Long? = null,
         onResult: (Result<SpinSession>) -> Unit
     ) = viewModelScope.launch {
         if (!appConfig.value.spinEnabled) {
@@ -538,7 +584,8 @@ class MainViewModel(
             onResult(Result.failure(err))
             return@launch
         }
-        if (!acquireActionLock("spin")) return@launch
+        val lockKey = if (!clientRoundId.isNullOrBlank()) "spin_$clientRoundId" else "spin"
+        if (!acquireActionLock(lockKey)) return@launch
         try {
             val today = todayKey()
             val count = spinSessions.value.count { it.dateKey == today }
@@ -549,17 +596,80 @@ class MainViewModel(
                 totalCount = spinSessions.value.size,
                 verifiedAdClaimId = verifiedAdClaimId,
                 preferredSegmentIndex = preferredSegmentIndex,
+                clientRoundId = clientRoundId,
+                fixedRewardBcp = fixedRewardBcp,
                 cooldownConfig = adCooldownConfig.value,
                 currentSpinCooldown = adCooldowns.value["spin"],
                 serverClockOffsetMillis = _serverClockOffsetMillis.value
             )
             res.onSuccess {
                 walletRepo.fetchWalletSnapshot(currentUserId)
-                emitMessage("Spin landed on ${it.segmentLabel}! +${it.rewardBcp} BCP Points")
+                emitMessage("Spin reward claimed! +${it.rewardBcp} BCP Points")
             }.onFailure { emitMessage(it.localizedMessage ?: "Spin failed.") }
             onResult(res)
         } finally {
-            releaseActionLock("spin")
+            releaseActionLock(lockKey)
+        }
+    }
+
+    fun claimMiniGameReward(
+        gameKey: String,
+        sessionId: String,
+        verifiedAdClaimId: String?,
+        onResult: (Result<Long>) -> Unit
+    ) = viewModelScope.launch {
+        if (!appConfig.value.ludoEnabled) {
+            val err = IllegalStateException("Game section is currently disabled by Admin.")
+            emitMessage(err.message!!)
+            onResult(Result.failure(err))
+            return@launch
+        }
+        val rule = miniGamesConfig.value.ruleFor(gameKey)
+        val lockKey = "mg_${gameKey}_$sessionId"
+        if (!acquireActionLock(lockKey)) return@launch
+        try {
+            val res = earningRepo.claimMiniGameReward(
+                userId = currentUserId,
+                rule = rule,
+                sessionId = sessionId,
+                verifiedAdClaimId = verifiedAdClaimId
+            )
+            res.onSuccess { credited ->
+                walletRepo.fetchWalletSnapshot(currentUserId)
+                if (credited > 0L) emitMessage("${rule.title}: +$credited BCP Points credited!")
+            }.onFailure { emitMessage(it.localizedMessage ?: "Reward claim failed.") }
+            onResult(res)
+        } finally {
+            releaseActionLock(lockKey)
+        }
+    }
+
+    fun claimQuizQuestionReward(
+        questionId: String,
+        attemptId: String,
+        isCorrect: Boolean,
+        verifiedAdClaimId: String?,
+        onResult: (Result<Long>) -> Unit
+    ) = viewModelScope.launch {
+        val rule = miniGamesConfig.value.ruleFor(com.example.data.model.MiniGameKeys.QUIZ)
+        val lockKey = "qz_${questionId}_$attemptId"
+        if (!acquireActionLock(lockKey)) return@launch
+        try {
+            val res = earningRepo.claimQuizQuestionReward(
+                userId = currentUserId,
+                questionId = questionId,
+                attemptId = attemptId,
+                isCorrect = isCorrect,
+                rule = rule,
+                verifiedAdClaimId = verifiedAdClaimId
+            )
+            res.onSuccess { credited ->
+                walletRepo.fetchWalletSnapshot(currentUserId)
+                if (credited > 0L) emitMessage("Quiz reward credited! +$credited BCP Points")
+            }.onFailure { emitMessage(it.localizedMessage ?: "Quiz reward claim failed.") }
+            onResult(res)
+        } finally {
+            releaseActionLock(lockKey)
         }
     }
 

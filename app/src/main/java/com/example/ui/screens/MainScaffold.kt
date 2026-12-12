@@ -62,6 +62,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -165,13 +166,14 @@ fun AuthenticatedAppScaffold(
     val adMobSettings by mainViewModel.adMobSettings.collectAsState()
     val ludoSettings by mainViewModel.ludoSettings.collectAsState()
     val gameContests by mainViewModel.gameContests.collectAsState()
+    val miniGamesConfig by mainViewModel.miniGamesConfig.collectAsState()
+    val quizConfig by mainViewModel.quizConfig.collectAsState()
     val referralSettings by mainViewModel.referralSettings.collectAsState()
     val myReferrals by mainViewModel.myReferrals.collectAsState()
     val myReferralPayouts by mainViewModel.myReferralPayouts.collectAsState()
     val publicRooms by mainViewModel.publicRooms.collectAsState()
     val myRooms by mainViewModel.myRooms.collectAsState()
     val matchHistory by mainViewModel.matchHistory.collectAsState()
-    val leaderboard by mainViewModel.leaderboard.collectAsState()
     val localLudo by mainViewModel.localLudo.collectAsState()
     val notifications by mainViewModel.notifications.collectAsState()
     val announcements by mainViewModel.announcements.collectAsState()
@@ -180,6 +182,8 @@ fun AuthenticatedAppScaffold(
     val inFlightActions by mainViewModel.inFlightActions.collectAsState()
 
     var openWalletInWithdrawMode by remember { mutableStateOf(false) }
+    var walletWithdrawTrigger by remember { mutableIntStateOf(0) }
+    var isMiniGameActive by remember { mutableStateOf(false) }
     var selectedEarnTab by remember { mutableStateOf(EarnTab.CHECKIN) }
 
     val userProfile = (userProfileState as? UiState.Success)?.data
@@ -282,8 +286,11 @@ fun AuthenticatedAppScaffold(
         return
     }
 
-    val navigateTopLevel: (AppRoute) -> Unit = { route ->
-        if (route == AppRoute.Wallet) openWalletInWithdrawMode = false
+    fun navigateTopLevel(route: AppRoute, resetWalletWithdraw: Boolean = true) {
+        isMiniGameActive = false
+        if (route == AppRoute.Wallet && resetWalletWithdraw) {
+            openWalletInWithdrawMode = false
+        }
         if (route == AppRoute.Home) {
             if (localLudo.active) {
                 mainViewModel.exitLocalPractice()
@@ -320,7 +327,8 @@ fun AuthenticatedAppScaffold(
             }
             routeStr == "withdraw" -> {
                 openWalletInWithdrawMode = true
-                navigateTopLevel(AppRoute.Wallet)
+                walletWithdrawTrigger++
+                navigateTopLevel(AppRoute.Wallet, resetWalletWithdraw = false)
             }
             routeStr == "tasks" -> navController.navigate(AppRoute.Tasks)
             routeStr == "referral" -> navController.navigate(AppRoute.Referral)
@@ -345,7 +353,7 @@ fun AuthenticatedAppScaffold(
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = backStackEntry?.destination
     val showPrimaryChrome = currentDestination?.hasRoute<AppRoute.Admin>() != true
-    val showNavChrome = showPrimaryChrome && !localLudo.active
+    val showNavChrome = showPrimaryChrome && !localLudo.active && !isMiniGameActive
 
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.3f
 
@@ -574,7 +582,8 @@ fun AuthenticatedAppScaffold(
                                     onNavigateReferral = { navController.navigate(AppRoute.Referral) },
                                     onNavigateWithdraw = {
                                         openWalletInWithdrawMode = true
-                                        navigateTopLevel(AppRoute.Wallet)
+                                        walletWithdrawTrigger++
+                                        navigateTopLevel(AppRoute.Wallet, resetWalletWithdraw = false)
                                     },
                                     onNavigateLudo = { navigateTopLevel(AppRoute.Ludo) },
                                     onNavigateWallet = {
@@ -621,9 +630,13 @@ fun AuthenticatedAppScaffold(
                                     soundEnabled = prefs.soundEffectsEnabled,
                                     hapticsEnabled = prefs.hapticsEnabled,
                                     onClaimCheckin = { claimId -> mainViewModel.claimDailyCheckin(claimId) },
-                                    onPlayScratch = { claimId, cb -> mainViewModel.playScratchCard(claimId, cb) },
-                                    onPlaySpin = { claimId, preferredIdx, cb ->
-                                        mainViewModel.playSpinWheel(claimId, preferredIdx, cb)
+                                    onPreviewScratchReward = { mainViewModel.previewScratchRewardBcp() },
+                                    onPreviewSpinOutcome = { mainViewModel.previewSpinOutcome() },
+                                    onPlayScratch = { claimId, roundId, fixedBcp, cb ->
+                                        mainViewModel.playScratchCard(claimId, roundId, fixedBcp, cb)
+                                    },
+                                    onPlaySpin = { claimId, preferredIdx, roundId, fixedBcp, cb ->
+                                        mainViewModel.playSpinWheel(claimId, preferredIdx, roundId, fixedBcp, cb)
                                     },
                                     onAdRewardEarned = { network, unitId, claimId ->
                                         mainViewModel.recordAdMobReward(unitId, claimId, network)
@@ -670,6 +683,7 @@ fun AuthenticatedAppScaffold(
                             composable<AppRoute.Wallet> {
                                 WalletWithdrawScreen(
                                     initialShowWithdraw = openWalletInWithdrawMode,
+                                    withdrawTrigger = walletWithdrawTrigger,
                                     cmsPage = cmsConfig.pages["wallet"] ?: CmsPageConfig(),
                                     walletState = walletState,
                                     transactionsState = transactionsState,
@@ -697,7 +711,8 @@ fun AuthenticatedAppScaffold(
                                     ludoEnabled = appConfig.ludoEnabled,
                                     bcpBalance = wallet.totalBalance,
                                     matchHistory = matchHistory,
-                                    leaderboard = leaderboard,
+                                    miniGamesConfig = miniGamesConfig,
+                                    quizConfig = quizConfig,
                                     localLudo = localLudo,
                                     adsGloballyEnabled = appConfig.adsEnabled,
                                     adMobSettings = adMobSettings,
@@ -713,6 +728,13 @@ fun AuthenticatedAppScaffold(
                                         mainViewModel.claimLocalWinnerAdBonus(net, unitId, claimId)
                                     },
                                     onExitLocalPractice = { mainViewModel.exitLocalPractice() },
+                                    onClaimMiniGameReward = { gameKey, sessionId, claimId, cb ->
+                                        mainViewModel.claimMiniGameReward(gameKey, sessionId, claimId, cb)
+                                    },
+                                    onClaimQuizQuestionReward = { questionId, attemptId, isCorrect, claimId, cb ->
+                                        mainViewModel.claimQuizQuestionReward(questionId, attemptId, isCorrect, claimId, cb)
+                                    },
+                                    onMiniGameActiveChanged = { isMiniGameActive = it },
                                     onShowMessage = { msg -> mainViewModel.emitMessage(msg) }
                                 )
                             }

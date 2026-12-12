@@ -58,7 +58,7 @@
       "properties": {
         "userId": { "type": "string" },
         "type": { "type": "string", "enum": ["CREDIT", "DEBIT", "REVERSAL", "ADJUSTMENT", "WITHDRAWAL_RESERVE", "WITHDRAWAL_RELEASE", "WITHDRAWAL_PAID", "LUDO_ENTRY", "LUDO_REWARD", "GAME_POINTS_CREDIT", "GAME_POINTS_DEBIT"] },
-        "source": { "type": "string", "enum": ["DAILY_CHECKIN", "SCRATCH_CARD", "SPIN_WHEEL", "TASK_REWARD", "ADMOB_REWARD", "UNITY_AD_REWARD", "WINNER_AD_BONUS", "WITHDRAWAL", "LUDO_MATCH", "ADMIN_ADJUSTMENT", "CAMPAIGN", "REFERRAL_BONUS", "GAME_POINTS_BONUS"] },
+        "source": { "type": "string", "enum": ["DAILY_CHECKIN", "SCRATCH_CARD", "SPIN_WHEEL", "TASK_REWARD", "ADMOB_REWARD", "UNITY_AD_REWARD", "WINNER_AD_BONUS", "WITHDRAWAL", "LUDO_MATCH", "ADMIN_ADJUSTMENT", "CAMPAIGN", "REFERRAL_BONUS", "GAME_POINTS_BONUS", "MINI_GAME_REWARD", "QUIZ_REWARD"] },
         "amount": { "type": "integer" },
         "withdrawableEligible": { "type": "boolean" },
         "status": { "type": "string", "enum": ["PENDING", "COMPLETED", "REVERSED", "FAILED"] },

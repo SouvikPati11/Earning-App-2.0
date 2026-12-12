@@ -318,7 +318,11 @@ fun AdminRewardsConfigSection(
             Spacer(Modifier.height(8.dp))
             Arena3dToggleRow("Scratch Foil Before Claim", scRevealFirst, { scRevealFirst = it }, icon = Icons.Filled.TouchApp, accentColor = GoldAccent)
             Spacer(Modifier.height(8.dp))
-            Arena3dToggleRow("Require Rewarded Ad", scRequireAd, { scRequireAd = it }, icon = Icons.Filled.PlayCircle, accentColor = GoldAccent)
+            StatusPill(
+                text = "Rewarded Ad Required After Scratch (Always Enforced)",
+                containerColor = GoldAccent.copy(alpha = 0.14f),
+                contentColor = MaterialTheme.colorScheme.onSurface
+            )
             Spacer(Modifier.height(12.dp))
             Tactile3dButton(
                 text = "Save Scratch Card",
@@ -336,7 +340,7 @@ fun AdminRewardsConfigSection(
                             enabled = scEnabled,
                             dailyLimit = (scDailyLimit.toLongOrNull() ?: 2L).coerceIn(1L, 100L),
                             perUserTotalLimit = (scTotalLimit.toLongOrNull() ?: 0L).coerceAtLeast(0L),
-                            requireRewardedAd = scRequireAd,
+                            requireRewardedAd = true,
                             withdrawableEligible = true,
                             optionsJson = json.encodeToString(payload)
                         )
@@ -537,7 +541,11 @@ fun AdminRewardsConfigSection(
             }
 
             Spacer(Modifier.height(8.dp))
-            Arena3dToggleRow("Require Rewarded Ad", spRequireAd, { spRequireAd = it }, icon = Icons.Filled.PlayCircle, accentColor = IndigoAccent)
+            StatusPill(
+                text = "Rewarded Ad Required After Spin (Always Enforced)",
+                containerColor = IndigoAccent.copy(alpha = 0.14f),
+                contentColor = MaterialTheme.colorScheme.onSurface
+            )
             Spacer(Modifier.height(12.dp))
             Tactile3dButton(
                 text = "Save Spin Wheel",
@@ -550,7 +558,7 @@ fun AdminRewardsConfigSection(
                             enabled = spEnabled,
                             dailyLimit = (spDailyLimit.toLongOrNull() ?: 3L).coerceIn(1L, 100L),
                             perUserTotalLimit = (spTotalLimit.toLongOrNull() ?: 0L).coerceAtLeast(0L),
-                            requireRewardedAd = spRequireAd,
+                            requireRewardedAd = true,
                             withdrawableEligible = true,
                             optionsJson = json.encodeToString(segments)
                         )

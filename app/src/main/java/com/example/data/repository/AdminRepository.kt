@@ -19,6 +19,9 @@ import com.example.data.model.EarningTask
 import com.example.data.model.GameContestsPayload
 import com.example.data.model.LudoRoom
 import com.example.data.model.LudoSettingsPayload
+import com.example.data.model.MiniGameKeys
+import com.example.data.model.MiniGamesConfigPayload
+import com.example.data.model.QuizConfigPayload
 import com.example.data.model.ReferralRecord
 import com.example.data.model.ReferralSettingsPayload
 import com.example.data.model.RemoveAdsSettingsPayload
@@ -42,6 +45,8 @@ import com.example.data.remote.BackendClientProvider
 import com.example.data.remote.TrustedNotificationRequest
 import com.example.domain.AdCooldownPolicy
 import com.example.domain.GamePointsPolicy
+import com.example.domain.MiniGamePolicy
+import com.example.domain.QuizPolicy
 import com.example.domain.SpinWheelPolicy
 import com.example.domain.WalletLedgerPolicy
 import com.google.firebase.Timestamp
@@ -232,6 +237,22 @@ class AdminRepository(
             if (setting != null && setting.payloadJson.isNotBlank()) {
                 try { json.decodeFromString<WithdrawalSettingsPayload>(setting.payloadJson) } catch (_: Exception) { WithdrawalSettingsPayload() }
             } else WithdrawalSettingsPayload()
+        }
+
+    fun observeMiniGamesConfig(): Flow<MiniGamesConfigPayload> =
+        db.collection("app_settings").document("mini_games").snapshots().map { snap ->
+            val setting = snap.toObject(AppSetting::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            if (setting != null && setting.payloadJson.isNotBlank()) {
+                try { json.decodeFromString<MiniGamesConfigPayload>(setting.payloadJson) } catch (_: Exception) { MiniGamesConfigPayload() }
+            } else MiniGamesConfigPayload()
+        }
+
+    fun observeQuizConfig(): Flow<QuizConfigPayload> =
+        db.collection("app_settings").document("quiz_config").snapshots().map { snap ->
+            val setting = snap.toObject(AppSetting::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            if (setting != null && setting.payloadJson.isNotBlank()) {
+                try { json.decodeFromString<QuizConfigPayload>(setting.payloadJson) } catch (_: Exception) { QuizConfigPayload() }
+            } else QuizConfigPayload()
         }
 
     private suspend fun writeAuditLog(
@@ -1165,6 +1186,58 @@ class AdminRepository(
             GamePointsPolicy.validateContestConfig(contest).onFailure { return Result.failure(it) }
         }
         return saveSetting("contests", json.encodeToString(payload), "Updated Game Contests (${payload.contests.size} contests)")
+    }
+
+    suspend fun saveMiniGamesConfig(payload: MiniGamesConfigPayload): Result<Unit> {
+        val normalized = payload.games.map { rule ->
+            val fixedLimit = when (rule.gameKey) {
+                MiniGameKeys.TIC_TAC_TOE, MiniGameKeys.QUIZ -> 0L
+                else -> rule.timeLimitSeconds.coerceIn(10L, 3600L)
+            }
+            val cleaned = rule.copy(
+                title = rule.title.trim(),
+                subtitle = rule.subtitle.trim(),
+                timeLimitSeconds = fixedLimit
+            )
+            MiniGamePolicy.validateRule(cleaned).onFailure { return Result.failure(it) }
+            cleaned
+        }
+        return saveSetting(
+            "mini_games",
+            json.encodeToString(MiniGamesConfigPayload(games = normalized)),
+            "Updated Mini-Games & Ads configuration (${normalized.size} games)"
+        )
+    }
+
+    suspend fun saveQuizConfig(payload: QuizConfigPayload): Result<Unit> {
+        val cleanedCats = payload.categories.mapIndexed { idx, cat ->
+            val trimmed = cat.copy(
+                id = cat.id.ifBlank { "cat_${idx + 1}" },
+                name = cat.name.trim(),
+                description = cat.description.trim(),
+                displayOrder = idx
+            )
+            QuizPolicy.validateCategory(trimmed).onFailure { return Result.failure(it) }
+            trimmed
+        }
+        val cleanedQuestions = payload.questions.mapIndexed { idx, q ->
+            val normalizedOpts = q.options.map { it.trim() }.let { opts ->
+                if (opts.size >= 4) opts.take(4) else opts + List(4 - opts.size) { "" }
+            }
+            val cleaned = q.copy(
+                id = q.id.ifBlank { "q_${idx + 1}" },
+                question = q.question.trim(),
+                options = normalizedOpts,
+                correctIndex = q.correctIndex.coerceIn(0, 3)
+            )
+            QuizPolicy.validateQuestion(cleaned).onFailure { return Result.failure(it) }
+            cleaned
+        }
+        return saveSetting(
+            "quiz_config",
+            json.encodeToString(QuizConfigPayload(payload.bannerEnabled, cleanedCats, cleanedQuestions)),
+            "Updated Quiz categories (${cleanedCats.size}) and questions (${cleanedQuestions.size})"
+        )
     }
 
     suspend fun saveReferralSettings(settings: ReferralSettingsPayload): Result<Unit> {

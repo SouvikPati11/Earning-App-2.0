@@ -30,7 +30,8 @@ enum class TransactionSource {
     DAILY_CHECKIN, SCRATCH_CARD, SPIN_WHEEL, TASK_REWARD,
     ADMOB_REWARD, UNITY_AD_REWARD, WINNER_AD_BONUS,
     WITHDRAWAL, LUDO_MATCH, ADMIN_ADJUSTMENT, CAMPAIGN,
-    REFERRAL_BONUS, REMOVE_ADS, GAME_POINTS_BONUS
+    REFERRAL_BONUS, REMOVE_ADS, GAME_POINTS_BONUS,
+    MINI_GAME_REWARD, QUIZ_REWARD
 }
 
 enum class TransactionStatus { PENDING, COMPLETED, REVERSED, FAILED }
@@ -890,3 +891,197 @@ data class AppConfigPayload(
     val ludoEnabled: Boolean = true,
     val referralsEnabled: Boolean = true
 )
+
+object MiniGameKeys {
+    const val TIC_TAC_TOE = "tic_tac_toe"
+    const val ARCHERY_WORLD_TOUR = "archery_world_tour"
+    const val TOWER_CRASH_3D = "tower_crash_3d"
+    const val ELEMENT_BLOCKS = "element_blocks"
+    const val QUIZ = "quiz"
+}
+
+@Serializable
+data class MiniGameRule(
+    val gameKey: String = "",
+    val title: String = "",
+    val subtitle: String = "",
+    val enabled: Boolean = true,
+    val rewardBcp: Long = 15L,
+    val timeLimitSeconds: Long = 60L,
+    val interstitialEnabled: Boolean = true,
+    val rewardedAdEnabled: Boolean = true,
+    val dailyRewardLimit: Long = 0L
+)
+
+@Serializable
+data class MiniGamesConfigPayload(
+    val games: List<MiniGameRule> = defaultGames()
+) {
+    fun ruleFor(gameKey: String): MiniGameRule {
+        return games.firstOrNull { it.gameKey == gameKey }
+            ?: defaultGames().firstOrNull { it.gameKey == gameKey }
+            ?: MiniGameRule(gameKey = gameKey, title = gameKey)
+    }
+
+    companion object {
+        fun defaultGames(): List<MiniGameRule> = listOf(
+            MiniGameRule(
+                gameKey = MiniGameKeys.TIC_TAC_TOE,
+                title = "Tic Tac Toe",
+                subtitle = "Classic 3x3 strategy vs AI • No time limit",
+                enabled = true,
+                rewardBcp = 15L,
+                timeLimitSeconds = 0L,
+                interstitialEnabled = true,
+                rewardedAdEnabled = true,
+                dailyRewardLimit = 0L
+            ),
+            MiniGameRule(
+                gameKey = MiniGameKeys.ARCHERY_WORLD_TOUR,
+                title = "Archery World Tour",
+                subtitle = "Hit moving bullseye targets • 60s challenge",
+                enabled = true,
+                rewardBcp = 20L,
+                timeLimitSeconds = 60L,
+                interstitialEnabled = true,
+                rewardedAdEnabled = true,
+                dailyRewardLimit = 0L
+            ),
+            MiniGameRule(
+                gameKey = MiniGameKeys.TOWER_CRASH_3D,
+                title = "Tower Crash 3D",
+                subtitle = "Precision 3D block stack & crash • 60s challenge",
+                enabled = true,
+                rewardBcp = 20L,
+                timeLimitSeconds = 60L,
+                interstitialEnabled = true,
+                rewardedAdEnabled = true,
+                dailyRewardLimit = 0L
+            ),
+            MiniGameRule(
+                gameKey = MiniGameKeys.ELEMENT_BLOCKS,
+                title = "Element Blocks",
+                subtitle = "Fit puzzle pieces & clear lines • 60s challenge",
+                enabled = true,
+                rewardBcp = 20L,
+                timeLimitSeconds = 60L,
+                interstitialEnabled = true,
+                rewardedAdEnabled = true,
+                dailyRewardLimit = 0L
+            ),
+            MiniGameRule(
+                gameKey = MiniGameKeys.QUIZ,
+                title = "Quiz",
+                subtitle = "Answer MCQs by category & earn BCP per question",
+                enabled = true,
+                rewardBcp = 10L,
+                timeLimitSeconds = 0L,
+                interstitialEnabled = true,
+                rewardedAdEnabled = true,
+                dailyRewardLimit = 0L
+            )
+        )
+    }
+}
+
+@Serializable
+data class QuizCategory(
+    val id: String = "",
+    val name: String = "",
+    val description: String = "",
+    val enabled: Boolean = true,
+    val displayOrder: Int = 0
+)
+
+@Serializable
+data class QuizQuestion(
+    val id: String = "",
+    val categoryId: String = "",
+    val question: String = "",
+    val options: List<String> = listOf("", "", "", ""),
+    val correctIndex: Int = 0,
+    val enabled: Boolean = true
+)
+
+@Serializable
+data class QuizConfigPayload(
+    val bannerEnabled: Boolean = true,
+    val categories: List<QuizCategory> = defaultCategories(),
+    val questions: List<QuizQuestion> = defaultQuestions()
+) {
+    companion object {
+        fun defaultCategories(): List<QuizCategory> = listOf(
+            QuizCategory("cat_gk", "GK", "General knowledge & world facts", true, 0),
+            QuizCategory("cat_math", "Math", "Quick mental arithmetic & logic", true, 1),
+            QuizCategory("cat_match", "Match", "Games, tournaments & sports trivia", true, 2)
+        )
+
+        fun defaultQuestions(): List<QuizQuestion> = listOf(
+            QuizQuestion(
+                id = "q_gk_1",
+                categoryId = "cat_gk",
+                question = "Which planet is known as the Red Planet?",
+                options = listOf("Venus", "Mars", "Jupiter", "Saturn"),
+                correctIndex = 1,
+                enabled = true
+            ),
+            QuizQuestion(
+                id = "q_gk_2",
+                categoryId = "cat_gk",
+                question = "What is the largest ocean on Earth?",
+                options = listOf("Atlantic Ocean", "Indian Ocean", "Pacific Ocean", "Arctic Ocean"),
+                correctIndex = 2,
+                enabled = true
+            ),
+            QuizQuestion(
+                id = "q_gk_3",
+                categoryId = "cat_gk",
+                question = "Which gas do plants absorb during photosynthesis?",
+                options = listOf("Oxygen", "Carbon Dioxide", "Nitrogen", "Helium"),
+                correctIndex = 1,
+                enabled = true
+            ),
+            QuizQuestion(
+                id = "q_math_1",
+                categoryId = "cat_math",
+                question = "What is 15 x 8?",
+                options = listOf("110", "115", "120", "125"),
+                correctIndex = 2,
+                enabled = true
+            ),
+            QuizQuestion(
+                id = "q_math_2",
+                categoryId = "cat_math",
+                question = "What is the square root of 144?",
+                options = listOf("10", "11", "12", "14"),
+                correctIndex = 2,
+                enabled = true
+            ),
+            QuizQuestion(
+                id = "q_math_3",
+                categoryId = "cat_math",
+                question = "If a triangle has angles 60° and 70°, what is the third angle?",
+                options = listOf("40°", "50°", "60°", "80°"),
+                correctIndex = 1,
+                enabled = true
+            ),
+            QuizQuestion(
+                id = "q_match_1",
+                categoryId = "cat_match",
+                question = "How many squares are on a standard chessboard?",
+                options = listOf("48", "56", "64", "72"),
+                correctIndex = 2,
+                enabled = true
+            ),
+            QuizQuestion(
+                id = "q_match_2",
+                categoryId = "cat_match",
+                question = "In standard Ludo, how many tokens does each player control?",
+                options = listOf("2", "3", "4", "6"),
+                correctIndex = 2,
+                enabled = true
+            )
+        )
+    }
+}
+

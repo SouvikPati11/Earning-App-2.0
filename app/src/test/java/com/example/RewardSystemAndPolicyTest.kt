@@ -8,6 +8,12 @@ import com.example.data.model.EarningTask
 import com.example.data.model.GameContestConfig
 import com.example.data.model.LudoMode
 import com.example.data.model.LudoSettingsPayload
+import com.example.data.model.MiniGameKeys
+import com.example.data.model.MiniGameRule
+import com.example.data.model.MiniGamesConfigPayload
+import com.example.data.model.QuizCategory
+import com.example.data.model.QuizConfigPayload
+import com.example.data.model.QuizQuestion
 import com.example.data.model.ReferralLevelRule
 import com.example.data.model.ReferralSettingsPayload
 import com.example.data.model.SpinSegment
@@ -21,6 +27,8 @@ import com.example.data.model.WithdrawalSystemStatus
 import com.example.domain.AdCooldownPolicy
 import com.example.domain.AdGatePolicy
 import com.example.domain.GamePointsPolicy
+import com.example.domain.MiniGamePolicy
+import com.example.domain.QuizPolicy
 import com.example.domain.ReferralPolicy
 import com.example.domain.RewardEngineLogic
 import com.example.domain.SpinWheelPolicy
@@ -297,5 +305,47 @@ class RewardSystemAndPolicyTest {
         assertEquals("Active", WithdrawalSystemStatus.ACTIVE.label)
         assertEquals("Hold", WithdrawalSystemStatus.HOLD.label)
         assertEquals("Deactivated", WithdrawalSystemStatus.DEACTIVATED.label)
+    }
+
+    @Test
+    fun `mini-games enforce zero timer for tic tac toe and quiz and 60s default for timed arcade games`() {
+        val cfg = MiniGamesConfigPayload()
+        assertEquals(0L, MiniGamePolicy.resolveTimeLimitSeconds(cfg.ruleFor(MiniGameKeys.TIC_TAC_TOE)))
+        assertEquals(0L, MiniGamePolicy.resolveTimeLimitSeconds(cfg.ruleFor(MiniGameKeys.QUIZ)))
+        assertEquals(60L, MiniGamePolicy.resolveTimeLimitSeconds(cfg.ruleFor(MiniGameKeys.ARCHERY_WORLD_TOUR)))
+        assertEquals(60L, MiniGamePolicy.resolveTimeLimitSeconds(cfg.ruleFor(MiniGameKeys.TOWER_CRASH_3D)))
+        assertEquals(60L, MiniGamePolicy.resolveTimeLimitSeconds(cfg.ruleFor(MiniGameKeys.ELEMENT_BLOCKS)))
+
+        assertFalse(MiniGamePolicy.supportsCustomTimeLimit(MiniGameKeys.TIC_TAC_TOE))
+        assertTrue(MiniGamePolicy.supportsCustomTimeLimit(MiniGameKeys.ARCHERY_WORLD_TOUR))
+        assertEquals(0L, MiniGamePolicy.effectiveTimeLimitSeconds(MiniGameKeys.TIC_TAC_TOE, 90L))
+        assertEquals(60L, MiniGamePolicy.effectiveTimeLimitSeconds(MiniGameKeys.ELEMENT_BLOCKS, 0L))
+
+        val validRule = MiniGameRule(MiniGameKeys.TOWER_CRASH_3D, "Tower Crash 3D", rewardBcp = 25L, timeLimitSeconds = 60L)
+        assertTrue(MiniGamePolicy.validateRule(validRule).isSuccess)
+        assertTrue(MiniGamePolicy.validateRule(validRule.copy(rewardBcp = 5000L)).isFailure)
+        assertEquals("tx_mg_tic_tac_toe_sess123", WalletLedgerPolicy.txDocId(MiniGamePolicy.sessionIdempotencyKey(MiniGameKeys.TIC_TAC_TOE, "sess123")))
+    }
+
+    @Test
+    fun `quiz policy validates categories, 4-option mcqs, evaluates answers, and enforces ad gate`() {
+        val quiz = QuizConfigPayload()
+        assertTrue(quiz.categories.size >= 3)
+        assertTrue(quiz.questions.isNotEmpty())
+        assertTrue(QuizPolicy.validateCategory(QuizCategory("cat_sci", "Science")).isSuccess)
+        assertTrue(QuizPolicy.validateCategory(QuizCategory("cat_bad", "  ")).isFailure)
+
+        val validQ = quiz.questions.first()
+        assertTrue(QuizPolicy.validateQuestion(validQ).isSuccess)
+        assertTrue(QuizPolicy.validateQuestion(validQ.copy(options = listOf("A", "B", "", "D"))).isFailure)
+        assertTrue(QuizPolicy.validateQuestion(validQ.copy(correctIndex = 5)).isFailure)
+
+        assertTrue(QuizPolicy.evaluateAnswer(validQ, validQ.correctIndex))
+        assertFalse(QuizPolicy.evaluateAnswer(validQ, (validQ.correctIndex + 1) % 4))
+
+        // Rewarded ad verification blocks skipped/null claims
+        assertTrue(AdGatePolicy.canCreditRewardedAction(requireRewardedAd = true, verifiedClaimId = null).isFailure)
+        assertTrue(AdGatePolicy.canCreditRewardedAction(requireRewardedAd = true, verifiedClaimId = "ad_quiz_1").isSuccess)
+        assertEquals("tx_qz_q1_att1", WalletLedgerPolicy.txDocId(QuizPolicy.attemptIdempotencyKey("q1", "att1")))
     }
 }

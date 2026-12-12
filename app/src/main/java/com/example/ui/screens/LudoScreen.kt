@@ -24,10 +24,16 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.Apartment
 import androidx.compose.material.icons.filled.EmojiEvents
+import androidx.compose.material.icons.filled.GridOn
+import androidx.compose.material.icons.filled.GpsFixed
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.OndemandVideo
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Quiz
 import androidx.compose.material.icons.filled.Vibration
+import androidx.compose.material.icons.filled.ViewModule
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -35,6 +41,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -58,10 +65,13 @@ import com.example.data.model.AdMobSettingsPayload
 import com.example.data.model.AdNetworkType
 import com.example.data.model.CmsPageConfig
 import com.example.data.model.GameContestConfig
-import com.example.data.model.LeaderboardEntry
 import com.example.data.model.LudoMatchRecord
 import com.example.data.model.LudoMode
 import com.example.data.model.LudoSettingsPayload
+import com.example.data.model.MiniGameKeys
+import com.example.data.model.MiniGamesConfigPayload
+import com.example.data.model.QuizConfigPayload
+import com.example.domain.MiniGamePolicy
 import com.example.ludo.LudoBoardView
 import com.example.ui.components.Arena3dCard
 import com.example.ui.components.Arena3dCompactButton
@@ -76,6 +86,11 @@ import com.example.ui.components.StatusPill
 import com.example.ui.components.Tactile3dButton
 import com.example.ui.components.formatBcp
 import com.example.ui.components.formatTimestamp
+import com.example.ui.games.ArcheryWorldTourScreen
+import com.example.ui.games.ElementBlocksScreen
+import com.example.ui.games.QuizGameScreen
+import com.example.ui.games.TicTacToeGameScreen
+import com.example.ui.games.TowerCrash3DScreen
 import com.example.ui.theme.BrandBlueSkirt
 import com.example.ui.theme.CoralDanger
 import com.example.ui.theme.EmeraldPrimary
@@ -84,13 +99,13 @@ import com.example.ui.theme.GamePointsTealBright
 import com.example.ui.theme.GoldAccent
 import com.example.ui.theme.GoldDeepLight
 import com.example.ui.theme.GoldSkirt
+import com.example.ui.theme.IndigoAccent
 import com.example.ui.theme.WalletNavyStart
 import com.example.ui.viewmodel.LocalLudoState
 
 private enum class LudoTab(val label: String) {
-    CONTESTS("Contests"),
-    HISTORY("Match History"),
-    LEADERBOARD("Leaderboard")
+    CONTESTS("Games & Contests"),
+    HISTORY("Match History")
 }
 
 @Composable
@@ -102,7 +117,8 @@ fun LudoScreen(
     ludoEnabled: Boolean = true,
     bcpBalance: Long = 0L,
     matchHistory: List<LudoMatchRecord>,
-    leaderboard: List<LeaderboardEntry>,
+    miniGamesConfig: MiniGamesConfigPayload = MiniGamesConfigPayload(),
+    quizConfig: QuizConfigPayload = QuizConfigPayload(),
     localLudo: LocalLudoState,
     adsGloballyEnabled: Boolean = true,
     adMobSettings: AdMobSettingsPayload = AdMobSettingsPayload(),
@@ -116,11 +132,100 @@ fun LudoScreen(
     onMoveLocalToken: (Int) -> Unit,
     onClaimLocalWinnerAdBonus: (AdNetworkType, String, String) -> Unit = { _, _, _ -> },
     onExitLocalPractice: () -> Unit,
+    onClaimMiniGameReward: (gameKey: String, sessionId: String, verifiedAdClaimId: String?, onDone: (Result<Long>) -> Unit) -> Unit = { _, _, _, cb -> cb(Result.success(0L)) },
+    onClaimQuizQuestionReward: (questionId: String, attemptId: String, isCorrect: Boolean, verifiedAdClaimId: String?, onDone: (Result<Long>) -> Unit) -> Unit = { _, _, _, _, cb -> cb(Result.success(0L)) },
+    onMiniGameActiveChanged: (Boolean) -> Unit = {},
     onShowMessage: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     var selectedTab by remember { mutableStateOf(LudoTab.CONTESTS) }
     var selectedContestRules by remember { mutableStateOf<GameContestConfig?>(null) }
+    var activeMiniGameKey by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(activeMiniGameKey) {
+        onMiniGameActiveChanged(activeMiniGameKey != null)
+    }
+    DisposableEffect(Unit) {
+        onDispose { onMiniGameActiveChanged(false) }
+    }
+
+    val openMiniGame: (String) -> Unit = { key ->
+        val rule = miniGamesConfig.ruleFor(key)
+        if (!ludoEnabled || !rule.enabled) {
+            onShowMessage("${rule.title} is currently disabled by Admin.")
+        } else {
+            context.findActivity()?.let { act ->
+                unifiedAdsManager?.showInterstitialIfReady(
+                    activity = act,
+                    settings = adMobSettings,
+                    placementEnabled = adsGloballyEnabled && adMobSettings.adsEnabled && rule.interstitialEnabled
+                )
+            }
+            activeMiniGameKey = key
+        }
+    }
+
+    if (activeMiniGameKey != null && !localLudo.active) {
+        val rule = miniGamesConfig.ruleFor(activeMiniGameKey!!)
+        when (activeMiniGameKey) {
+            MiniGameKeys.TIC_TAC_TOE -> TicTacToeGameScreen(
+                rule = rule,
+                currentUserId = currentUserId,
+                adsGloballyEnabled = adsGloballyEnabled,
+                adMobSettings = adMobSettings,
+                unifiedAdsManager = unifiedAdsManager,
+                onClaimReward = { sid, claimId, _, done ->
+                    onClaimMiniGameReward(MiniGameKeys.TIC_TAC_TOE, sid, claimId, done)
+                },
+                onExit = { activeMiniGameKey = null }
+            )
+            MiniGameKeys.ARCHERY_WORLD_TOUR -> ArcheryWorldTourScreen(
+                rule = rule,
+                currentUserId = currentUserId,
+                adsGloballyEnabled = adsGloballyEnabled,
+                adMobSettings = adMobSettings,
+                unifiedAdsManager = unifiedAdsManager,
+                onClaimReward = { sid, claimId, _, done ->
+                    onClaimMiniGameReward(MiniGameKeys.ARCHERY_WORLD_TOUR, sid, claimId, done)
+                },
+                onExit = { activeMiniGameKey = null }
+            )
+            MiniGameKeys.TOWER_CRASH_3D -> TowerCrash3DScreen(
+                rule = rule,
+                currentUserId = currentUserId,
+                adsGloballyEnabled = adsGloballyEnabled,
+                adMobSettings = adMobSettings,
+                unifiedAdsManager = unifiedAdsManager,
+                onClaimReward = { sid, claimId, _, done ->
+                    onClaimMiniGameReward(MiniGameKeys.TOWER_CRASH_3D, sid, claimId, done)
+                },
+                onExit = { activeMiniGameKey = null }
+            )
+            MiniGameKeys.ELEMENT_BLOCKS -> ElementBlocksScreen(
+                rule = rule,
+                currentUserId = currentUserId,
+                adsGloballyEnabled = adsGloballyEnabled,
+                adMobSettings = adMobSettings,
+                unifiedAdsManager = unifiedAdsManager,
+                onClaimReward = { sid, claimId, _, done ->
+                    onClaimMiniGameReward(MiniGameKeys.ELEMENT_BLOCKS, sid, claimId, done)
+                },
+                onExit = { activeMiniGameKey = null }
+            )
+            MiniGameKeys.QUIZ -> QuizGameScreen(
+                rule = rule,
+                quizConfig = quizConfig,
+                currentUserId = currentUserId,
+                adsGloballyEnabled = adsGloballyEnabled,
+                adMobSettings = adMobSettings,
+                unifiedAdsManager = unifiedAdsManager,
+                onClaimQuestionReward = onClaimQuizQuestionReward,
+                onExit = { activeMiniGameKey = null }
+            )
+            else -> activeMiniGameKey = null
+        }
+        return
+    }
 
     if (localLudo.active) {
         val hasActiveMatch = localLudo.winnerId == null
@@ -458,10 +563,105 @@ fun LudoScreen(
 
         when (selectedTab) {
             LudoTab.CONTESTS -> {
+                val orderedMiniKeys = listOf(
+                    MiniGameKeys.TIC_TAC_TOE,
+                    MiniGameKeys.ARCHERY_WORLD_TOUR,
+                    MiniGameKeys.TOWER_CRASH_3D,
+                    MiniGameKeys.ELEMENT_BLOCKS,
+                    MiniGameKeys.QUIZ
+                )
+                val enabledMiniGames = orderedMiniKeys.map { miniGamesConfig.ruleFor(it) }.filter { it.enabled }
+
+                item {
+                    SectionHeader(
+                        title = "Skill Games & Quiz",
+                        subtitle = "Play games and watch a Rewarded Ad on completion to earn BCP"
+                    )
+                }
+
+                if (enabledMiniGames.isEmpty()) {
+                    item {
+                        EmptyStateCard(
+                            title = "Arcade Games Paused",
+                            message = "All arcade mini-games and Quiz are currently disabled by Admin."
+                        )
+                    }
+                } else {
+                    items(enabledMiniGames, key = { it.gameKey }) { gameRule ->
+                        val (icon, accent) = when (gameRule.gameKey) {
+                            MiniGameKeys.TIC_TAC_TOE -> Icons.Filled.GridOn to MaterialTheme.colorScheme.primary
+                            MiniGameKeys.ARCHERY_WORLD_TOUR -> Icons.Filled.GpsFixed to EmeraldPrimary
+                            MiniGameKeys.TOWER_CRASH_3D -> Icons.Filled.Apartment to IndigoAccent
+                            MiniGameKeys.ELEMENT_BLOCKS -> Icons.Filled.ViewModule to GoldAccent
+                            else -> Icons.Filled.Quiz to GamePointsTeal
+                        }
+                        val resolvedSec = MiniGamePolicy.resolveTimeLimitSeconds(gameRule)
+                        val timeBadgeText = when {
+                            gameRule.gameKey == MiniGameKeys.TIC_TAC_TOE -> "No Time Limit"
+                            gameRule.gameKey == MiniGameKeys.QUIZ -> "Per Question"
+                            else -> "${resolvedSec}s Timer"
+                        }
+
+                        Arena3dCard(
+                            cornerRadius = 22.dp,
+                            elevation = 5.dp,
+                            accentColor = accent,
+                            contentPadding = PaddingValues(16.dp),
+                            modifier = Modifier.testTag("minigame_card_${gameRule.gameKey}")
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Arena3dIconBadge(icon = icon, accent = accent, contentDescription = gameRule.title)
+                                Spacer(Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = gameRule.title,
+                                        style = MaterialTheme.typography.titleLarge,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = gameRule.subtitle.ifBlank { "Play to earn +${gameRule.rewardBcp} BCP" },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Spacer(Modifier.height(6.dp))
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        StatusPill(
+                                            text = timeBadgeText,
+                                            containerColor = accent.copy(alpha = 0.14f),
+                                            contentColor = accent
+                                        )
+                                        StatusPill(
+                                            text = "+${gameRule.rewardBcp} BCP",
+                                            containerColor = GoldAccent.copy(alpha = 0.18f),
+                                            contentColor = GoldDeepLight
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.width(10.dp))
+                                Tactile3dButton(
+                                    text = "Play",
+                                    icon = Icons.Filled.PlayArrow,
+                                    enabled = ludoEnabled,
+                                    onClick = { openMiniGame(gameRule.gameKey) },
+                                    containerColor = accent,
+                                    skirtColor = BrandBlueSkirt,
+                                    height = 44.dp,
+                                    modifier = Modifier
+                                        .widthIn(min = 96.dp)
+                                        .testTag("play_minigame_${gameRule.gameKey}")
+                                )
+                            }
+                        }
+                    }
+                }
+
                 if (contests.isEmpty()) {
                     item {
                         EmptyStateCard(
-                            title = "No Active Contests",
+                            title = "No Active Ludo Contests",
                             message = "New Ludo contests will appear here as soon as they are published by Admin."
                         )
                     }
@@ -552,7 +752,19 @@ fun LudoScreen(
                             Tactile3dButton(
                                 text = "Join Contest",
                                 icon = Icons.Filled.EmojiEvents,
-                                onClick = { onStartContestMatch(contest) },
+                                onClick = {
+                                    context.findActivity()?.let { act ->
+                                        unifiedAdsManager?.showInterstitialIfReady(
+                                            activity = act,
+                                            settings = adMobSettings,
+                                            placementEnabled = adsGloballyEnabled &&
+                                                adMobSettings.adsEnabled &&
+                                                adMobSettings.interstitialEnabled &&
+                                                adMobSettings.ludoInterstitialEnabled
+                                        )
+                                    }
+                                    onStartContestMatch(contest)
+                                },
                                 enabled = ludoEnabled,
                                 containerColor = MaterialTheme.colorScheme.primary,
                                 skirtColor = BrandBlueSkirt,
@@ -571,7 +783,7 @@ fun LudoScreen(
                     item {
                         EmptyStateCard(
                             title = "No Completed Matches",
-                            message = "Finish an online or contest match to record your wins and BCP Points here."
+                            message = "Finish a contest match to record your wins and BCP Points here."
                         )
                     }
                 } else {
@@ -598,53 +810,6 @@ fun LudoScreen(
                                     containerColor = if (m.winnerUserId == currentUserId) GamePointsTeal.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant,
                                     contentColor = if (m.winnerUserId == currentUserId) GamePointsTeal else MaterialTheme.colorScheme.onSurfaceVariant
                                 )
-                            }
-                        }
-                    }
-                }
-            }
-
-            LudoTab.LEADERBOARD -> {
-                if (leaderboard.isEmpty()) {
-                    item {
-                        EmptyStateCard(
-                            title = "Leaderboard Empty",
-                            message = "Win Ludo matches to climb the seasonal rankings!"
-                        )
-                    }
-                } else {
-                    items(leaderboard, key = { it.userId }) { entry ->
-                        val rank = leaderboard.indexOf(entry) + 1
-                        Arena3dCard(
-                            accentColor = if (rank <= 3) GoldAccent else MaterialTheme.colorScheme.primary,
-                            contentPadding = PaddingValues(14.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(36.dp)
-                                        .clip(CircleShape)
-                                        .background(
-                                            if (rank <= 3) GoldAccent.copy(alpha = 0.22f)
-                                            else MaterialTheme.colorScheme.secondaryContainer
-                                        ),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text("#$rank", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-                                }
-                                Spacer(Modifier.width(12.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(entry.displayName, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                                    Text("${entry.ludoWins} Wins • ${entry.ludoMatchesPlayed} Matches", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(Icons.Filled.EmojiEvents, contentDescription = null, tint = GoldAccent, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("${entry.ludoScore}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                                }
                             }
                         }
                     }
