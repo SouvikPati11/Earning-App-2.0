@@ -1,14 +1,14 @@
 <resources>
-    <string name="app_name">BCP Arena</string>
+    <string name="app_name">BCP Reward</string>
     <string name="default_notification_channel_id">bcp_arena_alerts</string>
-    <string name="default_notification_channel_name">BCP Arena Alerts</string>
+    <string name="default_notification_channel_name">BCP Reward Alerts</string>
     <string name="sign_in_with_google">Continue with Google</string>
     <string name="wallet_title">BCP Wallet</string>
     <string name="admob_compliance_note">Watch completed rewarded ads to earn BCP Points in your unified BCP Wallet.</string>
     <string name="student_tagline">Learn, Play &amp; Earn Rewards</string>
     <string name="game_points_note">Play Ludo contests using your BCP Wallet balance.</string>
     <string name="auth_brand_bcp">BCP</string>
-    <string name="auth_brand_arena">Arena</string>
+    <string name="auth_brand_arena">Reward</string>
     <string name="auth_headline_prefix">Learn, Play &amp; </string>
     <string name="auth_headline_highlight">Earn Rewards</string>
     <string name="auth_subheadline">Complete Tasks • Play Games • Get BCP Points</string>

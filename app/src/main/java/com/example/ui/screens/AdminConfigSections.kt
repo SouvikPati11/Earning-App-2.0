@@ -495,7 +495,7 @@ fun AdminAppAndCmsSection(
                     onSaveAppConfig(
                         AppConfigPayload(
                             maintenanceMode = maintenanceMode,
-                            maintenanceMessage = maintenanceMsg.trim().ifBlank { "BCP Arena is undergoing scheduled upgrades." },
+                            maintenanceMessage = maintenanceMsg.trim().ifBlank { "BCP Reward is undergoing scheduled upgrades." },
                             accentThemePreset = accentPreset,
                             checkinEnabled = checkinEn,
                             scratchEnabled = scratchEn,

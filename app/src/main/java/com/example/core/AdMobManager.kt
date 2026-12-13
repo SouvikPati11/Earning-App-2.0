@@ -2,9 +2,11 @@ package com.example.core
 
 import android.app.Activity
 import android.content.Context
+import android.content.pm.PackageManager
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import com.example.data.model.AdMobAppIdValidator
 import com.google.android.gms.ads.AdError
 import com.google.android.gms.ads.AdRequest
 import com.google.android.gms.ads.FullScreenContentCallback
@@ -468,4 +470,26 @@ class AdMobManager(private val context: Context) {
         const val TEST_REWARDED_ID = "ca-app-pub-3940256099942544/5224354917"
         const val TEST_INTERSTITIAL_ID = "ca-app-pub-3940256099942544/1033173712"
     }
+}
+
+object AdMobConfigHelper {
+    private const val META_APPLICATION_ID = "com.google.android.gms.ads.APPLICATION_ID"
+
+    fun readManifestAppId(context: Context): String {
+        return try {
+            val appInfo = context.packageManager.getApplicationInfo(
+                context.packageName,
+                PackageManager.GET_META_DATA
+            )
+            appInfo.metaData?.getString(META_APPLICATION_ID)?.trim().orEmpty()
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
+    fun hasValidManifestAppId(context: Context): Boolean =
+        AdMobAppIdValidator.isValid(readManifestAppId(context))
+
+    fun isTestManifestAppId(context: Context): Boolean =
+        AdMobAppIdValidator.isTestAppId(readManifestAppId(context))
 }

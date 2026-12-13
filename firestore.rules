@@ -830,6 +830,18 @@ service cloud.firestore {
       allow delete: if isValidId(gameId) && isAdmin();
     }
 
+    match /admin_config/{configId} {
+      allow get, list: if isValidId(configId) && isAdmin();
+      allow create, update: if isValidId(configId) && isAdmin() &&
+                               request.resource.data.keys().hasAll(['settingKey', 'payloadJson', 'updatedBy', 'updatedAt']) &&
+                               request.resource.data.keys().hasOnly(['settingKey', 'payloadJson', 'updatedBy', 'updatedAt']) &&
+                               request.resource.data.settingKey is string && request.resource.data.settingKey.size() >= 2 && request.resource.data.settingKey.size() <= 60 &&
+                               request.resource.data.payloadJson is string && request.resource.data.payloadJson.size() >= 2 && request.resource.data.payloadJson.size() <= 4000 &&
+                               request.resource.data.updatedBy is string && request.resource.data.updatedBy.size() >= 1 && request.resource.data.updatedBy.size() <= 128 &&
+                               request.resource.data.updatedAt is timestamp && request.resource.data.updatedAt <= request.time;
+      allow delete: if false;
+    }
+
     match /{path=**}/ad_claims/{claimId} {
       allow get, list: if isAdmin();
     }

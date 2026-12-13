@@ -182,7 +182,7 @@ fun OnboardingScreen(
                 }
                 Spacer(Modifier.height(20.dp))
                 Tactile3dButton(
-                    text = if (stepIndex < onboardingSteps.lastIndex) "Next" else "Enter BCP Arena",
+                    text = if (stepIndex < onboardingSteps.lastIndex) "Next" else "Enter BCP Reward",
                     icon = Icons.AutoMirrored.Filled.ArrowForward,
                     onClick = {
                         if (stepIndex < onboardingSteps.lastIndex) {

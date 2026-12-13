@@ -2,6 +2,7 @@ package com.example
 
 import com.example.data.model.AccountStatus
 import com.example.data.model.AdClaimRecord
+import com.example.data.model.AdMobAppIdValidator
 import com.example.data.model.AdMobSettingsPayload
 import com.example.data.model.AdNetworkType
 import com.example.data.model.BcpWallet
@@ -258,5 +259,26 @@ class AdminStatsLogicTest {
         assertEquals("javascript:alert(1)", HtmlGamePolicy.normalizeGameUrl("javascript:alert(1)"))
         assertFalse(HtmlGamePolicy.isValidHttpUrl(HtmlGamePolicy.normalizeGameUrl("javascript:alert(1)")))
         assertFalse(HtmlGamePolicy.isValidHttpUrl(HtmlGamePolicy.normalizeGameUrl("file:///etc/passwd")))
+    }
+
+    @Test
+    fun adMobAppIdValidator_validatesProductionFormatAndFlagsTestOrUnitIds() {
+        val prodId = "ca-app-pub-1234567890123456~9876543210"
+        assertTrue(AdMobAppIdValidator.isValid(prodId))
+        assertFalse(AdMobAppIdValidator.isTestAppId(prodId))
+        assertNull(AdMobAppIdValidator.validateMessage(prodId))
+
+        val testId = AdMobAppIdValidator.GOOGLE_TEST_APP_ID
+        assertTrue(AdMobAppIdValidator.isValid(testId))
+        assertTrue(AdMobAppIdValidator.isTestAppId(testId))
+
+        // Reject ad unit ID pasted instead of App ID
+        assertFalse(AdMobAppIdValidator.isValid("ca-app-pub-1234567890123456/9876543210"))
+        assertTrue(AdMobAppIdValidator.validateMessage("ca-app-pub-1234567890123456/9876543210")?.contains("Unit ID") == true)
+
+        // Reject blank & malformed IDs
+        assertFalse(AdMobAppIdValidator.isValid(""))
+        assertFalse(AdMobAppIdValidator.isValid("ca-app-pub-123~456"))
+        assertFalse(AdMobAppIdValidator.isValid("invalid"))
     }
 }

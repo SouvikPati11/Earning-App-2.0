@@ -1,5 +1,5 @@
 {
-  "name": "BCP Arena",
+  "name": "BCP Reward",
   "description": "BCP earning platform with single wallet ledger, daily rewards, tasks, withdrawals, Ludo game, notifications, and in-app admin panel.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]

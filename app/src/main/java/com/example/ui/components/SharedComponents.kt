@@ -118,7 +118,7 @@ fun formatStatusLabel(status: String): String =
         .ifBlank { status }
 
 /**
- * Compact 3D BCP Arena graduation-cap + star + tilted Arena pill logo for the AppBar & Onboarding.
+ * Compact BCP Reward logo mark + wordmark for the AppBar & Onboarding.
  */
 @Composable
 fun BcpArenaCompactBrandMark(
@@ -132,73 +132,15 @@ fun BcpArenaCompactBrandMark(
         modifier = modifier,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Box(
-            modifier = Modifier.size(34.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val w = size.width
-                val h = size.height
-                val swoosh = Path().apply {
-                    moveTo(w * 0.14f, h * 0.44f)
-                    cubicTo(w * 0.04f, h * 0.72f, w * 0.24f, h * 0.96f, w * 0.68f, h * 0.86f)
-                    cubicTo(w * 0.42f, h * 0.86f, w * 0.22f, h * 0.68f, w * 0.28f, h * 0.48f)
-                    close()
-                }
-                drawPath(
-                    path = swoosh,
-                    brush = Brush.linearGradient(colors = listOf(AuthGoldBright, AuthGoldRich, AuthGoldWarm))
-                )
-                val capTop = Path().apply {
-                    moveTo(w * 0.12f, h * 0.28f)
-                    lineTo(w * 0.56f, h * 0.08f)
-                    lineTo(w * 0.90f, h * 0.24f)
-                    lineTo(w * 0.46f, h * 0.44f)
-                    close()
-                }
-                drawPath(
-                    path = capTop,
-                    brush = Brush.linearGradient(colors = listOf(AuthRoyalBlueBright, AuthRoyalBlueDeep))
-                )
-                val capBase = Path().apply {
-                    moveTo(w * 0.30f, h * 0.36f)
-                    lineTo(w * 0.46f, h * 0.43f)
-                    lineTo(w * 0.72f, h * 0.31f)
-                    lineTo(w * 0.72f, h * 0.46f)
-                    cubicTo(w * 0.58f, h * 0.55f, w * 0.40f, h * 0.53f, w * 0.30f, h * 0.45f)
-                    close()
-                }
-                drawPath(path = capBase, color = AuthRoyalBlueDeep)
-                drawLine(
-                    color = AuthGoldBright,
-                    start = Offset(w * 0.24f, h * 0.31f),
-                    end = Offset(w * 0.24f, h * 0.52f),
-                    strokeWidth = w * 0.055f,
-                    cap = StrokeCap.Round
-                )
-                val starCenter = Offset(w * 0.54f, h * 0.58f)
-                val outerR = w * 0.23f
-                val innerR = w * 0.10f
-                val starPath = Path()
-                for (i in 0 until 10) {
-                    val angleRad = Math.toRadians((-90 + i * 36).toDouble())
-                    val r = if (i % 2 == 0) outerR else innerR
-                    val x = starCenter.x + (r * Math.cos(angleRad)).toFloat()
-                    val y = starCenter.y + (r * Math.sin(angleRad)).toFloat()
-                    if (i == 0) starPath.moveTo(x, y) else starPath.lineTo(x, y)
-                }
-                starPath.close()
-                drawPath(
-                    path = starPath,
-                    brush = Brush.radialGradient(
-                        colors = listOf(Color.White, AuthGoldBright, AuthGoldRich),
-                        center = Offset(starCenter.x - outerR * 0.25f, starCenter.y - outerR * 0.25f),
-                        radius = outerR * 1.4f
-                    )
-                )
-            }
-        }
-        Spacer(Modifier.width(5.dp))
+        Image(
+            painter = painterResource(id = R.drawable.ic_launcher_art),
+            contentDescription = "BCP Reward Logo",
+            contentScale = ContentScale.Fit,
+            modifier = Modifier
+                .size(36.dp)
+                .clip(RoundedCornerShape(9.dp))
+        )
+        Spacer(Modifier.width(7.dp))
         Column {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
@@ -221,7 +163,7 @@ fun BcpArenaCompactBrandMark(
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = "Arena",
+                        text = "Reward",
                         fontFamily = InterFontFamily,
                         fontWeight = FontWeight.Bold,
                         fontStyle = FontStyle.Italic,

@@ -101,106 +101,16 @@ internal fun AuthBrandHeader(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center
     ) {
-        // Graduation Cap + Star + Golden Swoosh Emblem
-        Box(
-            modifier = Modifier.size(64.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val w = size.width
-                val h = size.height
+        Image(
+            painter = painterResource(id = R.drawable.ic_launcher_art),
+            contentDescription = stringResource(R.string.app_name),
+            contentScale = ContentScale.Fit,
+            modifier = Modifier
+                .size(68.dp)
+                .clip(RoundedCornerShape(16.dp))
+        )
 
-                // Golden crescent swoosh wrapping under the star
-                val swoosh = Path().apply {
-                    moveTo(w * 0.14f, h * 0.44f)
-                    cubicTo(
-                        w * 0.04f, h * 0.72f,
-                        w * 0.24f, h * 0.96f,
-                        w * 0.68f, h * 0.86f
-                    )
-                    cubicTo(
-                        w * 0.42f, h * 0.86f,
-                        w * 0.22f, h * 0.68f,
-                        w * 0.28f, h * 0.48f
-                    )
-                    close()
-                }
-                drawPath(
-                    path = swoosh,
-                    brush = Brush.linearGradient(
-                        colors = listOf(AuthGoldBright, AuthGoldRich, AuthGoldWarm)
-                    )
-                )
-
-                // Tilted 3D Graduation Cap at top-left
-                val capTop = Path().apply {
-                    moveTo(w * 0.12f, h * 0.28f)
-                    lineTo(w * 0.56f, h * 0.08f)
-                    lineTo(w * 0.90f, h * 0.24f)
-                    lineTo(w * 0.46f, h * 0.44f)
-                    close()
-                }
-                drawPath(
-                    path = capTop,
-                    brush = Brush.linearGradient(
-                        colors = listOf(AuthRoyalBlueBright, AuthRoyalBlueDeep)
-                    )
-                )
-
-                // Cap base crown
-                val capBase = Path().apply {
-                    moveTo(w * 0.30f, h * 0.36f)
-                    lineTo(w * 0.46f, h * 0.43f)
-                    lineTo(w * 0.72f, h * 0.31f)
-                    lineTo(w * 0.72f, h * 0.46f)
-                    cubicTo(
-                        w * 0.58f, h * 0.55f,
-                        w * 0.40f, h * 0.53f,
-                        w * 0.30f, h * 0.45f
-                    )
-                    close()
-                }
-                drawPath(path = capBase, color = AuthRoyalBlueDeep)
-
-                // Tassel cord & drop
-                drawLine(
-                    color = AuthGoldBright,
-                    start = Offset(w * 0.24f, h * 0.31f),
-                    end = Offset(w * 0.24f, h * 0.52f),
-                    strokeWidth = w * 0.045f,
-                    cap = StrokeCap.Round
-                )
-                drawCircle(
-                    color = AuthGoldRich,
-                    radius = w * 0.055f,
-                    center = Offset(w * 0.24f, h * 0.54f)
-                )
-
-                // Bright 5-point golden star nestled below the cap
-                val starCenter = Offset(w * 0.54f, h * 0.58f)
-                val outerR = w * 0.23f
-                val innerR = w * 0.10f
-                val starPath = Path()
-                for (i in 0 until 10) {
-                    val angleRad = Math.toRadians((-90 + i * 36).toDouble())
-                    val r = if (i % 2 == 0) outerR else innerR
-                    val x = starCenter.x + (r * Math.cos(angleRad)).toFloat()
-                    val y = starCenter.y + (r * Math.sin(angleRad)).toFloat()
-                    if (i == 0) starPath.moveTo(x, y) else starPath.lineTo(x, y)
-                }
-                starPath.close()
-                drawPath(
-                    path = starPath,
-                    brush = Brush.radialGradient(
-                        colors = listOf(Color.White, AuthGoldBright, AuthGoldRich),
-                        center = Offset(starCenter.x - outerR * 0.25f, starCenter.y - outerR * 0.25f),
-                        radius = outerR * 1.4f
-                    )
-                )
-            }
-        }
-
-        Spacer(Modifier.width(4.dp))
+        Spacer(Modifier.width(10.dp))
 
         Column(horizontalAlignment = Alignment.Start) {
             Text(
@@ -820,7 +730,14 @@ internal fun AuthFooterBanner(modifier: Modifier = Modifier) {
                 .navigationBarsPadding(),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            GoldenCrownCanvas(modifier = Modifier.size(width = 24.dp, height = 16.dp))
+            Image(
+                painter = painterResource(id = R.drawable.ic_launcher_art),
+                contentDescription = stringResource(R.string.app_name),
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(RoundedCornerShape(7.dp))
+            )
             Spacer(Modifier.height(4.dp))
             Text(
                 text = stringResource(R.string.app_name),
@@ -880,44 +797,5 @@ internal fun AuthTopAtmosphere(
         modifier = modifier
             .fillMaxSize()
             .background(Brush.verticalGradient(colors = skyColors))
-    ) {
-        // Subtle faint graduation cap silhouette watermark on top-right matching reference atmosphere
-        Canvas(
-            modifier = Modifier
-                .size(110.dp)
-                .align(Alignment.TopEnd)
-                .offset(x = (-10).dp, y = 78.dp)
-                .rotate(14f)
-        ) {
-            val w = size.width
-            val h = size.height
-            val capDiamond = Path().apply {
-                moveTo(w * 0.12f, h * 0.40f)
-                lineTo(w * 0.50f, h * 0.20f)
-                lineTo(w * 0.88f, h * 0.40f)
-                lineTo(w * 0.50f, h * 0.60f)
-                close()
-            }
-            val tint = if (isDarkTheme) Color.White.copy(alpha = 0.06f) else AuthRoyalBlue.copy(alpha = 0.10f)
-            drawPath(path = capDiamond, color = tint)
-
-            val capCrown = Path().apply {
-                moveTo(w * 0.28f, h * 0.52f)
-                lineTo(w * 0.50f, h * 0.64f)
-                lineTo(w * 0.72f, h * 0.52f)
-                lineTo(w * 0.72f, h * 0.72f)
-                cubicTo(w * 0.58f, h * 0.80f, w * 0.42f, h * 0.80f, w * 0.28f, h * 0.72f)
-                close()
-            }
-            drawPath(path = capCrown, color = tint)
-
-            drawLine(
-                color = tint,
-                start = Offset(w * 0.20f, h * 0.45f),
-                end = Offset(w * 0.20f, h * 0.74f),
-                strokeWidth = 3.dp.toPx(),
-                cap = StrokeCap.Round
-            )
-        }
-    }
+    )
 }

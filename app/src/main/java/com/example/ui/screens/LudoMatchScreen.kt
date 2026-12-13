@@ -150,7 +150,7 @@ fun OnlineLudoMatchScreen(
             type = "text/plain"
             putExtra(
                 Intent.EXTRA_TEXT,
-                "Join my ${mode.label} Ludo match in BCP Arena! Room Code: ${room.roomCode}"
+                "Join my ${mode.label} Ludo match in BCP Reward! Room Code: ${room.roomCode}"
             )
         }
         context.startActivity(Intent.createChooser(shareIntent, "Share Ludo Room Code"))

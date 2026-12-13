@@ -301,12 +301,12 @@ fun ReferralScreen(
                             icon = Icons.Filled.Share,
                             onClick = {
                                 val playStoreUrl = "https://play.google.com/store/apps/details?id=com.aistudio.bcparena.qzkmvx"
-                                val shareText = "Join me on BCP Arena! Download the app on Google Play: $playStoreUrl?ref=$myCode\nUse invite code $myCode after Google Sign-In to claim +${referralSettings.refereeRewardBcp} bonus BCP!"
+                                val shareText = "Join me on BCP Reward! Download the app on Google Play: $playStoreUrl?ref=$myCode\nUse invite code $myCode after Google Sign-In to claim +${referralSettings.refereeRewardBcp} bonus BCP!"
                                 val intent = Intent(Intent.ACTION_SEND).apply {
                                     type = "text/plain"
                                     putExtra(Intent.EXTRA_TEXT, shareText)
                                 }
-                                context.startActivity(Intent.createChooser(intent, "Share BCP Arena Invite"))
+                                context.startActivity(Intent.createChooser(intent, "Share BCP Reward Invite"))
                             },
                             containerColor = MaterialTheme.colorScheme.primary,
                             skirtColor = BrandBlueSkirt,

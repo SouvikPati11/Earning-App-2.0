@@ -134,6 +134,7 @@ fun AdminPanelScreen(
     val adminRoles by adminViewModel.adminRoles.collectAsState()
     val auditLogs by adminViewModel.auditLogs.collectAsState()
     val adMobSettings by adminViewModel.adMobSettings.collectAsState()
+    val adMobAppIdConfig by adminViewModel.adMobAppIdConfig.collectAsState()
     val adCooldownConfig by adminViewModel.adCooldownConfig.collectAsState()
     val ludoSettings by adminViewModel.ludoSettings.collectAsState()
     val gameContests by adminViewModel.gameContests.collectAsState()
@@ -205,11 +206,12 @@ fun AdminPanelScreen(
             }
             Spacer(Modifier.height(10.dp))
             Arena3dPageHeroHeader(
-                title = "Admin Control Center",
+                title = "BCP Reward Admin",
                 subtitle = "Operations, Rewards, Ads & CMS",
                 icon = Icons.Filled.Shield,
                 badgeText = "${users.size} Users",
-                badgeColor = AuthGoldBright
+                badgeColor = AuthGoldBright,
+                logoResId = com.example.R.drawable.ic_launcher_art
             )
             Spacer(Modifier.height(12.dp))
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -900,8 +902,10 @@ fun AdminPanelScreen(
                 item {
                     AdminAdsMediationSection(
                         adMobSettings = adMobSettings,
+                        adMobAppIdConfig = adMobAppIdConfig,
                         adCooldownConfig = adCooldownConfig,
                         onSaveAdMob = { adminViewModel.saveAdMobSettings(it) },
+                        onSaveAdMobAppId = { adminViewModel.saveAdMobAppIdConfig(it) },
                         onSaveAdCooldown = { adminViewModel.saveAdCooldownConfig(it) }
                     )
                 }

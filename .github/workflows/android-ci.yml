@@ -306,6 +306,7 @@ jobs:
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
           BACKEND_BASE_URL: ${{ secrets.BACKEND_BASE_URL }}
+          ADMOB_APP_ID: ${{ secrets.ADMOB_APP_ID }}
         run: ./gradlew :app:processReleaseGoogleServices :app:assembleRelease :app:bundleRelease --no-daemon
 
       - name: Upload Release APK & AAB Artifacts

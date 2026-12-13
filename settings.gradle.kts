@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "BCP Arena"
+rootProject.name = "BCP Reward"
 
 include(":app")

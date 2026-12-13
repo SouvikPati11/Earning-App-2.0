@@ -632,6 +632,35 @@ data class AdMobSettingsPayload(
 }
 
 @Serializable
+data class AdMobAppIdConfigPayload(
+    val admobAppId: String = "",
+    val updatedAtMillis: Long = 0L
+)
+
+object AdMobAppIdValidator {
+    const val GOOGLE_TEST_APP_ID = "ca-app-pub-3940256099942544~3347511713"
+    private val APP_ID_REGEX = Regex("^ca-app-pub-\\d{16}~\\d{10}$")
+
+    fun normalize(raw: String): String = raw.trim()
+
+    fun isValid(raw: String): Boolean = APP_ID_REGEX.matches(normalize(raw))
+
+    fun isTestAppId(raw: String): Boolean = normalize(raw) == GOOGLE_TEST_APP_ID
+
+    fun validateMessage(raw: String): String? {
+        val clean = normalize(raw)
+        if (clean.isBlank()) return "Enter your AdMob App ID (format: ca-app-pub-1234567890123456~1234567890)."
+        if (clean.contains('/')) {
+            return "That looks like an Ad Unit ID ('/'). Enter your App ID using '~' instead."
+        }
+        if (!APP_ID_REGEX.matches(clean)) {
+            return "Invalid format. Expected ca-app-pub- followed by 16 digits, '~', and 10 digits."
+        }
+        return null
+    }
+}
+
+@Serializable
 data class AdCooldownTier(
     val id: String = "",
     val startAdNumber: Long = 1L,
@@ -837,7 +866,7 @@ data class CmsConfigPayload(
     val supportEmail: String = "support@bcparena.app",
     val supportSubtitle: String = "Need help with rewards, matches, or payouts? Send us a message.",
     val faqItems: List<CmsFaqItem> = defaultFaqs(),
-    val termsText: String = "BCP Arena is a student rewards and skill-gaming platform. All earned points are tracked in your unified BCP Wallet and subject to fair-play verification.",
+    val termsText: String = "BCP Reward is a student rewards and skill-gaming platform. All earned points are tracked in your unified BCP Wallet and subject to fair-play verification.",
     val privacyText: String = "We store your Google account essentials, BCP Wallet history, task submissions, and match stats securely in Firebase."
 ) {
     companion object {
@@ -930,7 +959,7 @@ data class CmsConfigPayload(
 @Serializable
 data class AppConfigPayload(
     val maintenanceMode: Boolean = false,
-    val maintenanceMessage: String = "BCP Arena is undergoing scheduled upgrades. Please check back shortly.",
+    val maintenanceMessage: String = "BCP Reward is undergoing scheduled upgrades. Please check back shortly.",
     val accentThemePreset: String = "OCEAN_BLUE",
     val checkinEnabled: Boolean = true,
     val scratchEnabled: Boolean = true,

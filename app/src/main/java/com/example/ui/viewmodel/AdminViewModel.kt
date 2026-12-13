@@ -6,6 +6,7 @@ import com.example.core.unwrapFirestoreError
 import com.example.data.model.AccountStatus
 import com.example.data.model.AdClaimRecord
 import com.example.data.model.AdCooldownConfigPayload
+import com.example.data.model.AdMobAppIdConfigPayload
 import com.example.data.model.AdMobSettingsPayload
 import com.example.data.model.AdminRole
 import com.example.data.model.AdminRoleType
@@ -119,6 +120,10 @@ class AdminViewModel(
     val adMobSettings: StateFlow<AdMobSettingsPayload> = repo.observeAdMobSettings()
         .catch { unwrapFirestoreError(it); emit(AdMobSettingsPayload()) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), AdMobSettingsPayload())
+
+    val adMobAppIdConfig: StateFlow<AdMobAppIdConfigPayload> = repo.observeAdMobAppIdConfig()
+        .catch { unwrapFirestoreError(it); emit(AdMobAppIdConfigPayload()) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), AdMobAppIdConfigPayload())
 
     val ludoSettings: StateFlow<LudoSettingsPayload> = repo.observeLudoSettings()
         .catch { unwrapFirestoreError(it); emit(LudoSettingsPayload()) }
@@ -265,6 +270,12 @@ class AdminViewModel(
         repo.saveAdMobSettings(settings)
             .onSuccess { _adminEvents.tryEmit("Ad mediation settings saved.") }
             .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Save failed.") }
+    }
+
+    fun saveAdMobAppIdConfig(rawAppId: String) = viewModelScope.launch {
+        repo.saveAdMobAppIdConfig(rawAppId)
+            .onSuccess { _adminEvents.tryEmit("AdMob App ID saved securely. Rebuild APK/AAB with ADMOB_APP_ID to apply to AndroidManifest.") }
+            .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "AdMob App ID save failed.") }
     }
 
     fun saveAdCooldownConfig(config: AdCooldownConfigPayload) = viewModelScope.launch {

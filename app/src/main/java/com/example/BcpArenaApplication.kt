@@ -5,6 +5,8 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.os.Build
 import android.util.Log
+import com.example.core.AdMobConfigHelper
+import com.example.data.model.AdMobAppIdValidator
 import com.google.android.gms.ads.MobileAds
 import com.google.firebase.FirebaseApp
 import com.google.firebase.appcheck.FirebaseAppCheck
@@ -43,8 +45,17 @@ class BcpArenaApplication : Application() {
     private fun initMobileAds() {
         appScope.launch {
             try {
+                val manifestAppId = AdMobConfigHelper.readManifestAppId(this@BcpArenaApplication)
+                if (!AdMobAppIdValidator.isValid(manifestAppId)) {
+                    Log.w(TAG, "Skipping MobileAds.initialize: manifest APPLICATION_ID is missing or invalid.")
+                    return@launch
+                }
+                val isTestId = AdMobAppIdValidator.isTestAppId(manifestAppId)
                 MobileAds.initialize(this@BcpArenaApplication) { status ->
-                    Log.d(TAG, "AdMob initialized: ${status.adapterStatusMap.keys}")
+                    Log.d(
+                        TAG,
+                        "AdMob initialized (manifestTestId=$isTestId, adapters=${status.adapterStatusMap.keys})"
+                    )
                 }
             } catch (e: Exception) {
                 Log.w(TAG, "AdMob initialization warning: ${e.message}")

@@ -65,8 +65,8 @@ fun TermsOfUseScreen(
                 LegalSection(
                     title = "Acceptance of Terms",
                     paragraphs = listOf(
-                        "By signing in to or using BCP Arena, you agree to these Terms of Use and our Privacy Policy. If you do not agree, please discontinue use of the app.",
-                        "BCP Arena is operated as a rewards and casual skill-game platform. You must be at least 13 years old to use the app, and at least 18 years old (or have verifiable parental consent where required by local law) to submit payout or voucher redemption requests."
+                        "By signing in to or using BCP Reward, you agree to these Terms of Use and our Privacy Policy. If you do not agree, please discontinue use of the app.",
+                        "BCP Reward is operated as a rewards and casual skill-game platform. You must be at least 13 years old to use the app, and at least 18 years old (or have verifiable parental consent where required by local law) to submit payout or voucher redemption requests."
                     )
                 )
             )
@@ -75,7 +75,7 @@ fun TermsOfUseScreen(
                     title = "Account & Fair Play Rules",
                     bullets = listOf(
                         "Sign-in uses Google Account authentication via Android Credential Manager and Firebase Authentication.",
-                        "Each person may maintain only one BCP Arena account. Creating duplicate accounts, emulators, bots, scripts, VPN/proxy abuse, or automated ad viewing is prohibited.",
+                        "Each person may maintain only one BCP Reward account. Creating duplicate accounts, emulators, bots, scripts, VPN/proxy abuse, or automated ad viewing is prohibited.",
                         "Admin reserves the right to suspend accounts and hold or reverse invalid BCP credits connected to fraud, policy abuse, or automated tampering."
                     )
                 )
@@ -86,7 +86,7 @@ fun TermsOfUseScreen(
                     bullets = listOf(
                         "BCP Points are virtual platform points tracked in your unified BCP Wallet. They are not legal tender, bank deposits, or guaranteed income.",
                         "Rewards from Daily Check-In, Scratch Card, Spin Wheel, Watch Ad, Quizzes, Tic Tac Toe, HTML5 Games, and Tasks are credited only after required completion and verification checks pass.",
-                        "Contests and casual games are for entertainment and skill engagement — BCP Arena does not offer real-money gambling, betting, or wagering.",
+                        "Contests and casual games are for entertainment and skill engagement — BCP Reward does not offer real-money gambling, betting, or wagering.",
                         "Admin may adjust reward values, daily limits, cooldown timers, available tasks, or active games at any time to keep the platform fair and sustainable."
                     )
                 )
@@ -95,7 +95,7 @@ fun TermsOfUseScreen(
                 LegalSection(
                     title = "Advertisements & Rewarded Videos",
                     paragraphs = listOf(
-                        "BCP Arena displays banner, interstitial, and optional rewarded video advertisements served by Google AdMob or Unity Ads depending on active platform configuration."
+                        "BCP Reward displays banner, interstitial, and optional rewarded video advertisements served by Google AdMob or Unity Ads depending on active platform configuration."
                     ),
                     bullets = listOf(
                         "You are never required or instructed to click advertisements. Only genuinely watching a rewarded ad to completion qualifies for rewarded BCP points.",
@@ -134,7 +134,7 @@ fun TermsOfUseScreen(
                 LegalSection(
                     title = "Limitation of Liability & Changes",
                     paragraphs = listOf(
-                        "BCP Arena is provided on an \"as is\" and \"as available\" basis without warranties of uninterrupted availability, specific reward amounts, or payout speed. We may update these Terms from time to time; continued use after updates means you accept the revised Terms."
+                        "BCP Reward is provided on an \"as is\" and \"as available\" basis without warranties of uninterrupted availability, specific reward amounts, or payout speed. We may update these Terms from time to time; continued use after updates means you accept the revised Terms."
                     )
                 )
             )
@@ -186,7 +186,7 @@ fun PrivacyPolicyScreen(
                 LegalSection(
                     title = "Overview",
                     paragraphs = listOf(
-                        "This Privacy Policy explains what information BCP Arena collects, how it is used and protected, which third-party SDKs process data, and how you can delete your account and personal information."
+                        "This Privacy Policy explains what information BCP Reward collects, how it is used and protected, which third-party SDKs process data, and how you can delete your account and personal information."
                     )
                 )
             )
@@ -227,7 +227,7 @@ fun PrivacyPolicyScreen(
                 LegalSection(
                     title = "Third-Party Services & SDKs",
                     paragraphs = listOf(
-                        "BCP Arena integrates the following trusted third-party services, each governed by its own privacy policy:"
+                        "BCP Reward integrates the following trusted third-party services, each governed by its own privacy policy:"
                     ),
                     bullets = listOf(
                         "Google Sign-In & Credential Manager — secure account login.",
@@ -267,7 +267,7 @@ fun PrivacyPolicyScreen(
                 LegalSection(
                     title = "Children's Privacy",
                     paragraphs = listOf(
-                        "BCP Arena is not directed toward children under 13 years of age. If you believe a child under 13 has provided personal information, please contact support immediately so we can remove the account."
+                        "BCP Reward is not directed toward children under 13 years of age. If you believe a child under 13 has provided personal information, please contact support immediately so we can remove the account."
                     )
                 )
             )
@@ -296,7 +296,7 @@ fun PrivacyPolicyScreen(
 
     LegalDocumentScaffold(
         pageTitle = "Privacy Policy",
-        heroSubtitle = "How BCP Arena collects, protects & lets you control your data",
+        heroSubtitle = "How BCP Reward collects, protects & lets you control your data",
         effectiveLabel = "Last updated: December 2026",
         icon = Icons.Filled.PrivacyTip,
         sections = sections,
@@ -368,7 +368,7 @@ private fun LegalDocumentScaffold(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "BCP Arena Legal Document",
+                                text = "BCP Reward Legal Document",
                                 fontFamily = InterFontFamily,
                                 fontWeight = FontWeight.Medium,
                                 fontSize = 12.sp,
@@ -448,7 +448,7 @@ private fun LegalDocumentScaffold(
                                     contentColor = MaterialTheme.colorScheme.primary
                                 )
                                 StatusPill(
-                                    text = "BCP Arena",
+                                    text = "BCP Reward",
                                     containerColor = EmeraldPrimary.copy(alpha = 0.14f),
                                     contentColor = EmeraldPrimary
                                 )

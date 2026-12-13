@@ -34,6 +34,41 @@ fun resolveBackendBaseUrl(): String {
   return ""
 }
 
+fun resolveAdMobAppId(): String {
+  val testAppId = "ca-app-pub-3940256099942544~3347511713"
+  val appIdPattern = Regex("^ca-app-pub-\\d{16}~\\d{10}$")
+
+  val candidates = listOfNotNull(
+    providers.environmentVariable("ADMOB_APP_ID").orNull?.trim(),
+    providers.gradleProperty("ADMOB_APP_ID").orNull?.trim(),
+    run {
+      val dotEnvFile = rootProject.layout.projectDirectory.file(".env").asFile
+      if (dotEnvFile.exists()) {
+        dotEnvFile.readLines().firstNotNullOfOrNull { line ->
+          val trimmed = line.trim()
+          if (trimmed.isNotEmpty() && !trimmed.startsWith("#")) {
+            val idx = trimmed.indexOf('=')
+            if (idx > 0 && trimmed.substring(0, idx).trim() == "ADMOB_APP_ID") {
+              trimmed.substring(idx + 1).trim().removeSurrounding("\"").removeSurrounding("'").trim()
+            } else null
+          } else null
+        }
+      } else null
+    }
+  )
+
+  val configured = candidates.firstOrNull { it.isNotEmpty() }
+  if (configured != null && appIdPattern.matches(configured)) {
+    return configured
+  }
+  if (configured != null) {
+    logger.warn("ADMOB_APP_ID is malformed ('$configured'). Falling back to Google test App ID to prevent MobileAdsInitProvider crash.")
+  } else {
+    logger.lifecycle("ADMOB_APP_ID not set; using Google test App ID for manifest placeholder. Set ADMOB_APP_ID before Play Store release.")
+  }
+  return testAppId
+}
+
 fun toJavaStringLiteral(value: String): String {
   val escaped = value
     .replace("\\", "\\\\")
@@ -56,7 +91,7 @@ android {
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     buildConfigField("String", "BACKEND_BASE_URL", toJavaStringLiteral(resolveBackendBaseUrl()))
-    manifestPlaceholders["admobAppId"] = "ca-app-pub-3940256099942544~3347511713"
+    manifestPlaceholders["admobAppId"] = resolveAdMobAppId()
   }
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,

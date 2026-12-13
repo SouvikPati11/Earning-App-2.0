@@ -5,6 +5,8 @@ import com.example.core.handleFirestoreError
 import com.example.data.model.AccountStatus
 import com.example.data.model.AdClaimRecord
 import com.example.data.model.AdCooldownConfigPayload
+import com.example.data.model.AdMobAppIdConfigPayload
+import com.example.data.model.AdMobAppIdValidator
 import com.example.data.model.AdMobSettingsPayload
 import com.example.data.model.AdminRole
 import com.example.data.model.AdminRoleType
@@ -174,6 +176,14 @@ class AdminRepository(
             if (setting != null && setting.payloadJson.isNotBlank()) {
                 try { json.decodeFromString<AdMobSettingsPayload>(setting.payloadJson) } catch (_: Exception) { AdMobSettingsPayload() }
             } else AdMobSettingsPayload()
+        }
+
+    fun observeAdMobAppIdConfig(): Flow<AdMobAppIdConfigPayload> =
+        db.collection("admin_config").document("admob").snapshots().map { snap ->
+            val setting = snap.toObject(AppSetting::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            if (setting != null && setting.payloadJson.isNotBlank()) {
+                try { json.decodeFromString<AdMobAppIdConfigPayload>(setting.payloadJson) } catch (_: Exception) { AdMobAppIdConfigPayload() }
+            } else AdMobAppIdConfigPayload()
         }
 
     fun observeLudoSettings(): Flow<LudoSettingsPayload> =
@@ -1142,6 +1152,37 @@ class AdminRepository(
             syncAdsEnabledToAppConfig(normalized.adsEnabled)
         }
         return res
+    }
+
+    suspend fun saveAdMobAppIdConfig(rawAppId: String): Result<Unit> {
+        val (adminUid, _) = try { requireAdminActor() } catch (e: Exception) { return Result.failure(e) }
+        val cleanId = AdMobAppIdValidator.normalize(rawAppId)
+        val validationError = AdMobAppIdValidator.validateMessage(cleanId)
+        if (validationError != null) {
+            return Result.failure(IllegalArgumentException(validationError))
+        }
+        val payload = AdMobAppIdConfigPayload(
+            admobAppId = cleanId,
+            updatedAtMillis = System.currentTimeMillis()
+        )
+        val payloadJson = json.encodeToString(payload)
+        val ref = db.collection("admin_config").document("admob")
+        return try {
+            ref.set(
+                mapOf(
+                    "settingKey" to "admob",
+                    "payloadJson" to payloadJson,
+                    "updatedBy" to adminUid,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            val label = if (AdMobAppIdValidator.isTestAppId(cleanId)) "test" else "production"
+            writeAuditLog("ADMIN_CONFIG_UPDATE", "ADMIN_CONFIG", "admob", "Updated AdMob App ID ($label)")
+            Result.success(Unit)
+        } catch (e: CancellationException) { throw e } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, ref.path)
+            Result.failure(e)
+        }
     }
 
     private suspend fun syncAdsEnabledToAppConfig(adsEnabled: Boolean) {

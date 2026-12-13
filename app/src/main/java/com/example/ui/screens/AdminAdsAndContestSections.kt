@@ -33,12 +33,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.example.core.AdMobConfigHelper
 import com.example.data.model.AdCooldownConfigPayload
 import com.example.data.model.AdCooldownTier
+import com.example.data.model.AdMobAppIdConfigPayload
+import com.example.data.model.AdMobAppIdValidator
 import com.example.data.model.AdMobSettingsPayload
 import com.example.data.model.AdNetworkType
 import com.example.data.model.GameContestConfig
@@ -72,8 +76,10 @@ import java.util.UUID
 @Composable
 fun AdminAdsMediationSection(
     adMobSettings: AdMobSettingsPayload,
+    adMobAppIdConfig: AdMobAppIdConfigPayload = AdMobAppIdConfigPayload(),
     adCooldownConfig: AdCooldownConfigPayload,
     onSaveAdMob: (AdMobSettingsPayload) -> Unit,
+    onSaveAdMobAppId: (String) -> Unit = {},
     onSaveAdCooldown: (AdCooldownConfigPayload) -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -98,6 +104,27 @@ fun AdminAdsMediationSection(
         var adTotalLimit by remember(adMobSettings) { mutableStateOf(adMobSettings.perUserTotalAdLimit.toString()) }
         var ssvEnabled by remember(adMobSettings) { mutableStateOf(adMobSettings.ssvEnabled) }
         var ssvNote by remember(adMobSettings) { mutableStateOf(adMobSettings.ssvNote) }
+
+        var admobAppIdInput by remember(adMobAppIdConfig.admobAppId) {
+            mutableStateOf(adMobAppIdConfig.admobAppId)
+        }
+        val context = LocalContext.current
+        val manifestAppId = remember(context) { AdMobConfigHelper.readManifestAppId(context) }
+        val appIdError = remember(admobAppIdInput) {
+            if (admobAppIdInput.isBlank()) null else AdMobAppIdValidator.validateMessage(admobAppIdInput)
+        }
+        val savedAppId = adMobAppIdConfig.admobAppId.trim()
+        val appIdStatus = remember(savedAppId, manifestAppId) {
+            when {
+                savedAppId.isBlank() -> Triple("NOT SET", CoralDanger, "No production App ID saved yet.")
+                savedAppId == manifestAppId && AdMobAppIdValidator.isTestAppId(manifestAppId) ->
+                    Triple("TEST APP ID", GoldAccent, "Matches APK build, but this is Google's test App ID.")
+                savedAppId == manifestAppId ->
+                    Triple("MATCHES APK", EmeraldPrimary, "Active in this installed build's AndroidManifest.")
+                else ->
+                    Triple("REBUILD NEEDED", GoldAccent, "Saved securely. Set ADMOB_APP_ID on next release build to apply.")
+            }
+        }
 
         val activeAccent = if (selectedMode.testMode) GoldAccent else EmeraldPrimary
         val missingRealAdMobIds = selectedMode == GlobalAdMode.ADMOB_REAL &&
@@ -262,6 +289,59 @@ fun AdminAdsMediationSection(
                 color = if (selectedMode.network == AdNetworkType.ADMOB) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
             )
             Spacer(Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "AdMob App ID (Admin-Only)",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                StatusPill(
+                    text = appIdStatus.first,
+                    containerColor = appIdStatus.second.copy(alpha = 0.16f),
+                    contentColor = appIdStatus.second
+                )
+            }
+            Spacer(Modifier.height(4.dp))
+            Arena3dTextField(
+                value = admobAppIdInput,
+                onValueChange = { admobAppIdInput = it },
+                label = "AdMob App ID (ca-app-pub-...~...)",
+                modifier = Modifier.testTag("admin_admob_app_id_input")
+            )
+            if (appIdError != null) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = appIdError,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = CoralDanger
+                )
+            }
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "Active APK Manifest ID: ${manifestAppId.ifBlank { "Missing" }}\n${appIdStatus.third}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "Android requires the AdMob App ID inside AndroidManifest.xml at app launch (MobileAds SDK cannot replace it at runtime). Save here for admin-only storage, then pass the same ADMOB_APP_ID during your Release build.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(6.dp))
+            Arena3dCompactButton(
+                text = "Save AdMob App ID",
+                icon = Icons.Filled.VerifiedUser,
+                onClick = { onSaveAdMobAppId(admobAppIdInput) },
+                containerColor = IndigoAccent,
+                modifier = Modifier.testTag("admin_save_admob_app_id_button")
+            )
+            Spacer(Modifier.height(10.dp))
             Arena3dTextField(value = rewardedUnit, onValueChange = { rewardedUnit = it }, label = "AdMob Rewarded Unit ID")
             Spacer(Modifier.height(8.dp))
             Arena3dTextField(value = bannerUnit, onValueChange = { bannerUnit = it }, label = "AdMob Banner Unit ID")
