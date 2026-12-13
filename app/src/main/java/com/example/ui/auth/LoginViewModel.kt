@@ -23,6 +23,7 @@ sealed interface AuthUiState {
         val category: AuthErrorCategory = AuthErrorCategory.UNKNOWN,
         val diagnosticCode: String = "",
         val stage: AuthStage = AuthStage.UNKNOWN,
+        val diagnosticDetails: String = "",
         val isCancellation: Boolean = false,
         val canRetry: Boolean = true
     ) : AuthUiState
@@ -84,6 +85,7 @@ class LoginViewModel(
         silentCheckJob?.cancel()
         silentCheckJob = null
 
+        val envSummary = CredentialManagerHelper.collectSafeAuthEnvironment(context)
         signInJob = viewModelScope.launch {
             _uiState.value = AuthUiState.SigningIn
             try {
@@ -95,9 +97,9 @@ class LoginViewModel(
                 if (nonCancelCause == null) {
                     throw e
                 }
-                reportAuthFailure(nonCancelCause)
+                reportAuthFailure(nonCancelCause, envSummary)
             } catch (e: Exception) {
-                reportAuthFailure(e)
+                reportAuthFailure(e, envSummary)
             }
         }
     }
@@ -108,14 +110,29 @@ class LoginViewModel(
         }
     }
 
-    private fun reportAuthFailure(throwable: Throwable) {
-        val resolution = AuthErrorMapper.map(throwable)
+    private fun reportAuthFailure(throwable: Throwable, envSummary: String? = null) {
+        val resolution = AuthErrorMapper.map(throwable, envSummary)
         AuthDiagnosticLogger.logFailure(throwable, resolution)
+        val snap = resolution.diagnosticSnapshot
+        val safeDetails = if (!resolution.isCancellation && snap != null) {
+            buildString {
+                append("Stage: ").append(resolution.stage.label)
+                snap.googleApiStatusCode?.let { append(" | Status: ").append(it) }
+                snap.firebaseErrorCode?.let { append(" | Firebase: ").append(it) }
+                if (snap.sanitizedMessage.isNotBlank() && snap.sanitizedMessage != "<none>") {
+                    append("\nDetail: ").append(snap.sanitizedMessage)
+                }
+                if (!snap.contextDetails.isNullOrBlank()) {
+                    append("\nEnv: ").append(snap.contextDetails)
+                }
+            }
+        } else ""
         _uiState.value = AuthUiState.Error(
             message = resolution.userMessage,
             category = resolution.category,
             diagnosticCode = resolution.diagnosticCode,
             stage = resolution.stage,
+            diagnosticDetails = safeDetails,
             isCancellation = resolution.isCancellation,
             canRetry = resolution.canRetry
         )

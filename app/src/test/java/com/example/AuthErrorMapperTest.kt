@@ -220,4 +220,97 @@ class AuthErrorMapperTest {
         assertFalse(formatted.contains("abc123secret"))
         assertFalse(formatted.contains("eyJhbGciOiJIUzI1NiJ9"))
     }
+
+    @Test
+    fun `GetCredentialCancellationException with reauth 16 maps to PLAY_SERVICES_REAUTH_FAILED and enables fallback`() {
+        val reauthError = AuthStageException(
+            stage = AuthStage.CREDENTIAL_REQUEST,
+            cause = GetCredentialCancellationException("[16] Account reauth failed.")
+        )
+        val res = AuthErrorMapper.map(reauthError)
+
+        assertFalse(res.isCancellation)
+        assertTrue(res.canRetry)
+        assertEquals(AuthErrorCategory.PLAY_SERVICES_ERROR, res.category)
+        assertEquals("PLAY_SERVICES_REAUTH_FAILED", res.diagnosticCode)
+        assertEquals(16, res.diagnosticSnapshot?.googleApiStatusCode)
+        assertTrue(AuthErrorMapper.shouldRetryWithGoogleIdFallback(reauthError))
+    }
+
+    @Test
+    fun `shouldRetryWithGoogleIdFallback allows interrupted and no credential but blocks user cancel and developer error`() {
+        val genuineCancel = AuthStageException(
+            stage = AuthStage.CREDENTIAL_REQUEST,
+            cause = GetCredentialCancellationException("User cancelled")
+        )
+        assertFalse(AuthErrorMapper.shouldRetryWithGoogleIdFallback(genuineCancel))
+
+        val devError10 = AuthStageException(
+            stage = AuthStage.CREDENTIAL_REQUEST,
+            cause = ApiException(Status(CommonStatusCodes.DEVELOPER_ERROR, "10: Developer console is not set up correctly."))
+        )
+        assertFalse(AuthErrorMapper.shouldRetryWithGoogleIdFallback(devError10))
+
+        val devError28444 = AuthStageException(
+            stage = AuthStage.CREDENTIAL_REQUEST,
+            cause = ApiException(Status(28444, "Developer error"))
+        )
+        assertFalse(AuthErrorMapper.shouldRetryWithGoogleIdFallback(devError28444))
+
+        val interrupted = AuthStageException(
+            stage = AuthStage.CREDENTIAL_REQUEST,
+            cause = GetCredentialInterruptedException("Interrupted")
+        )
+        assertTrue(AuthErrorMapper.shouldRetryWithGoogleIdFallback(interrupted))
+
+        val noCred = AuthStageException(
+            stage = AuthStage.CREDENTIAL_REQUEST,
+            cause = NoCredentialException("No credentials available")
+        )
+        assertTrue(AuthErrorMapper.shouldRetryWithGoogleIdFallback(noCred))
+
+        val unsupported = AuthStageException(
+            stage = AuthStage.CREDENTIAL_REQUEST,
+            cause = GetCredentialUnsupportedException("Unsupported")
+        )
+        assertTrue(AuthErrorMapper.shouldRetryWithGoogleIdFallback(unsupported))
+    }
+
+    @Test
+    fun `non-error strings containing 10 colon do not falsely trigger DEVELOPER_ERROR`() {
+        val timeStringErr = AuthErrorMapper.map(
+            AuthStageException(
+                stage = AuthStage.CREDENTIAL_REQUEST,
+                cause = IllegalStateException("Session expired at 10:30 UTC")
+            )
+        )
+        assertEquals(AuthErrorCategory.UNKNOWN, timeStringErr.category)
+
+        val numberSuffixErr = AuthErrorMapper.map(
+            AuthStageException(
+                stage = AuthStage.CREDENTIAL_REQUEST,
+                cause = IllegalStateException("Code 110: ok")
+            )
+        )
+        assertEquals(AuthErrorCategory.UNKNOWN, numberSuffixErr.category)
+    }
+
+    @Test
+    fun `contextDetails are sanitized and included in formatFailureRecord`() {
+        val rawEnv = "pkg=com.aistudio.bcparena.qzkmvx buildType=debug sha1=4F0393C38A1930BA396E8047521F542F510EA6FB idToken=secretValue123"
+        val res = AuthErrorMapper.map(
+            throwable = AuthStageException(
+                stage = AuthStage.CREDENTIAL_REQUEST,
+                cause = GetCredentialCancellationException("[16] Account reauth failed.")
+            ),
+            contextDetails = rawEnv
+        )
+        val formatted = AuthDiagnosticLogger.formatFailureRecord(res)
+
+        assertTrue(formatted.contains("env=\""))
+        assertTrue(formatted.contains("pkg=com.aistudio.bcparena.qzkmvx"))
+        assertTrue(formatted.contains("sha1=4F0393C38A1930BA396E8047521F542F510EA6FB"))
+        assertFalse(formatted.contains("secretValue123"))
+        assertTrue(formatted.contains("idToken=[REDACTED]"))
+    }
 }

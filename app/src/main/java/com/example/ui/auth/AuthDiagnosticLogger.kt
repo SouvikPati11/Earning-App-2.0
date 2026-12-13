@@ -47,6 +47,9 @@ object AuthDiagnosticLogger {
             snap?.firestoreErrorCode?.let { code ->
                 append(" firestoreErrorCode=").append(code)
             }
+            snap?.contextDetails?.let { details ->
+                append(" env=\"").append(details).append("\"")
+            }
             append(" message=\"").append(snap?.sanitizedMessage ?: "<none>").append("\"")
         }
     }

@@ -94,7 +94,8 @@ fun AuthScreen(
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { _ ->
-        // Continue login flow regardless of permission grant or denial
+        // Run silent Credential Manager check only after permission dialog closes to avoid focus aborts
+        loginViewModel.checkExistingOrSilentSession(context)
     }
 
     LaunchedEffect(Unit) {
@@ -103,8 +104,9 @@ fun AuthScreen(
             PackageManager.PERMISSION_GRANTED
         ) {
             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            loginViewModel.checkExistingOrSilentSession(context)
         }
-        loginViewModel.checkExistingOrSilentSession(context)
     }
 
     LaunchedEffect(uiState) {
@@ -535,6 +537,23 @@ private fun AuthErrorBanner(
                 style = MaterialTheme.typography.bodyMedium,
                 color = textColor
             )
+            if (err.diagnosticDetails.isNotBlank()) {
+                Spacer(Modifier.height(8.dp))
+                Surface(
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.55f),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = err.diagnosticDetails,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = textColor.copy(alpha = 0.85f),
+                        modifier = Modifier
+                            .padding(horizontal = 10.dp, vertical = 8.dp)
+                            .testTag("auth_error_diagnostic_details")
+                    )
+                }
+            }
         }
     }
 }

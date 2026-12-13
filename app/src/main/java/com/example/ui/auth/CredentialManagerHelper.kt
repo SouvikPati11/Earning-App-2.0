@@ -3,6 +3,8 @@ package com.example.ui.auth
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.pm.PackageManager
+import android.os.Build
 import androidx.credentials.ClearCredentialStateRequest
 import androidx.credentials.Credential
 import androidx.credentials.CredentialManager
@@ -11,7 +13,9 @@ import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.GetCredentialUnsupportedException
 import androidx.credentials.exceptions.NoCredentialException
+import com.example.BuildConfig
 import com.example.R
+import com.google.android.gms.common.GoogleApiAvailability
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
@@ -26,6 +30,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
+import java.security.MessageDigest
 
 /**
  * Unwraps ContextWrapper chains cleanly to recover the host Activity required by Credential Manager.
@@ -43,6 +48,52 @@ object CredentialManagerHelper {
     } catch (_: Exception) {
         ""
     }
+
+    internal fun isValidWebClientId(clientId: String): Boolean =
+        clientId.isNotBlank() && clientId.endsWith(".apps.googleusercontent.com")
+
+    /**
+     * Collects safe, non-secret runtime diagnostics (package, build type, public APK cert SHA-1,
+     * Play Services status/version, and Web Client ID suffix) to isolate Sign-In failures on device.
+     * Never includes tokens, API keys, or secrets.
+     */
+    fun collectSafeAuthEnvironment(context: Context): String {
+        val pkg = context.packageName
+        val buildType = if (BuildConfig.DEBUG) "debug" else "release"
+        val signingSha1 = readAppSigningSha1(context) ?: "unknown"
+        val gmsAvailability = runCatching {
+            GoogleApiAvailability.getInstance().isGooglePlayServicesAvailable(context)
+        }.getOrDefault(-1)
+        val gmsVersion = runCatching {
+            val info = context.packageManager.getPackageInfo("com.google.android.gms", 0)
+            info.versionName ?: "unknown"
+        }.getOrDefault("unavailable")
+        val clientId = resolveWebClientId(context)
+        val webClientSuffix = if (isValidWebClientId(clientId)) {
+            "ok(...${clientId.removeSuffix(".apps.googleusercontent.com").takeLast(6)})"
+        } else if (clientId.isBlank()) {
+            "missing"
+        } else {
+            "invalid_format"
+        }
+        return "pkg=$pkg build=$buildType sha1=$signingSha1 gmsCode=$gmsAvailability gmsVer=$gmsVersion webClient=$webClientSuffix"
+    }
+
+    @Suppress("DEPRECATION")
+    private fun readAppSigningSha1(context: Context): String? = runCatching {
+        val pm = context.packageManager
+        val certBytes = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val info = pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+            val signingInfo = info.signingInfo ?: return null
+            val sigs = if (signingInfo.hasMultipleSigners()) signingInfo.apkContentsSigners else signingInfo.signingCertificateHistory
+            sigs.firstOrNull()?.toByteArray()
+        } else {
+            val info = pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNATURES)
+            info.signatures?.firstOrNull()?.toByteArray()
+        } ?: return null
+        val digest = MessageDigest.getInstance("SHA-1").digest(certBytes)
+        digest.joinToString(":") { "%02X".format(it) }
+    }.getOrNull()
 
     /**
      * Silent returning-user Credential Manager lookup (authorized accounts only).
@@ -108,16 +159,20 @@ object CredentialManagerHelper {
      * report NoCredentialException / GetCredentialUnsupportedException for GetSignInWithGoogleOption.
      */
     suspend fun signInInteractive(context: Context) {
+        val envSummary = collectSafeAuthEnvironment(context)
         val resultCredential = runAuthStage(
             stage = AuthStage.CREDENTIAL_REQUEST,
-            details = "mode=INTERACTIVE package=${context.packageName}"
+            details = "mode=INTERACTIVE $envSummary"
         ) {
             val activity = context.findActivity()
                 ?: throw IllegalStateException("Activity context required for Google Sign-In.")
+            if (activity.isFinishing || activity.isDestroyed) {
+                throw IllegalStateException("Activity context required for Google Sign-In (activity closing).")
+            }
 
             val clientId = resolveWebClientId(activity)
-            if (clientId.isBlank()) {
-                throw IllegalStateException("Google Sign-In configuration missing: default_web_client_id not found.")
+            if (!isValidWebClientId(clientId)) {
+                throw IllegalStateException("Google Sign-In configuration missing: default_web_client_id not found or invalid.")
             }
 
             val credentialManager = CredentialManager.create(activity)
@@ -128,22 +183,55 @@ object CredentialManagerHelper {
 
             try {
                 credentialManager.getCredential(activity, primaryRequest).credential
-            } catch (e: NoCredentialException) {
-                AuthDiagnosticLogger.logWarning(
-                    AuthStage.CREDENTIAL_REQUEST,
-                    "GetSignInWithGoogleOption returned NoCredentialException; retrying unfiltered GetGoogleIdOption"
-                )
-                requestUnfilteredGoogleId(credentialManager, activity, clientId)
-            } catch (e: GetCredentialUnsupportedException) {
-                AuthDiagnosticLogger.logWarning(
-                    AuthStage.CREDENTIAL_REQUEST,
-                    "GetSignInWithGoogleOption unsupported; retrying unfiltered GetGoogleIdOption"
-                )
-                requestUnfilteredGoogleId(credentialManager, activity, clientId)
+            } catch (primaryErr: CancellationException) {
+                val nonCancelCause = generateSequence(primaryErr.cause) { it.cause }
+                    .firstOrNull { it !is CancellationException }
+                if (nonCancelCause == null) throw primaryErr
+                if (!AuthErrorMapper.shouldRetryWithGoogleIdFallback(nonCancelCause)) {
+                    throw nonCancelCause
+                }
+                retryUnfilteredGoogleIdAfterAbort(credentialManager, activity, clientId, nonCancelCause, envSummary)
+            } catch (primaryErr: Exception) {
+                if (!AuthErrorMapper.shouldRetryWithGoogleIdFallback(primaryErr)) {
+                    throw primaryErr
+                }
+                retryUnfilteredGoogleIdAfterAbort(credentialManager, activity, clientId, primaryErr, envSummary)
             }
         }
 
         authenticateWithGoogleCredential(resultCredential)
+    }
+
+    private suspend fun retryUnfilteredGoogleIdAfterAbort(
+        credentialManager: CredentialManager,
+        activity: Activity,
+        clientId: String,
+        primaryErr: Throwable,
+        envSummary: String
+    ): Credential {
+        val primaryMapped = AuthErrorMapper.map(primaryErr, envSummary)
+        AuthDiagnosticLogger.logWarning(
+            AuthStage.CREDENTIAL_REQUEST,
+            "primary=GetSignInWithGoogleOption failed (${primaryErr::class.java.simpleName} code=${primaryMapped.diagnosticCode} msg=${primaryMapped.diagnosticSnapshot?.sanitizedMessage}); retrying fallback=GetGoogleIdOption"
+        )
+        return try {
+            requestUnfilteredGoogleId(credentialManager, activity, clientId)
+        } catch (fallbackErr: CancellationException) {
+            val nonCancelCause = generateSequence(fallbackErr.cause) { it.cause }
+                .firstOrNull { it !is CancellationException }
+            if (nonCancelCause == null) throw fallbackErr
+            throw AuthStageException(
+                stage = AuthStage.CREDENTIAL_REQUEST,
+                message = "primary=${primaryMapped.diagnosticCode} | fallback=${nonCancelCause::class.java.simpleName}: ${AuthErrorMapper.sanitizeMessage(nonCancelCause.message)}",
+                cause = nonCancelCause
+            )
+        } catch (fallbackErr: Exception) {
+            throw AuthStageException(
+                stage = AuthStage.CREDENTIAL_REQUEST,
+                message = "primary=${primaryMapped.diagnosticCode} | fallback=${fallbackErr::class.java.simpleName}: ${AuthErrorMapper.sanitizeMessage(fallbackErr.message)}",
+                cause = fallbackErr
+            )
+        }
     }
 
     private suspend fun requestUnfilteredGoogleId(

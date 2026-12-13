@@ -68,7 +68,8 @@ data class AuthDiagnosticSnapshot(
     val googleApiStatusCode: Int? = null,
     val googleApiStatusName: String? = null,
     val firebaseErrorCode: String? = null,
-    val firestoreErrorCode: String? = null
+    val firestoreErrorCode: String? = null,
+    val contextDetails: String? = null
 )
 
 /**
@@ -99,9 +100,10 @@ object AuthErrorMapper {
         """(?i)\b(id_?token|access_?token|refresh_?token|auth_?token|password|client_?secret|secret|credential)\s*[:=]\s*[^\s,;]+"""
     )
     private val statusCodeInBracketsRegex = Regex("""\[(\d{1,5})]""")
-    private val statusCodePrefixRegex = Regex("""(?:^|\s|status(?:Code)?\s*[:=]\s*)(\d{1,5})\s*:""")
+    private val statusCodePrefixRegex = Regex("""(?:^|\s|status(?:Code)?\s*[:=]\s*)(\d{1,5}):(?=\s|$)""")
+    private val developerErrorTenRegex = Regex("""(?<!\d)10:\s""")
 
-    fun map(throwable: Throwable): AuthErrorResolution {
+    fun map(throwable: Throwable, contextDetails: String? = null): AuthErrorResolution {
         val stage = extractStage(throwable)
         val rootThrowable = unwrapStageWrapper(throwable)
         val causes = collectCauses(rootThrowable)
@@ -139,7 +141,8 @@ object AuthErrorMapper {
             googleApiStatusCode = googleApiStatusCode,
             googleApiStatusName = googleApiStatusCode?.let { CommonStatusCodes.getStatusCodeString(it) },
             firebaseErrorCode = firebaseErrorCode,
-            firestoreErrorCode = firestoreErrorCode
+            firestoreErrorCode = firestoreErrorCode,
+            contextDetails = contextDetails?.let { sanitizeMessage(it) }
         )
 
         return baseResolution.copy(
@@ -329,11 +332,19 @@ object AuthErrorMapper {
         }
 
         if (hasPlayServicesFailureHint(rawMessage)) {
+            val isReauthFailure = rawMessage.contains("reauth", ignoreCase = true) ||
+                googleApiStatusCode == CommonStatusCodes.CANCELED
+            val diagCode = if (isReauthFailure) "PLAY_SERVICES_REAUTH_FAILED" else "PLAY_SERVICES_TOKEN_ABORT"
+            val msg = if (isReauthFailure) {
+                "Google Play Services returned account re-authentication failure (code ${googleApiStatusCode ?: 16}) after account selection. Check OAuth consent screen publishing status, Web Client ID, SHA-1/SHA-256 registration, and Play Services cache."
+            } else {
+                "Google Play Services aborted the sign-in token exchange after account selection. Verify Play Services, OAuth consent screen, SHA-1/SHA-256 registration, and retry."
+            }
             return AuthErrorResolution(
-                userMessage = "Google Play Services aborted the sign-in token exchange after account selection. Verify Play Services, SHA-1/SHA-256 registration, and retry.",
+                userMessage = msg,
                 isCancellation = false,
                 canRetry = true,
-                diagnosticCode = "PLAY_SERVICES_TOKEN_ABORT",
+                diagnosticCode = diagCode,
                 category = AuthErrorCategory.PLAY_SERVICES_ERROR,
                 stage = stage
             )
@@ -347,6 +358,28 @@ object AuthErrorMapper {
             category = AuthErrorCategory.CANCELLED,
             stage = stage
         )
+    }
+
+    /**
+     * Returns true when a primary GetSignInWithGoogleOption failure should retry once with an
+     * unfiltered single-option GetGoogleIdOption request. Never retries genuine user cancellations
+     * or DEVELOPER_ERROR signature mismatches.
+     */
+    fun shouldRetryWithGoogleIdFallback(throwable: Throwable): Boolean {
+        val root = unwrapStageWrapper(throwable)
+        val causes = collectCauses(root)
+        val combined = causes.mapNotNull { it.message }.joinToString(" | ")
+        val statusCode = causes.filterIsInstance<ApiException>().firstOrNull()?.statusCode
+            ?: extractGoogleApiStatusCode(causes)
+        if (isDeveloperConfigError(statusCode, combined)) return false
+
+        return when (root) {
+            is NoCredentialException,
+            is GetCredentialUnsupportedException,
+            is GetCredentialInterruptedException -> true
+            is GetCredentialCancellationException -> hasPlayServicesFailureHint(combined)
+            else -> false
+        }
     }
 
     internal fun mapGenericCredentialException(
@@ -617,8 +650,7 @@ object AuthErrorMapper {
             combinedMessages.contains("28444", ignoreCase = true) ||
             combinedMessages.contains("Caller not whitelisted", ignoreCase = true) ||
             combinedMessages.contains("Developer console is not set up correctly", ignoreCase = true) ||
-            combinedMessages.contains("10:", ignoreCase = true) ||
-            combinedMessages.contains("10: ", ignoreCase = true)
+            developerErrorTenRegex.containsMatchIn(combinedMessages)
     }
 
     private fun hasNetworkErrorKeyword(combinedMessages: String): Boolean {
