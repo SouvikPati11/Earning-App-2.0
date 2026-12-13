@@ -38,6 +38,15 @@ fun resolveAdMobAppId(): String {
   val testAppId = "ca-app-pub-3940256099942544~3347511713"
   val appIdPattern = Regex("^ca-app-pub-\\d{16}~\\d{10}$")
 
+  val isReleasePackageTask = gradle.startParameter.taskNames.any { task ->
+    val lower = task.lowercase()
+    lower.contains("assemblerelease") ||
+      lower.contains("bundlerelease") ||
+      lower.contains("packagerelease") ||
+      lower.contains("signrelease") ||
+      lower.contains("publishrelease")
+  }
+
   val candidates = listOfNotNull(
     providers.environmentVariable("ADMOB_APP_ID").orNull?.trim(),
     providers.gradleProperty("ADMOB_APP_ID").orNull?.trim(),
@@ -59,12 +68,30 @@ fun resolveAdMobAppId(): String {
 
   val configured = candidates.firstOrNull { it.isNotEmpty() }
   if (configured != null && appIdPattern.matches(configured)) {
+    if (isReleasePackageTask && configured == testAppId) {
+      throw GradleException(
+        "Production release build blocked: ADMOB_APP_ID is set to Google's test App ID ($testAppId). " +
+          "Set your real production AdMob App ID (ca-app-pub-16digits~10digits)."
+      )
+    }
     return configured
   }
+
+  if (isReleasePackageTask) {
+    val reason = when {
+      configured == null -> "ADMOB_APP_ID is missing or empty."
+      configured.contains('/') -> "ADMOB_APP_ID contains '/' (looks like an Ad Unit ID instead of an App ID with '~')."
+      else -> "ADMOB_APP_ID ('$configured') does not match required format ca-app-pub-16digits~10digits."
+    }
+    throw GradleException(
+      "Production release build blocked: $reason Refusing to fall back to Google's test App ID."
+    )
+  }
+
   if (configured != null) {
-    logger.warn("ADMOB_APP_ID is malformed ('$configured'). Falling back to Google test App ID to prevent MobileAdsInitProvider crash.")
+    logger.warn("ADMOB_APP_ID is malformed ('$configured'). Falling back to Google test App ID for non-release build.")
   } else {
-    logger.lifecycle("ADMOB_APP_ID not set; using Google test App ID for manifest placeholder. Set ADMOB_APP_ID before Play Store release.")
+    logger.lifecycle("ADMOB_APP_ID not set; using Google test App ID for non-release manifest placeholder.")
   }
   return testAppId
 }

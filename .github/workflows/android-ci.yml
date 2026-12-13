@@ -201,6 +201,33 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Validate Production AdMob App ID
+        env:
+          ADMOB_APP_ID: ${{ secrets.ADMOB_APP_ID }}
+        run: |
+          python3 - <<'PY'
+          import os, re, sys
+
+          TEST_APP_ID = "ca-app-pub-3940256099942544~3347511713"
+          APP_ID_RE = re.compile(r"^ca-app-pub-\d{16}~\d{10}$")
+          app_id = os.environ.get("ADMOB_APP_ID", "").strip()
+
+          if not app_id:
+              sys.stderr.write("ERROR: GitHub Actions secret 'ADMOB_APP_ID' is missing or empty.\n")
+              sys.exit(1)
+          if "/" in app_id:
+              sys.stderr.write("ERROR: ADMOB_APP_ID contains '/' (Ad Unit ID format). Use your App ID with '~' (ca-app-pub-16digits~10digits).\n")
+              sys.exit(1)
+          if not APP_ID_RE.match(app_id):
+              sys.stderr.write("ERROR: ADMOB_APP_ID does not match required format 'ca-app-pub-16digits~10digits'.\n")
+              sys.exit(1)
+          if app_id == TEST_APP_ID:
+              sys.stderr.write("ERROR: ADMOB_APP_ID is Google's test App ID. Production release builds require your real AdMob App ID.\n")
+              sys.exit(1)
+
+          print("Verified production ADMOB_APP_ID format (non-test).")
+          PY
+
       - name: Decode and Validate Firebase google-services.json
         env:
           GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
@@ -220,11 +247,21 @@ jobs:
               sys.stderr.write(f"ERROR: Invalid GOOGLE_SERVICES_JSON_BASE64 ({type(exc).__name__}).\n")
               sys.exit(1)
 
+          project_info = data.get("project_info") or {}
+          project_id = str(project_info.get("project_id", "")).strip()
+          if not project_id:
+              sys.stderr.write("ERROR: google-services.json is missing project_info.project_id.\n")
+              sys.exit(1)
+
           gradle_text = open("app/build.gradle.kts", "r", encoding="utf-8").read()
           m = re.search(r'applicationId\s*=\s*"([^"]+)"', gradle_text)
           expected_pkg = m.group(1) if m else "com.aistudio.bcparena.qzkmvx"
 
           clients = data.get("client", [])
+          if not isinstance(clients, list) or not clients:
+              sys.stderr.write("ERROR: google-services.json has no Firebase 'client' entries.\n")
+              sys.exit(1)
+
           matched_client = next(
               (c for c in clients if c.get("client_info", {}).get("android_client_info", {}).get("package_name") == expected_pkg),
               None,
@@ -233,21 +270,44 @@ jobs:
               sys.stderr.write(f"ERROR: google-services.json does not match applicationId '{expected_pkg}'.\n")
               sys.exit(1)
 
+          api_keys = matched_client.get("api_key") or []
+          has_api_key = any(isinstance(k, dict) and bool(str(k.get("current_key", "")).strip()) for k in api_keys)
+          if not has_api_key:
+              sys.stderr.write("ERROR: google-services.json is missing Android api_key.current_key.\n")
+              sys.exit(1)
+
+          oauth_clients = matched_client.get("oauth_client", [])
           has_web_client = any(
-              isinstance(o, dict) and o.get("client_type") == 3 and bool(o.get("client_id"))
-              for o in matched_client.get("oauth_client", [])
+              isinstance(o, dict) and o.get("client_type") == 3 and bool(str(o.get("client_id", "")).strip())
+              for o in oauth_clients
           )
           if not has_web_client:
               sys.stderr.write("ERROR: google-services.json is missing Web OAuth Client (client_type == 3).\n")
               sys.exit(1)
 
+          has_android_oauth = any(
+              isinstance(o, dict)
+              and o.get("client_type") == 1
+              and isinstance(o.get("android_info"), dict)
+              and o["android_info"].get("package_name") == expected_pkg
+              and bool(str(o["android_info"].get("certificate_hash", "")).strip())
+              for o in oauth_clients
+          )
+          if not has_android_oauth:
+              sys.stderr.write(
+                  f"ERROR: google-services.json has no Android OAuth client (client_type == 1) for '{expected_pkg}'. "
+                  "Register your Upload Key SHA-1/SHA-256 in Firebase Console and refresh GOOGLE_SERVICES_JSON_BASE64.\n"
+              )
+              sys.exit(1)
+
           with open("app/google-services.json", "wb") as f:
               f.write(raw_bytes)
 
-          print(f"Verified Firebase google-services.json for release package '{expected_pkg}'.")
+          print(f"Verified Firebase google-services.json for project '{project_id}' and package '{expected_pkg}'.")
           PY
 
       - name: Decode and Validate Release Keystore
+        id: verify_keystore
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
@@ -278,16 +338,16 @@ jobs:
             exit 1
           fi
 
-          if ! KEYTOOL_OUT="$(keytool -list -v -keystore my-upload-key.jks -storepass:env STORE_PASSWORD 2>/dev/null)"; then
+          if ! KEYTOOL_ALL="$(keytool -list -v -keystore my-upload-key.jks -storepass:env STORE_PASSWORD 2>/dev/null)"; then
             echo "ERROR: Failed to open 'my-upload-key.jks'. Verify KEYSTORE_BASE64 and STORE_PASSWORD." >&2
             rm -f my-upload-key.jks
             exit 1
           fi
 
           EXPECTED_ALIAS="upload"
-          FOUND_ALIASES="$(printf '%s\n' "$KEYTOOL_OUT" | sed -nE 's/^[[:space:]]*Alias name:[[:space:]]*(.+)$/\1/p' | paste -sd ',' -)"
+          FOUND_ALIASES="$(printf '%s\n' "$KEYTOOL_ALL" | sed -nE 's/^[[:space:]]*Alias name:[[:space:]]*(.+)$/\1/p' | paste -sd ',' -)"
 
-          if ! keytool -list -keystore my-upload-key.jks -alias "$EXPECTED_ALIAS" -storepass:env STORE_PASSWORD >/dev/null 2>&1; then
+          if ! ALIAS_OUT="$(keytool -list -v -keystore my-upload-key.jks -alias "$EXPECTED_ALIAS" -storepass:env STORE_PASSWORD 2>/dev/null)"; then
             echo "ERROR: Release keystore 'my-upload-key.jks' does not contain expected alias '$EXPECTED_ALIAS'." >&2
             echo "Discovered keystore alias(es): ${FOUND_ALIASES:-<none>}" >&2
             echo "Update KEYSTORE_BASE64 (or align the keystore alias to '$EXPECTED_ALIAS' matching app/build.gradle.kts)." >&2
@@ -295,7 +355,69 @@ jobs:
             exit 1
           fi
 
-          echo "Verified release keystore 'my-upload-key.jks' contains alias '$EXPECTED_ALIAS'."
+          UPLOAD_SHA1="$(printf '%s\n' "$ALIAS_OUT" | sed -nE 's/.*SHA-?1:[[:space:]]*([0-9A-Fa-f:]{59}).*/\1/p' | head -n 1 | tr -d ':' | tr '[:upper:]' '[:lower:]')"
+          if [ -z "$UPLOAD_SHA1" ]; then
+            echo "ERROR: Could not extract SHA-1 fingerprint for alias '$EXPECTED_ALIAS' from 'my-upload-key.jks'." >&2
+            rm -f my-upload-key.jks
+            exit 1
+          fi
+
+          DEBUG_SHA1="4f0393c38a1930ba396e8047521f542f510ea6fb"
+          if [ "$UPLOAD_SHA1" = "$DEBUG_SHA1" ]; then
+            echo "ERROR: Decoded KEYSTORE_BASE64 matches the debug keystore SHA-1. Never use debug.keystore for production release signing." >&2
+            rm -f my-upload-key.jks
+            exit 1
+          fi
+
+          echo "upload_sha1=$UPLOAD_SHA1" >> "$GITHUB_OUTPUT"
+          echo "Verified production upload keystore 'my-upload-key.jks' (alias='$EXPECTED_ALIAS', sha1=$UPLOAD_SHA1)."
+
+      - name: Verify Upload Keystore SHA-1 in google-services.json
+        env:
+          UPLOAD_SHA1: ${{ steps.verify_keystore.outputs.upload_sha1 }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re, sys
+
+          upload_sha1 = os.environ.get("UPLOAD_SHA1", "").replace(":", "").strip().lower()
+          if not re.fullmatch(r"[0-9a-f]{40}", upload_sha1):
+              sys.stderr.write("ERROR: Invalid or missing UPLOAD_SHA1 output from keystore verification step.\n")
+              sys.exit(1)
+
+          gradle_text = open("app/build.gradle.kts", "r", encoding="utf-8").read()
+          m = re.search(r'applicationId\s*=\s*"([^"]+)"', gradle_text)
+          expected_pkg = m.group(1) if m else "com.aistudio.bcparena.qzkmvx"
+
+          data = json.load(open("app/google-services.json", "r", encoding="utf-8"))
+          matched_client = next(
+              (c for c in data.get("client", []) if c.get("client_info", {}).get("android_client_info", {}).get("package_name") == expected_pkg),
+              None,
+          )
+          if not matched_client:
+              sys.stderr.write(f"ERROR: google-services.json does not contain package '{expected_pkg}'.\n")
+              sys.exit(1)
+
+          registered_hashes = []
+          for o in matched_client.get("oauth_client", []):
+              if isinstance(o, dict) and o.get("client_type") == 1:
+                  ai = o.get("android_info") or {}
+                  if ai.get("package_name") == expected_pkg:
+                      h = str(ai.get("certificate_hash", "")).replace(":", "").strip().lower()
+                      if h:
+                          registered_hashes.append(h)
+
+          if upload_sha1 not in registered_hashes:
+              sys.stderr.write(
+                  f"ERROR: Upload keystore SHA-1 '{upload_sha1}' is NOT registered in google-services.json "
+                  f"(client_type=1) for package '{expected_pkg}'.\n"
+                  f"Registered SHA-1 hash(es): {', '.join(registered_hashes) or '<none>'}\n"
+                  "Add your Upload Key SHA-1 (and SHA-256) in Firebase Console -> Project Settings -> Your Apps, "
+                  "re-download google-services.json, and update GOOGLE_SERVICES_JSON_BASE64.\n"
+              )
+              sys.exit(1)
+
+          print(f"Verified upload keystore SHA-1 '{upload_sha1}' matches Android OAuth client (client_type=1) in google-services.json.")
+          PY
 
       - name: Grant Gradle Execute Permission
         run: chmod +x gradlew
@@ -312,7 +434,7 @@ jobs:
       - name: Upload Release APK & AAB Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: bcp-arena-release-artifacts
+          name: bcp-reward-release-artifacts
           path: |
             app/build/outputs/apk/release/*.apk
             app/build/outputs/bundle/release/*.aab
