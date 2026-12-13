@@ -297,7 +297,15 @@ service cloud.firestore {
                d.updatedAt is timestamp && d.updatedAt <= request.time;
       }
 
-      allow get: if isValidId(txId) && request.auth != null && (resource.data.userId == request.auth.uid || isAdmin());
+      allow get: if isValidId(txId) && request.auth != null && (
+        isAdmin() ||
+        (resource != null && resource.data.userId == request.auth.uid) ||
+        (resource == null && (
+          txId == ('tx_ref_referee_' + request.auth.uid) ||
+          txId.matches('^tx_ref_(L[0-9]+|comm)_.*_' + request.auth.uid + '$') ||
+          txId.matches('^tx_ref_host_' + request.auth.uid + '_.*$')
+        ))
+      );
       allow list: if request.auth != null && (resource.data.userId == request.auth.uid || isAdmin());
       allow create: if isValidId(txId) && request.auth != null && isValidTx(request.resource.data) &&
                        request.resource.data.keys().hasAll(['userId', 'type', 'source', 'amount', 'withdrawableEligible', 'status', 'description', 'idempotencyKey', 'balanceAfter', 'createdAt', 'updatedAt']) &&
@@ -719,9 +727,9 @@ service cloud.firestore {
       }
 
       allow get: if isValidId(referredUserId) && request.auth != null && (
-        resource.data.referredUserId == request.auth.uid ||
-        resource.data.referrerUserId == request.auth.uid ||
-        isAdmin()
+        request.auth.uid == referredUserId ||
+        isAdmin() ||
+        (resource != null && resource.data.referrerUserId == request.auth.uid)
       );
       allow list: if request.auth != null && (
         resource.data.referredUserId == request.auth.uid ||
@@ -734,6 +742,11 @@ service cloud.firestore {
                        request.resource.data.status == 'PENDING_REFERRER_CLAIM' &&
                        exists(/databases/$(database)/documents/referral_codes/$(request.resource.data.referralCode)) &&
                        get(/databases/$(database)/documents/referral_codes/$(request.resource.data.referralCode)).data.userId == request.resource.data.referrerUserId &&
+                       (!exists(/databases/$(database)/documents/referrals/$(request.resource.data.referrerUserId)) ||
+                        get(/databases/$(database)/documents/referrals/$(request.resource.data.referrerUserId)).data.referrerUserId != request.auth.uid) &&
+                       (!exists(/databases/$(database)/documents/users/$(request.resource.data.referrerUserId)) ||
+                        (get(/databases/$(database)/documents/users/$(request.resource.data.referrerUserId)).data.get('referredBy', '') != request.auth.uid &&
+                         !(request.auth.uid in get(/databases/$(database)/documents/users/$(request.resource.data.referrerUserId)).data.get('referralChain', [])))) &&
                        request.resource.data.keys().hasAll(['referrerUserId', 'referredUserId', 'referralCode', 'referrerRewardBcp', 'refereeRewardBcp', 'withdrawableEligible', 'status', 'createdAt']) &&
                        request.resource.data.keys().hasOnly(['referrerUserId', 'referredUserId', 'referredUserName', 'referralCode', 'level', 'referrerRewardBcp', 'refereeRewardBcp', 'withdrawableEligible', 'status', 'createdAt']) &&
                        isValidRef(request.resource.data);
@@ -776,6 +789,10 @@ service cloud.firestore {
                        ((request.resource.data.referredUserId == request.auth.uid &&
                          request.resource.data.referrerUserId != request.auth.uid) || isAdmin()) &&
                        request.resource.data.status == 'PENDING_REFERRER_CLAIM' &&
+                       (!payoutId.matches('^payout_.*_L1$') || (
+                         exists(/databases/$(database)/documents/referral_codes/$(request.resource.data.referralCode)) &&
+                         get(/databases/$(database)/documents/referral_codes/$(request.resource.data.referralCode)).data.userId == request.resource.data.referrerUserId
+                       )) &&
                        isValidRefPayout(request.resource.data) &&
                        request.resource.data.keys().hasAll(['referrerUserId', 'referredUserId', 'referralCode', 'level', 'referrerRewardBcp', 'refereeRewardBcp', 'withdrawableEligible', 'status', 'createdAt']) &&
                        request.resource.data.keys().hasOnly(['referrerUserId', 'referredUserId', 'referredUserName', 'referralCode', 'level', 'referrerRewardBcp', 'refereeRewardBcp', 'withdrawableEligible', 'status', 'createdAt']);

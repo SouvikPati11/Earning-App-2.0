@@ -1192,8 +1192,12 @@ async function handleMultiLevelReferralClaim(
     return jsonResponse({ success: false, message: "Referrer invite limit reached." }, 429);
   }
 
+  const referrerReferredBy = readStringField(referrerDoc, "referredBy", "");
   const referrerChain = readStringArrayField(referrerDoc, "referralChain");
-  const fullChain = [referrerUid, ...referrerChain].filter((uid) => uid && uid !== user.uid).slice(0, 5);
+  if (referrerReferredBy === user.uid || referrerChain.includes(user.uid)) {
+    return jsonResponse({ success: false, message: "Circular referral chains are blocked." }, 400);
+  }
+  const fullChain = [referrerUid, ...referrerChain].filter((uid) => uid && uid !== user.uid).slice(0, 10);
   const nowIso = new Date().toISOString();
   const prefix = docPrefix(env);
   const refereeDisplay = readStringField(userDoc, "displayName", "Student");

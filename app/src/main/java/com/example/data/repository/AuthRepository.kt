@@ -295,21 +295,8 @@ class AuthRepository(
         return try {
             val codeSnap = codeRef.get().await()
             val ownerUid = codeSnap.getString("userId")
-            val ownerUserSnap = if (!ownerUid.isNullOrBlank()) {
-                db.collection("users").document(ownerUid).get().await()
-            } else null
-            val ownerChain = (ownerUserSnap?.get("referralChain") as? List<*>)
-                ?.mapNotNull { it as? String }
-                ?: emptyList()
-            val ownerReferralSnap = if (!ownerUid.isNullOrBlank()) {
-                db.collection("referrals").document(ownerUid).get().await()
-            } else null
-            if (ownerReferralSnap?.getString("referrerUserId") == uid || ownerChain.contains(uid)) {
-                return Result.failure(IllegalStateException("Circular invite chains between accounts are blocked."))
-            }
-
-            val fullChain = if (!ownerUid.isNullOrBlank()) {
-                (listOf(ownerUid) + ownerChain).filter { it.isNotBlank() && it != uid }.distinct().take(10)
+            val fullChain = if (!ownerUid.isNullOrBlank() && ownerUid != uid) {
+                listOf(ownerUid)
             } else emptyList()
 
             val record = db.runTransaction { tx ->
@@ -323,12 +310,11 @@ class AuthRepository(
                 }
 
                 val alreadyReferred = userSnap.getString("referredBy")
-                val ownerCount = ownerUserSnap?.getLong("referralCount") ?: 0L
                 ReferralPolicy.validateReferralClaim(
                     requesterUid = uid,
                     codeOwnerUid = ownerUid,
                     alreadyReferredBy = alreadyReferred,
-                    referrerCount = ownerCount,
+                    referrerCount = 0L,
                     settings = settings
                 ).getOrThrow()
 
@@ -375,14 +361,11 @@ class AuthRepository(
                     )
                 }
 
-                tx.update(
-                    userRef,
-                    mapOf(
-                        "referredBy" to safeOwnerUid,
-                        "referredByCode" to code,
-                        "referralChain" to fullChain,
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
+                val userUpdateMap = mutableMapOf<String, Any>(
+                    "referredBy" to safeOwnerUid,
+                    "referredByCode" to code,
+                    "referralChain" to fullChain,
+                    "updatedAt" to FieldValue.serverTimestamp()
                 )
 
                 if (refereeReward > 0L && !txSnap.exists()) {
@@ -405,14 +388,9 @@ class AuthRepository(
                     )
                     if (userSnap.exists()) {
                         val prevEarned = userSnap.getLong("totalBcpEarned") ?: 0L
-                        tx.update(
-                            userRef,
-                            mapOf(
-                                "totalBcpEarned" to prevEarned + refereeReward,
-                                "updatedAt" to FieldValue.serverTimestamp()
-                            )
-                        )
+                        userUpdateMap["totalBcpEarned"] = prevEarned + refereeReward
                     }
+                    tx.update(userRef, userUpdateMap)
                     tx.set(
                         txRef,
                         mapOf(
@@ -431,6 +409,8 @@ class AuthRepository(
                             "updatedAt" to FieldValue.serverTimestamp()
                         )
                     )
+                } else {
+                    tx.update(userRef, userUpdateMap)
                 }
 
                 ReferralRecord(
@@ -449,6 +429,18 @@ class AuthRepository(
             Result.success(record)
         } catch (e: CancellationException) {
             throw e
+        } catch (e: com.google.firebase.firestore.FirebaseFirestoreException) {
+            handleFirestoreError(e, OperationType.WRITE, referralRef.path)
+            if (e.code == com.google.firebase.firestore.FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                Result.failure(
+                    IllegalStateException(
+                        "Unable to apply this referral code. Self-referrals, circular invites, duplicate claims, or invalid codes are blocked.",
+                        e
+                    )
+                )
+            } else {
+                Result.failure(e)
+            }
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.WRITE, referralRef.path)
             Result.failure(e)
@@ -487,10 +479,14 @@ class AuthRepository(
                 val legacyRef = db.collection("referrals").document(item.referredUserId)
                 val walletRef = db.collection("wallets").document(uid)
                 val userRef = db.collection("users").document(uid)
+                val uidSuffix = WalletLedgerPolicy.sanitizeKey(uid)
+                val maxPrefixLen = (100 - uidSuffix.length - 1).coerceAtLeast(10)
                 val idem = if (isCommission) {
-                    WalletLedgerPolicy.sanitizeKey("ref_${payoutDocId}_$uid")
+                    val prefix = WalletLedgerPolicy.sanitizeKey("ref_${payoutDocId}").take(maxPrefixLen)
+                    "${prefix}_$uidSuffix"
                 } else {
-                    WalletLedgerPolicy.sanitizeKey("ref_L${item.level}_${item.referredUserId}_$uid")
+                    val prefix = WalletLedgerPolicy.sanitizeKey("ref_L${item.level}_${item.referredUserId}").take(maxPrefixLen)
+                    "${prefix}_$uidSuffix"
                 }
                 val txRef = db.collection("transactions").document(WalletLedgerPolicy.txDocId(idem))
 

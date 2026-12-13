@@ -815,3 +815,228 @@ test("Single-use ad_claims replay protection and ALERT announcement priority", a
     })
   );
 });
+
+test("End-to-end referral apply, privacy isolation, anti-circular, duplicate block, settlement & history", async () => {
+  const unauth = testEnv.unauthenticatedContext().firestore();
+  const alice = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bob = testEnv.authenticatedContext(BOB_UID).firestore();
+  const CHARLIE_UID = "charlie_789";
+  const charlie = testEnv.authenticatedContext(CHARLIE_UID).firestore();
+  const ts = pastDate(5000);
+
+  // Seed Bob, Alice, and Charlie profiles, wallets, and referral codes
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    for (const [uid, name, code] of [
+      [BOB_UID, "Bob", "BCPBOB1"],
+      [ALICE_UID, "Alice", "BCPALI1"],
+      [CHARLIE_UID, "Charlie", "BCPCHA1"],
+    ]) {
+      await db.collection("users").doc(uid).set({
+        userId: uid,
+        displayName: name,
+        referralCode: code,
+        referralCount: 0,
+        accountStatus: "ACTIVE",
+        ludoWins: 0,
+        ludoMatchesPlayed: 0,
+        totalBcpEarned: 0,
+        createdAt: ts,
+        updatedAt: ts,
+      });
+      await db.collection("wallets").doc(uid).set({
+        userId: uid,
+        totalBalance: 0,
+        eligibleBalance: 0,
+        nonCashableBalance: 0,
+        gamePointsBalance: 0,
+        pendingReserved: 0,
+        lifetimeEarned: 0,
+        lifetimeWithdrawn: 0,
+        updatedAt: ts,
+      });
+      await db.collection("referral_codes").doc(code).set({
+        referralCode: code,
+        userId: uid,
+        displayName: name,
+        createdAt: ts,
+      });
+    }
+  });
+
+  // Unauthenticated access denied
+  await assertFails(unauth.collection("referral_codes").doc("BCPBOB1").get());
+  await assertFails(unauth.collection("referrals").where("referrerUserId", "==", BOB_UID).get());
+
+  // Cross-user private docs remain strictly denied
+  await assertFails(alice.collection("users").doc(BOB_UID).get());
+  await assertFails(alice.collection("referrals").doc(BOB_UID).get());
+  await assertFails(alice.collection("transactions").doc(`tx_ref_referee_${BOB_UID}`).get());
+  await assertFails(alice.collection("referrals").get());
+  await assertFails(alice.collection("referral_payouts").get());
+
+  // Empty Referral History queries succeed for authenticated owner
+  await assertSucceeds(bob.collection("referrals").where("referrerUserId", "==", BOB_UID).get());
+  await assertSucceeds(bob.collection("referral_payouts").where("referrerUserId", "==", BOB_UID).get());
+
+  // Pre-transaction existence checks for Alice's own non-existent referral & tx docs succeed
+  await assertSucceeds(alice.collection("referrals").doc(ALICE_UID).get());
+  await assertSucceeds(alice.collection("transactions").doc(`tx_ref_referee_${ALICE_UID}`).get());
+
+  // Alice applies Bob's code atomically (+20 BCP referee bonus, +100 BCP L1 pending referrer bonus)
+  await assertSucceeds(
+    alice.collection("referrals").doc(ALICE_UID).set({
+      referrerUserId: BOB_UID,
+      referredUserId: ALICE_UID,
+      referredUserName: "Alice",
+      referralCode: "BCPBOB1",
+      level: 1,
+      referrerRewardBcp: 100,
+      refereeRewardBcp: 20,
+      withdrawableEligible: false,
+      status: "PENDING_REFERRER_CLAIM",
+      createdAt: ts,
+    })
+  );
+  await assertSucceeds(
+    alice.collection("referral_payouts").doc(`payout_${ALICE_UID}_L1`).set({
+      referrerUserId: BOB_UID,
+      referredUserId: ALICE_UID,
+      referredUserName: "Alice",
+      referralCode: "BCPBOB1",
+      level: 1,
+      referrerRewardBcp: 100,
+      refereeRewardBcp: 20,
+      withdrawableEligible: false,
+      status: "PENDING_REFERRER_CLAIM",
+      createdAt: ts,
+    })
+  );
+  await assertSucceeds(
+    alice.collection("users").doc(ALICE_UID).update({
+      referredBy: BOB_UID,
+      referredByCode: "BCPBOB1",
+      referralChain: [BOB_UID],
+      totalBcpEarned: 20,
+      updatedAt: pastDate(1000),
+    })
+  );
+  await assertSucceeds(
+    alice.collection("wallets").doc(ALICE_UID).update({
+      totalBalance: 20,
+      eligibleBalance: 0,
+      nonCashableBalance: 20,
+      lifetimeEarned: 20,
+      updatedAt: pastDate(1000),
+    })
+  );
+  await assertSucceeds(
+    alice.collection("transactions").doc(`tx_ref_referee_${ALICE_UID}`).set({
+      userId: ALICE_UID,
+      type: "CREDIT",
+      source: "REFERRAL_BONUS",
+      amount: 20,
+      withdrawableEligible: false,
+      currencyBucket: "BCP",
+      status: "COMPLETED",
+      description: "Welcome referral bonus (code BCPBOB1)",
+      referenceId: "BCPBOB1",
+      idempotencyKey: `ref_referee_${ALICE_UID}`,
+      balanceAfter: 20,
+      createdAt: pastDate(1000),
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  // Duplicate referredBy update on Alice's user profile is blocked
+  await assertFails(
+    alice.collection("users").doc(ALICE_UID).update({
+      referredBy: CHARLIE_UID,
+      referredByCode: "BCPCHA1",
+      updatedAt: pastDate(500),
+    })
+  );
+
+  // Direct 2-way circular swap (Bob tries to redeem Alice's code) is blocked server-side
+  await assertFails(
+    bob.collection("referrals").doc(BOB_UID).set({
+      referrerUserId: ALICE_UID,
+      referredUserId: BOB_UID,
+      referredUserName: "Bob",
+      referralCode: "BCPALI1",
+      level: 1,
+      referrerRewardBcp: 100,
+      refereeRewardBcp: 20,
+      withdrawableEligible: false,
+      status: "PENDING_REFERRER_CLAIM",
+      createdAt: pastDate(500),
+    })
+  );
+
+  // Spoofed L1 payout pointing to wrong owner for BCPBOB1 is blocked
+  await assertFails(
+    charlie.collection("referral_payouts").doc(`payout_${CHARLIE_UID}_L1`).set({
+      referrerUserId: ALICE_UID,
+      referredUserId: CHARLIE_UID,
+      referredUserName: "Charlie",
+      referralCode: "BCPBOB1",
+      level: 1,
+      referrerRewardBcp: 100,
+      refereeRewardBcp: 20,
+      withdrawableEligible: false,
+      status: "PENDING_REFERRER_CLAIM",
+      createdAt: pastDate(500),
+    })
+  );
+
+  // Multi-hop circular chain (Bob -> Charlie -> Bob) is blocked server-side
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("users").doc(CHARLIE_UID).update({
+      referredBy: ALICE_UID,
+      referredByCode: "BCPALI1",
+      referralChain: [ALICE_UID, BOB_UID],
+      updatedAt: ts,
+    });
+  });
+  await assertFails(
+    bob.collection("referrals").doc(BOB_UID).set({
+      referrerUserId: CHARLIE_UID,
+      referredUserId: BOB_UID,
+      referredUserName: "Bob",
+      referralCode: "BCPCHA1",
+      level: 1,
+      referrerRewardBcp: 100,
+      refereeRewardBcp: 20,
+      withdrawableEligible: false,
+      status: "PENDING_REFERRER_CLAIM",
+      createdAt: pastDate(500),
+    })
+  );
+
+  // Bob sees Alice in Referral History and settles pending L1 bonus cleanly
+  await assertSucceeds(bob.collection("referrals").where("referrerUserId", "==", BOB_UID).get());
+  await assertSucceeds(bob.collection("referral_payouts").where("referrerUserId", "==", BOB_UID).get());
+  await assertSucceeds(bob.collection("transactions").doc(`tx_ref_L1_${ALICE_UID}_${BOB_UID}`).get());
+  await assertSucceeds(bob.collection("transactions").doc(`tx_ref_comm_demo_L1_${BOB_UID}`).get());
+  await assertSucceeds(bob.collection("transactions").doc(`tx_ref_host_${BOB_UID}_${ALICE_UID}`).get());
+  await assertSucceeds(
+    bob.collection("referral_payouts").doc(`payout_${ALICE_UID}_L1`).update({ status: "CREDITED" })
+  );
+  await assertSucceeds(
+    bob.collection("referrals").doc(ALICE_UID).update({ status: "CREDITED" })
+  );
+  // Re-claiming already CREDITED referral is blocked
+  await assertFails(
+    bob.collection("referral_payouts").doc(`payout_${ALICE_UID}_L1`).update({ status: "CREDITED" })
+  );
+  await assertFails(
+    bob.collection("referrals").doc(ALICE_UID).update({ status: "PENDING_REFERRER_CLAIM" })
+  );
+  // Alice cannot read Bob's pending tx id existence probe
+  await assertFails(
+    alice.collection("transactions").doc(`tx_ref_L1_${ALICE_UID}_${BOB_UID}`).get()
+  );
+  await assertFails(
+    alice.collection("transactions").doc(`tx_ref_host_${BOB_UID}_${ALICE_UID}`).get()
+  );
+});
