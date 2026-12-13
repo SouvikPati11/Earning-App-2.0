@@ -1,0 +1,63 @@
+{
+  "project_info": {
+    "project_number": "182193506454",
+    "project_id": "lifereset-e709f",
+    "storage_bucket": "lifereset-e709f.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:182193506454:android:e1f0f241beb2fdff08dab7",
+        "android_client_info": {
+          "package_name": "com.aistudio.bcparena.qzkmvx"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "182193506454-2j0pngmgb5rjjjebaonc5j6iu54l5ra0.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.aistudio.bcparena.qzkmvx",
+            "certificate_hash": "3cb1ccd1a6819ae33a442796af5056ee411ef8c1"
+          }
+        },
+        {
+          "client_id": "182193506454-2vbsvirdf0jd830vpocq7vfuo9rs8c32.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.aistudio.bcparena.qzkmvx",
+            "certificate_hash": "4f0393c38a1930ba396e8047521f542f510ea6fb"
+          }
+        },
+        {
+          "client_id": "182193506454-jr2bcff0all2if3i2bg35f49qdrn5nus.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.aistudio.bcparena.qzkmvx",
+            "certificate_hash": "20efda8c47617dbac410a476494dffd7fcf8bc15"
+          }
+        },
+        {
+          "client_id": "182193506454-d9oifhgguf35niu5m0ahcn7q8bqufhb3.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBfcUEkXYeWFu55h_ZJ4xkFKdBZR1dkISo"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "182193506454-d9oifhgguf35niu5m0ahcn7q8bqufhb3.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
