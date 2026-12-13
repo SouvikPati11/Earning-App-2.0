@@ -30,6 +30,14 @@
           }
         },
         {
+          "client_id": "182193506454-jr2bcff0all2if3i2bg35f49qdrn5nus.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.aistudio.bcparena.qzkmvx",
+            "certificate_hash": "20efda8c47617dbac410a476494dffd7fcf8bc15"
+          }
+        },
+        {
           "client_id": "182193506454-pmlsb1m0rifokd76hsclttm2k8pfh1rf.apps.googleusercontent.com",
           "client_type": 1,
           "android_info": {
