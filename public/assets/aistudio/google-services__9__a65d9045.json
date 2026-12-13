@@ -30,11 +30,19 @@
           }
         },
         {
-          "client_id": "182193506454-jr2bcff0all2if3i2bg35f49qdrn5nus.apps.googleusercontent.com",
+          "client_id": "182193506454-pmlsb1m0rifokd76hsclttm2k8pfh1rf.apps.googleusercontent.com",
           "client_type": 1,
           "android_info": {
             "package_name": "com.aistudio.bcparena.qzkmvx",
-            "certificate_hash": "20efda8c47617dbac410a476494dffd7fcf8bc15"
+            "certificate_hash": "13102cdd4efa7d439bcaafdac597c6dd1d31048b"
+          }
+        },
+        {
+          "client_id": "182193506454-rbn4nq5g42mipu8k7dem07gm6jmqb65v.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.aistudio.bcparena.qzkmvx",
+            "certificate_hash": "20542d92d5cbebf538dd28d9b7be6a429d62f30f"
           }
         },
         {
