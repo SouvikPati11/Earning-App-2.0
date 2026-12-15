@@ -230,6 +230,7 @@ dependencies {
   implementation(libs.firebase.appcheck.debug)
   implementation(libs.play.services.ads)
   implementation(libs.unity.ads)
+  implementation(libs.installreferrer)
   implementation(libs.kotlinx.serialization.json)
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.coroutines.core)

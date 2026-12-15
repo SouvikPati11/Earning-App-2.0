@@ -152,8 +152,15 @@ class LoginViewModel(
             "isNewUser=${outcome.isNewUser}"
         )
         val isNewUser = outcome.isNewUser
-        if (!isNewUser && !forceReturningIfExisting) {
-            preferencesManager.setOnboardingCompleted(true)
+        val uid = outcome.profile.userId
+        if (isNewUser && uid.isNotBlank()) {
+            preferencesManager.markNewUserForPendingReferral(uid)
+        } else if (!isNewUser) {
+            if (!forceReturningIfExisting) {
+                preferencesManager.setOnboardingCompleted(true)
+            }
+            // Existing users reinstalling through a referral link must never auto-claim new-user referral bonuses.
+            preferencesManager.markPendingReferralProcessed()
         }
         _uiState.value = AuthUiState.Authenticated(isNewUser = isNewUser)
     }

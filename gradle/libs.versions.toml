@@ -43,6 +43,7 @@ googleid = "1.1.1"
 playServicesAds = "23.6.0"
 unityAds = "4.22.0"
 kotlinxSerializationJson = "1.8.0"
+installreferrer = "2.2"
 
 
 [libraries]
@@ -102,6 +103,7 @@ googleid = { group = "com.google.android.libraries.identity.googleid", name = "g
 play-services-ads = { group = "com.google.android.gms", name = "play-services-ads", version.ref = "playServicesAds" }
 unity-ads = { group = "com.unity3d.ads", name = "unity-ads", version.ref = "unityAds" }
 kotlinx-serialization-json = { group = "org.jetbrains.kotlinx", name = "kotlinx-serialization-json", version.ref = "kotlinxSerializationJson" }
+installreferrer = { group = "com.android.installreferrer", name = "installreferrer", version.ref = "installreferrer" }
 
 
 [plugins]

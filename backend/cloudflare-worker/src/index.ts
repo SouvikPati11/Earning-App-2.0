@@ -1187,6 +1187,13 @@ async function handleMultiLevelReferralClaim(
   }
 
   const referrerDoc = await getFirestoreDoc(env, accessToken, `users/${referrerUid}`);
+  if (!referrerDoc) {
+    return jsonResponse({ success: false, message: "Referrer account not found." }, 404);
+  }
+  const referrerStatus = readStringField(referrerDoc, "accountStatus", "ACTIVE");
+  if (referrerStatus !== "ACTIVE") {
+    return jsonResponse({ success: false, message: "This referral code is no longer active." }, 403);
+  }
   const refCount = readIntField(referrerDoc, "referralCount", 0);
   if (maxReferrals > 0 && refCount >= maxReferrals) {
     return jsonResponse({ success: false, message: "Referrer invite limit reached." }, 429);

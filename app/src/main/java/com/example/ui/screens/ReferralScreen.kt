@@ -53,6 +53,7 @@ import com.example.data.model.CmsPageConfig
 import com.example.data.model.ReferralRecord
 import com.example.data.model.ReferralSettingsPayload
 import com.example.data.model.UserProfile
+import com.example.domain.ReferralPolicy
 import com.example.ui.components.Arena3dCard
 import com.example.ui.components.Arena3dIconBadge
 import com.example.ui.components.Arena3dSecondaryButton
@@ -88,7 +89,12 @@ fun ReferralScreen(
     @Suppress("DEPRECATION")
     val clipboard = LocalClipboardManager.current
     var friendCode by remember { mutableStateOf("") }
-    val myCode = profile?.referralCode?.ifBlank { "BCP-${profile.userId.take(6).uppercase()}" } ?: "--"
+    val myCode = remember(profile?.referralCode, profile?.userId) {
+        val raw = profile?.referralCode?.takeIf { it.isNotBlank() }
+            ?: profile?.userId?.let { ReferralPolicy.defaultCodeForUser(it) }.orEmpty()
+        raw.takeIf { ReferralPolicy.isValidCode(it) } ?: "--"
+    }
+    val hasValidCode = ReferralPolicy.isValidCode(myCode)
     val isRedeeming = "redeem_referral" in inFlightActions
     val alreadyReferred = !profile?.referredBy.isNullOrBlank()
     val enabledLevels = remember(referralSettings) {
@@ -145,7 +151,7 @@ fun ReferralScreen(
                             contentColor = PressedEmeraldInk
                         )
                         StatusPill(
-                            text = "${profile?.referralCount ?: myReferrals.size} / ${referralSettings.maxReferralsPerUser} INVITED",
+                            text = "${maxOf(profile?.referralCount ?: 0L, myReferrals.size.toLong())} / ${referralSettings.maxReferralsPerUser} INVITED",
                             containerColor = Color.Black.copy(alpha = 0.55f),
                             contentColor = Color.White
                         )
@@ -288,9 +294,14 @@ fun ReferralScreen(
                         text = "Copy Code",
                         icon = Icons.Filled.ContentCopy,
                         onClick = {
-                            clipboard.setText(AnnotatedString(myCode))
-                            onShowMessage("Referral code $myCode copied!")
+                            if (hasValidCode) {
+                                clipboard.setText(AnnotatedString(myCode))
+                                onShowMessage("Referral code $myCode copied!")
+                            } else {
+                                onShowMessage("Your referral code is still loading. Please try again.")
+                            }
                         },
+                        enabled = hasValidCode,
                         modifier = Modifier
                             .weight(1f)
                             .testTag("copy_referral_code_button")
@@ -300,14 +311,24 @@ fun ReferralScreen(
                             text = cmsPage.buttonLabel.ifBlank { "Share Invite" },
                             icon = Icons.Filled.Share,
                             onClick = {
-                                val playStoreUrl = "https://play.google.com/store/apps/details?id=com.aistudio.bcparena.qzkmvx"
-                                val shareText = "Join me on BCP Reward! Download the app on Google Play: $playStoreUrl?ref=$myCode\nUse invite code $myCode after Google Sign-In to claim +${referralSettings.refereeRewardBcp} bonus BCP!"
+                                val validatedUrl = if (hasValidCode) {
+                                    ReferralPolicy.buildPlayStoreReferralUrl(myCode)
+                                } else null
+                                if (hasValidCode && (validatedUrl == null || !ReferralPolicy.isValidPlayStoreShareUrl(validatedUrl))) {
+                                    onShowMessage("Unable to generate a valid referral link. Please retry.")
+                                    return@Tactile3dButton
+                                }
+                                val shareText = ReferralPolicy.buildReferralShareMessage(
+                                    rawCode = if (hasValidCode) myCode else "",
+                                    refereeRewardBcp = referralSettings.refereeRewardBcp
+                                )
                                 val intent = Intent(Intent.ACTION_SEND).apply {
                                     type = "text/plain"
                                     putExtra(Intent.EXTRA_TEXT, shareText)
                                 }
                                 context.startActivity(Intent.createChooser(intent, "Share BCP Reward Invite"))
                             },
+                            enabled = hasValidCode,
                             containerColor = MaterialTheme.colorScheme.primary,
                             skirtColor = BrandBlueSkirt,
                             height = 46.dp,

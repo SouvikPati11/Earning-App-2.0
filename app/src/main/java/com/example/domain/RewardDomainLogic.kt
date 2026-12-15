@@ -183,8 +183,147 @@ object GamePointsPolicy {
 }
 
 object ReferralPolicy {
+    const val PLAY_STORE_PACKAGE_NAME = "com.aistudio.bcparena.qzkmvx"
+    const val PLAY_STORE_BASE_URL = "https://play.google.com/store/apps/details"
+    const val INSTALL_REFERRER_PARAM_KEY = "referral_code"
+
+    fun defaultCodeForUser(userId: String): String {
+        val trimmed = userId.trim()
+        if (trimmed.isEmpty()) return ""
+        return "BCP" + trimmed.take(6).uppercase(Locale.US)
+    }
+
     fun normalizeCode(raw: String): String =
         raw.trim().uppercase(Locale.US).replace(Regex("[^A-Z0-9]"), "").take(20)
+
+    fun isValidCode(raw: String): Boolean {
+        val normalized = normalizeCode(raw)
+        return normalized.length in 4..20 && normalized.matches(Regex("^[A-Z0-9]+$"))
+    }
+
+    fun buildPlayStoreListingUrl(packageName: String = PLAY_STORE_PACKAGE_NAME): String =
+        "$PLAY_STORE_BASE_URL?id=${urlEncodeUtf8(packageName.trim())}"
+
+    /**
+     * Builds a validated Google Play Store URL with properly URL-encoded `referrer` parameter:
+     * https://play.google.com/store/apps/details?id=com.aistudio.bcparena.qzkmvx&referrer=referral_code%3D<CODE>
+     * Never appends a second '?'. Returns null if [rawCode] is blank or invalid.
+     */
+    fun buildPlayStoreReferralUrl(
+        rawCode: String,
+        packageName: String = PLAY_STORE_PACKAGE_NAME
+    ): String? {
+        val cleanPackage = packageName.trim()
+        if (cleanPackage.isEmpty()) return null
+        val code = normalizeCode(rawCode)
+        if (!isValidCode(code)) return null
+        val encodedReferrer = urlEncodeUtf8("$INSTALL_REFERRER_PARAM_KEY=$code")
+        val url = "$PLAY_STORE_BASE_URL?id=${urlEncodeUtf8(cleanPackage)}&referrer=$encodedReferrer"
+        return if (isValidPlayStoreShareUrl(url, cleanPackage)) url else null
+    }
+
+    /**
+     * Verifies a Play Store URL uses the exact expected package name, contains only one '?',
+     * and encodes any `referrer` parameter properly.
+     */
+    fun isValidPlayStoreShareUrl(
+        url: String,
+        packageName: String = PLAY_STORE_PACKAGE_NAME
+    ): Boolean {
+        val trimmed = url.trim()
+        if (!trimmed.startsWith("$PLAY_STORE_BASE_URL?")) return false
+        if (trimmed.count { it == '?' } != 1) return false
+        if (trimmed.contains(' ') || trimmed.contains('\n') || trimmed.contains('\r')) return false
+
+        val query = trimmed.substringAfter('?', "")
+        if (query.isEmpty()) return false
+        val params = query.split('&').mapNotNull { pair ->
+            val idx = pair.indexOf('=')
+            if (idx <= 0) null else pair.substring(0, idx) to pair.substring(idx + 1)
+        }.toMap()
+
+        if (urlDecodeUtf8(params["id"].orEmpty()) != packageName.trim()) return false
+        if (params.containsKey("ref")) return false
+
+        val rawReferrer = params["referrer"] ?: return true
+        // Must not contain raw unencoded '=' or '&' inside the encoded referrer payload
+        if (rawReferrer.contains('=') || rawReferrer.contains('&')) return false
+        val decodedReferrer = urlDecodeUtf8(rawReferrer)
+        return decodedReferrer.isNotBlank()
+    }
+
+    fun buildReferralShareMessage(
+        rawCode: String,
+        refereeRewardBcp: Long,
+        packageName: String = PLAY_STORE_PACKAGE_NAME
+    ): String {
+        val code = normalizeCode(rawCode)
+        val referralUrl = buildPlayStoreReferralUrl(code, packageName)
+        return if (referralUrl != null) {
+            "Join me on BCP Reward! Download the app on Google Play: $referralUrl\n" +
+                "Use invite code $code after Google Sign-In to claim +$refereeRewardBcp bonus BCP!"
+        } else {
+            val listingUrl = buildPlayStoreListingUrl(packageName)
+            "Join me on BCP Reward! Download the app on Google Play: $listingUrl"
+        }
+    }
+
+    /**
+     * Extracts and validates `referral_code` from a Google Play Install Referrer string.
+     * Supports plain (`referral_code=BCP2I08AU`), URL-encoded (`referral_code%3DBCP2I08AU`),
+     * double-encoded, and multi-parameter (`utm_source=x&referral_code=BCP2I08AU`) payloads.
+     */
+    fun extractReferralCodeFromInstallReferrer(rawReferrer: String?): String? {
+        if (rawReferrer.isNullOrBlank()) return null
+        val candidates = listOf(
+            rawReferrer.trim(),
+            urlDecodeUtf8(rawReferrer.trim()),
+            urlDecodeUtf8(urlDecodeUtf8(rawReferrer.trim()))
+        ).distinct()
+
+        for (candidate in candidates) {
+            val cleanQuery = candidate.trimStart('?')
+            val parts = cleanQuery.split('&')
+            for (part in parts) {
+                val eqIdx = part.indexOf('=')
+                if (eqIdx <= 0) continue
+                val key = urlDecodeUtf8(part.substring(0, eqIdx)).trim().lowercase(Locale.US)
+                if (key == INSTALL_REFERRER_PARAM_KEY) {
+                    val value = urlDecodeUtf8(part.substring(eqIdx + 1))
+                    val normalized = normalizeCode(value)
+                    if (isValidCode(normalized)) {
+                        return normalized
+                    }
+                }
+            }
+        }
+        return null
+    }
+
+    fun isTransientInstallReferrerFailure(throwable: Throwable): Boolean {
+        val chain = generateSequence(throwable) { it.cause }.take(6).toList()
+        return chain.any { err ->
+            val cls = err::class.java.simpleName
+            val msg = err.message.orEmpty().lowercase(Locale.US)
+            err is java.io.IOException ||
+                cls.contains("Timeout", ignoreCase = true) ||
+                msg.contains("network error") ||
+                msg.contains("unavailable") ||
+                msg.contains("deadline_exceeded") ||
+                msg.contains("unable to resolve host") ||
+                msg.contains("failed to connect") ||
+                msg.contains("try again later")
+        }
+    }
+
+    private fun urlEncodeUtf8(value: String): String =
+        java.net.URLEncoder.encode(value, Charsets.UTF_8.name())
+
+    private fun urlDecodeUtf8(value: String): String = try {
+        java.net.URLDecoder.decode(value, Charsets.UTF_8.name())
+    } catch (_: Exception) {
+        value
+    }
 
     fun validateReferralClaim(
         requesterUid: String,

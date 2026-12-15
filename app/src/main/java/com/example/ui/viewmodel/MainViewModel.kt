@@ -59,6 +59,7 @@ import com.example.data.repository.WithdrawalRepository
 import com.example.domain.AdCooldownPolicy
 import com.example.domain.AdminAccessPolicy
 import com.example.domain.GamePointsPolicy
+import com.example.domain.ReferralPolicy
 import com.example.domain.RewardEngineLogic
 import com.example.ludo.LudoEngine
 import com.google.firebase.auth.FirebaseAuth
@@ -341,6 +342,11 @@ class MainViewModel(
     init {
         viewModelScope.launch {
             authRepo.ensureUserInitialized()
+                .onSuccess { outcome ->
+                    if (outcome.isNewUser) {
+                        preferencesManager.markNewUserForPendingReferral(currentUserId)
+                    }
+                }
                 .onFailure { _toastEvents.tryEmit("Profile sync warning: ${it.localizedMessage}") }
             _serverClockOffsetMillis.value = earningRepo.fetchServerClockOffsetMillis()
             try {
@@ -348,6 +354,92 @@ class MainViewModel(
                 if (!token.isNullOrBlank()) authRepo.syncFcmToken(currentUserId, token)
             } catch (e: Exception) {
                 Log.d(TAG, "FCM token registration deferred: ${e.message}")
+            }
+        }
+        viewModelScope.launch {
+            combine(
+                userPreferences,
+                userProfile,
+                appConfig,
+                referralSettings
+            ) { prefs, profileState, cfg, refCfg ->
+                Pair(Pair(prefs, profileState), Pair(cfg, refCfg))
+            }.collect { (first, second) ->
+                val (prefs, profileState) = first
+                val (cfg, refCfg) = second
+                if (prefs.pendingReferralProcessed || prefs.pendingReferralCode.isBlank()) return@collect
+                val profile = (profileState as? UiState.Success)?.data ?: return@collect
+                if (prefs.pendingReferralEligibleUid != currentUserId) {
+                    // Only newly created accounts matching this UID may auto-claim Play Install Referrer.
+                    return@collect
+                }
+                val code = ReferralPolicy.normalizeCode(prefs.pendingReferralCode)
+                if (!ReferralPolicy.isValidCode(code)) {
+                    preferencesManager.markPendingReferralProcessed()
+                    return@collect
+                }
+                if (!profile.referredBy.isBlank()) {
+                    preferencesManager.markPendingReferralProcessed()
+                    return@collect
+                }
+                if (code == ReferralPolicy.normalizeCode(profile.referralCode)) {
+                    preferencesManager.markPendingReferralProcessed()
+                    emitMessage("Self-referral is blocked.")
+                    return@collect
+                }
+                if (!cfg.referralsEnabled || !refCfg.enabled) {
+                    // Keep pending code until admin re-enables the referral program.
+                    return@collect
+                }
+                if (!acquireActionLock("auto_install_referrer")) return@collect
+                try {
+                    val freshAppCfg = try {
+                        val snap = db.collection("app_settings").document("app_config").get().await()
+                        val setting = snap.toObject(AppSetting::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        if (setting != null && setting.payloadJson.isNotBlank()) {
+                            try { json.decodeFromString<AppConfigPayload>(setting.payloadJson) } catch (_: Exception) { cfg }
+                        } else cfg
+                    } catch (e: Exception) {
+                        if (ReferralPolicy.isTransientInstallReferrerFailure(e)) {
+                            Log.w(TAG, "Deferred install referrer config fetch: ${e.message}")
+                            return@collect
+                        }
+                        cfg
+                    }
+                    val freshRefCfg = try {
+                        val snap = db.collection("app_settings").document("referral").get().await()
+                        val setting = snap.toObject(AppSetting::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        if (setting != null && setting.payloadJson.isNotBlank()) {
+                            try { json.decodeFromString<ReferralSettingsPayload>(setting.payloadJson) } catch (_: Exception) { refCfg }
+                        } else refCfg
+                    } catch (e: Exception) {
+                        if (ReferralPolicy.isTransientInstallReferrerFailure(e)) {
+                            Log.w(TAG, "Deferred install referrer settings fetch: ${e.message}")
+                            return@collect
+                        }
+                        refCfg
+                    }
+                    if (!freshAppCfg.referralsEnabled || !freshRefCfg.enabled) {
+                        return@collect
+                    }
+                    val name = profile.displayName.ifBlank { auth.currentUser?.displayName ?: "Student" }
+                    authRepo.redeemReferralCode(currentUserId, code, name, freshRefCfg)
+                        .onSuccess { rec ->
+                            preferencesManager.markPendingReferralProcessed()
+                            walletRepo.fetchWalletSnapshot(currentUserId)
+                            emitMessage("Invite code applied! +${rec.refereeRewardBcp} BCP Points credited.")
+                        }
+                        .onFailure { err ->
+                            if (ReferralPolicy.isTransientInstallReferrerFailure(err)) {
+                                Log.w(TAG, "Deferred install referrer retry due to transient failure: ${err.message}")
+                            } else {
+                                preferencesManager.markPendingReferralProcessed()
+                                Log.w(TAG, "Install referrer rejected terminally: ${err.message}")
+                            }
+                        }
+                } finally {
+                    releaseActionLock("auto_install_referrer")
+                }
             }
         }
         viewModelScope.launch {

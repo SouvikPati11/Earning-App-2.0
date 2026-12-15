@@ -25,7 +25,11 @@ data class UserPreferences(
     val notifyWithdrawals: Boolean = true,
     val notifyLudo: Boolean = true,
     val notifyAnnouncements: Boolean = true,
-    val notifyCheckinReminders: Boolean = true
+    val notifyCheckinReminders: Boolean = true,
+    val installReferrerChecked: Boolean = false,
+    val pendingReferralCode: String = "",
+    val pendingReferralProcessed: Boolean = false,
+    val pendingReferralEligibleUid: String = ""
 )
 
 class PreferencesManager(private val context: Context) {
@@ -39,6 +43,10 @@ class PreferencesManager(private val context: Context) {
         val NOTIFY_LUDO = booleanPreferencesKey("notify_ludo")
         val NOTIFY_ANNOUNCEMENTS = booleanPreferencesKey("notify_announcements")
         val NOTIFY_CHECKIN_REMINDERS = booleanPreferencesKey("notify_checkin_reminders")
+        val INSTALL_REFERRER_CHECKED = booleanPreferencesKey("install_referrer_checked")
+        val PENDING_REFERRAL_CODE = stringPreferencesKey("pending_referral_code")
+        val PENDING_REFERRAL_PROCESSED = booleanPreferencesKey("pending_referral_processed")
+        val PENDING_REFERRAL_ELIGIBLE_UID = stringPreferencesKey("pending_referral_eligible_uid")
     }
 
     val preferencesFlow: Flow<UserPreferences> = context.dataStore.data.map { prefs ->
@@ -53,7 +61,11 @@ class PreferencesManager(private val context: Context) {
             notifyWithdrawals = prefs[Keys.NOTIFY_WITHDRAWALS] ?: true,
             notifyLudo = prefs[Keys.NOTIFY_LUDO] ?: true,
             notifyAnnouncements = prefs[Keys.NOTIFY_ANNOUNCEMENTS] ?: true,
-            notifyCheckinReminders = prefs[Keys.NOTIFY_CHECKIN_REMINDERS] ?: true
+            notifyCheckinReminders = prefs[Keys.NOTIFY_CHECKIN_REMINDERS] ?: true,
+            installReferrerChecked = prefs[Keys.INSTALL_REFERRER_CHECKED] ?: false,
+            pendingReferralCode = prefs[Keys.PENDING_REFERRAL_CODE] ?: "",
+            pendingReferralProcessed = prefs[Keys.PENDING_REFERRAL_PROCESSED] ?: false,
+            pendingReferralEligibleUid = prefs[Keys.PENDING_REFERRAL_ELIGIBLE_UID] ?: ""
         )
     }
 
@@ -86,6 +98,44 @@ class PreferencesManager(private val context: Context) {
             ludo?.let { prefs[Keys.NOTIFY_LUDO] = it }
             announcements?.let { prefs[Keys.NOTIFY_ANNOUNCEMENTS] = it }
             checkinReminders?.let { prefs[Keys.NOTIFY_CHECKIN_REMINDERS] = it }
+        }
+    }
+
+    suspend fun savePendingInstallReferrerCode(code: String) {
+        val clean = code.trim()
+        if (clean.isEmpty()) return
+        context.dataStore.edit { prefs ->
+            prefs[Keys.INSTALL_REFERRER_CHECKED] = true
+            val alreadyProcessed = prefs[Keys.PENDING_REFERRAL_PROCESSED] ?: false
+            if (!alreadyProcessed && (prefs[Keys.PENDING_REFERRAL_CODE].isNullOrBlank())) {
+                prefs[Keys.PENDING_REFERRAL_CODE] = clean
+            }
+        }
+    }
+
+    suspend fun markInstallReferrerCheckedWithoutCode() {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.INSTALL_REFERRER_CHECKED] = true
+        }
+    }
+
+    suspend fun markNewUserForPendingReferral(userId: String) {
+        val uid = userId.trim()
+        if (uid.isEmpty()) return
+        context.dataStore.edit { prefs ->
+            val alreadyProcessed = prefs[Keys.PENDING_REFERRAL_PROCESSED] ?: false
+            val existingEligible = prefs[Keys.PENDING_REFERRAL_ELIGIBLE_UID].orEmpty()
+            if (!alreadyProcessed && existingEligible.isBlank()) {
+                prefs[Keys.PENDING_REFERRAL_ELIGIBLE_UID] = uid
+            }
+        }
+    }
+
+    suspend fun markPendingReferralProcessed() {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.PENDING_REFERRAL_PROCESSED] = true
+            prefs[Keys.PENDING_REFERRAL_CODE] = ""
+            prefs[Keys.PENDING_REFERRAL_ELIGIBLE_UID] = ""
         }
     }
 }

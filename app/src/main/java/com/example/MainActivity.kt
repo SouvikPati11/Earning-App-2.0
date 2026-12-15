@@ -25,6 +25,7 @@ import com.example.core.ThemePreference
 import com.example.core.UnifiedAdsManager
 import com.example.core.UserPreferences
 import com.example.data.model.AppConfigPayload
+import com.example.data.referral.InstallReferrerHelper
 import com.example.data.repository.AdminRepository
 import com.example.data.repository.AuthRepository
 import com.example.notifications.BcpFirebaseMessagingService
@@ -54,6 +55,7 @@ class MainActivity : ComponentActivity() {
         deepLinkRouteState.value = intent?.getStringExtra(BcpFirebaseMessagingService.EXTRA_DEEP_LINK_ROUTE)
 
         val preferencesManager = PreferencesManager(applicationContext)
+        InstallReferrerHelper.captureIfNeededAsync(applicationContext, preferencesManager)
         val adMobManager = AdMobManager(applicationContext)
         val unifiedAdsManager = UnifiedAdsManager(applicationContext, adMobManager)
         val firestoreDbId = getString(R.string.firestore_database_id)
