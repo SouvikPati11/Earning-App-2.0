@@ -431,6 +431,97 @@ jobs:
           ADMOB_APP_ID: ${{ secrets.ADMOB_APP_ID }}
         run: ./gradlew :app:processReleaseGoogleServices :app:assembleRelease :app:bundleRelease --no-daemon
 
+      - name: Verify Signed Release APK and AAB
+        env:
+          EXPECTED_UPLOAD_SHA1: ${{ steps.verify_keystore.outputs.upload_sha1 }}
+        run: |
+          set -euo pipefail
+          APK_DIR="app/build/outputs/apk/release"
+          APK_PATH="$APK_DIR/app-release.apk"
+          AAB_PATH="app/build/outputs/bundle/release/app-release.aab"
+
+          if ls "$APK_DIR"/*unsigned*.apk >/dev/null 2>&1; then
+            echo "ERROR: Found unsigned release APK in $APK_DIR." >&2
+            ls -la "$APK_DIR" >&2
+            exit 1
+          fi
+          if [ ! -s "$APK_PATH" ]; then
+            echo "ERROR: Expected signed release APK not found at $APK_PATH." >&2
+            ls -la "$APK_DIR" >&2
+            exit 1
+          fi
+          if [ ! -s "$AAB_PATH" ]; then
+            echo "ERROR: Expected signed release AAB not found at $AAB_PATH." >&2
+            exit 1
+          fi
+
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          BT_DIR="$(find "$SDK_ROOT/build-tools" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | sort -V | tail -n 1)"
+          if [ -z "$BT_DIR" ]; then
+            echo "ERROR: Android build-tools directory not found under '$SDK_ROOT'." >&2
+            exit 1
+          fi
+          echo "Using build-tools: $BT_DIR"
+
+          echo "=== 1. Archive integrity (unzip -t) ==="
+          unzip -t "$APK_PATH" >/dev/null
+          echo "APK ZIP integrity: OK"
+
+          echo "=== 2. Alignment check (zipalign -c -P 16 -v 4) ==="
+          "$BT_DIR/zipalign" -c -P 16 -v 4 "$APK_PATH" | tail -n 5
+
+          echo "=== 3. Signature verification (apksigner) ==="
+          SIG_OUT="$("$BT_DIR/apksigner" verify --verbose --print-certs "$APK_PATH")"
+          printf '%s\n' "$SIG_OUT"
+
+          ACTUAL_SHA1="$(printf '%s\n' "$SIG_OUT" | sed -nE 's/.*SHA-1 digest:[[:space:]]*([0-9a-fA-F]{40}).*/\1/p' | head -n 1 | tr '[:upper:]' '[:lower:]')"
+          EXPECTED_SHA1="$(printf '%s' "$EXPECTED_UPLOAD_SHA1" | tr -d ':' | tr '[:upper:]' '[:lower:]')"
+          DEBUG_SHA1="4f0393c38a1930ba396e8047521f542f510ea6fb"
+          if [ -z "$ACTUAL_SHA1" ]; then
+            echo "ERROR: Could not parse signer SHA-1 digest from apksigner output." >&2
+            exit 1
+          fi
+          if [ "$ACTUAL_SHA1" = "$DEBUG_SHA1" ]; then
+            echo "ERROR: Release APK is signed with the debug keystore!" >&2
+            exit 1
+          fi
+          if [ "$ACTUAL_SHA1" != "$EXPECTED_SHA1" ]; then
+            echo "ERROR: Release APK signer SHA-1 ($ACTUAL_SHA1) does not match upload keystore SHA-1 ($EXPECTED_SHA1)." >&2
+            exit 1
+          fi
+
+          echo "=== 4. Manifest & resource badging (aapt2) ==="
+          BADGING="$("$BT_DIR/aapt2" dump badging "$APK_PATH" | grep -v '^application-label-' || true)"
+          printf '%s\n' "$BADGING" | head -n 25
+          python3 - "$BADGING" <<'PY'
+          import re, sys
+          badging = sys.argv[1]
+          gradle = open("app/build.gradle.kts", "r", encoding="utf-8").read()
+          exp_pkg = re.search(r'applicationId\s*=\s*"([^"]+)"', gradle).group(1)
+          exp_vc = re.search(r'versionCode\s*=\s*(\d+)', gradle).group(1)
+          exp_vn = re.search(r'versionName\s*=\s*"([^"]+)"', gradle).group(1)
+          for label, pat in [
+              (f"package={exp_pkg}", rf"package:\s+name='{re.escape(exp_pkg)}'"),
+              (f"versionCode={exp_vc}", rf"versionCode='{re.escape(exp_vc)}'"),
+              (f"versionName={exp_vn}", rf"versionName='{re.escape(exp_vn)}'"),
+              ("minSdkVersion=24", r"minSdkVersion:'24'"),
+              ("targetSdkVersion=36", r"targetSdkVersion:'36'"),
+              ("launchable-activity", r"launchable-activity:"),
+          ]:
+              if not re.search(pat, badging):
+                  sys.stderr.write(f"ERROR: Release APK badging missing expected {label}\n")
+                  sys.exit(1)
+          print(f"Verified APK badging: {exp_pkg} v{exp_vn} (versionCode={exp_vc}), minSdk=24, targetSdk=36")
+          PY
+
+          echo "=== 5. Release AAB integrity & signature ==="
+          unzip -t "$AAB_PATH" >/dev/null
+          jarsigner -verify "$AAB_PATH" | tail -n 5
+
+          echo "=== 6. Artifact sizes & SHA-256 checksums ==="
+          ls -lh "$APK_PATH" "$AAB_PATH"
+          sha256sum "$APK_PATH" "$AAB_PATH"
+
       - name: Upload Release APK & AAB Artifacts
         uses: actions/upload-artifact@v4
         with:
