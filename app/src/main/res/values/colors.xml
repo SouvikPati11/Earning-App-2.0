@@ -7,4 +7,6 @@
     <color name="teal_700">#FF018786</color>
     <color name="black">#FF000000</color>
     <color name="white">#FFFFFFFF</color>
+    <color name="bcp_royal_blue">#FF0038C2</color>
+    <color name="bcp_splash_bg">#FF000B5E</color>
 </resources>
