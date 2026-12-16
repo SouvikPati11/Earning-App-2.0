@@ -132,12 +132,16 @@ object AuthErrorMapper {
             googleApiStatusCode = googleApiStatusCode
         )
 
+        val stageWrapperMessage = (throwable as? AuthStageException)?.message?.takeIf {
+            it.startsWith("primary=")
+        }
+        val rawDetail = stageWrapperMessage ?: rootThrowable.message
         val snapshot = AuthDiagnosticSnapshot(
             stage = stage,
             category = baseResolution.category,
             diagnosticCode = baseResolution.diagnosticCode,
             exceptionClass = rootThrowable::class.java.name,
-            sanitizedMessage = sanitizeMessage(rootThrowable.message),
+            sanitizedMessage = sanitizeMessage(rawDetail),
             googleApiStatusCode = googleApiStatusCode,
             googleApiStatusName = googleApiStatusCode?.let { CommonStatusCodes.getStatusCodeString(it) },
             firebaseErrorCode = firebaseErrorCode,
@@ -259,7 +263,7 @@ object AuthErrorMapper {
         // 8. Check Credential Manager exceptions carefully.
         return when (rootThrowable) {
             is NoCredentialException -> AuthErrorResolution(
-                userMessage = "No Google account was found on this device for sign-in. Add a Google account in device Settings and retry.",
+                userMessage = "No eligible Google account credential was returned for sign-in. Confirm a Google account is added in device Settings; on Play Store builds, confirm this app's runtime signing SHA-1 is registered in Firebase Console.",
                 isCancellation = false,
                 canRetry = true,
                 diagnosticCode = "NO_CREDENTIAL",

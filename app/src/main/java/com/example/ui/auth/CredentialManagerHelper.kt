@@ -61,6 +61,7 @@ object CredentialManagerHelper {
         val pkg = context.packageName
         val buildType = if (BuildConfig.DEBUG) "debug" else "release"
         val signingSha1 = readAppSigningSha1(context) ?: "unknown"
+        val signingHistorySuffix = readSigningHistorySuffix(context)
         val gmsAvailability = runCatching {
             GoogleApiAvailability.getInstance().isGooglePlayServicesAvailable(context)
         }.getOrDefault(-1)
@@ -76,8 +77,11 @@ object CredentialManagerHelper {
         } else {
             "invalid_format"
         }
-        return "pkg=$pkg build=$buildType sha1=$signingSha1 gmsCode=$gmsAvailability gmsVer=$gmsVersion webClient=$webClientSuffix"
+        return "pkg=$pkg build=$buildType sha1=$signingSha1$signingHistorySuffix gmsCode=$gmsAvailability gmsVer=$gmsVersion webClient=$webClientSuffix"
     }
+
+    private fun sha1Hex(certBytes: ByteArray): String =
+        MessageDigest.getInstance("SHA-1").digest(certBytes).joinToString(":") { "%02X".format(it) }
 
     @Suppress("DEPRECATION")
     private fun readAppSigningSha1(context: Context): String? = runCatching {
@@ -85,15 +89,26 @@ object CredentialManagerHelper {
         val certBytes = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             val info = pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
             val signingInfo = info.signingInfo ?: return null
-            val sigs = if (signingInfo.hasMultipleSigners()) signingInfo.apkContentsSigners else signingInfo.signingCertificateHistory
-            sigs.firstOrNull()?.toByteArray()
+            // Prefer apkContentsSigners (the active cert signing this APK) over oldest entry in signingCertificateHistory.
+            val active = signingInfo.apkContentsSigners?.firstOrNull()
+                ?: signingInfo.signingCertificateHistory?.lastOrNull()
+            active?.toByteArray()
         } else {
             val info = pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNATURES)
             info.signatures?.firstOrNull()?.toByteArray()
         } ?: return null
-        val digest = MessageDigest.getInstance("SHA-1").digest(certBytes)
-        digest.joinToString(":") { "%02X".format(it) }
+        sha1Hex(certBytes)
     }.getOrNull()
+
+    private fun readSigningHistorySuffix(context: Context): String = runCatching {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return ""
+        val info = context.packageManager.getPackageInfo(context.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+        val signingInfo = info.signingInfo ?: return ""
+        val history = signingInfo.signingCertificateHistory ?: return ""
+        if (history.size <= 1) return ""
+        val hashes = history.joinToString(",") { sha1Hex(it.toByteArray()).take(11) + "..." }
+        " sha1Hist(${history.size})=[$hashes]"
+    }.getOrDefault("")
 
     /**
      * Silent returning-user Credential Manager lookup (authorized accounts only).

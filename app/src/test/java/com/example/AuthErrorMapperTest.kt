@@ -313,4 +313,23 @@ class AuthErrorMapperTest {
         assertFalse(formatted.contains("secretValue123"))
         assertTrue(formatted.contains("idToken=[REDACTED]"))
     }
+
+    @Test
+    fun `primary and fallback summary is preserved for wrapped NoCredentialException`() {
+        val wrapped = AuthStageException(
+            stage = AuthStage.CREDENTIAL_REQUEST,
+            message = "primary=NO_CREDENTIAL | fallback=NoCredentialException: No credentials available",
+            cause = NoCredentialException("No credentials available")
+        )
+        val res = AuthErrorMapper.map(wrapped)
+
+        assertFalse(res.isCancellation)
+        assertEquals(AuthErrorCategory.NO_CREDENTIAL, res.category)
+        assertEquals("NO_CREDENTIAL", res.diagnosticCode)
+        assertTrue(res.userMessage.contains("SHA-1", ignoreCase = true))
+        assertEquals(
+            "primary=NO_CREDENTIAL | fallback=NoCredentialException: No credentials available",
+            res.diagnosticSnapshot?.sanitizedMessage
+        )
+    }
 }

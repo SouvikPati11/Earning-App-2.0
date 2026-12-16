@@ -303,7 +303,8 @@ service cloud.firestore {
         (resource == null && (
           txId == ('tx_ref_referee_' + request.auth.uid) ||
           txId.matches('^tx_ref_(L[0-9]+|comm)_.*_' + request.auth.uid + '$') ||
-          txId.matches('^tx_ref_host_' + request.auth.uid + '_.*$')
+          txId.matches('^tx_ref_host_' + request.auth.uid + '_.*$') ||
+          txId.matches('^tx_scratch_' + request.auth.uid + '_[a-zA-Z0-9_\\-]+$')
         ))
       );
       allow list: if request.auth != null && (resource.data.userId == request.auth.uid || isAdmin());

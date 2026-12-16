@@ -1040,3 +1040,152 @@ test("End-to-end referral apply, privacy isolation, anti-circular, duplicate blo
     alice.collection("transactions").doc(`tx_ref_host_${BOB_UID}_${ALICE_UID}`).get()
   );
 });
+
+test("Scratch Card claim flow: own non-existent tx pre-read, +30 BCP credit, isolation & replay protection", async () => {
+  const unauth = testEnv.unauthenticatedContext().firestore();
+  const alice = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bob = testEnv.authenticatedContext(BOB_UID).firestore();
+  const ts = pastDate(5000);
+  const roundId = "a1b2c3d4e5f6";
+  const idemKey = `scratch_${ALICE_UID}_${roundId}`;
+  const txId = `tx_${idemKey}`;
+  const claimId = `ad_${ALICE_UID}_2026-12-16_deadbeef1234`;
+
+  // Seed Alice with 20 BCP wallet balance matching the reported production state
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("users").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      displayName: "Alice",
+      accountStatus: "ACTIVE",
+      ludoWins: 0,
+      ludoMatchesPlayed: 0,
+      totalBcpEarned: 20,
+      createdAt: ts,
+      updatedAt: ts,
+    });
+    await db.collection("wallets").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      totalBalance: 20,
+      eligibleBalance: 0,
+      nonCashableBalance: 20,
+      pendingReserved: 0,
+      lifetimeEarned: 20,
+      lifetimeWithdrawn: 0,
+      updatedAt: ts,
+    });
+    await db.collection("app_settings").doc("referral").set({
+      settingKey: "referral",
+      payloadJson: "{}",
+      updatedBy: ADMIN_UID,
+      updatedAt: ts,
+    });
+  });
+
+  // Pre-transaction existence checks for Alice's own non-existent scratch docs succeed
+  await assertSucceeds(alice.collection("users").doc(ALICE_UID).collection("scratch_sessions").doc(idemKey).get());
+  await assertSucceeds(alice.collection("users").doc(ALICE_UID).collection("ad_claims").doc(claimId).get());
+  await assertSucceeds(alice.collection("transactions").doc(txId).get());
+  await assertSucceeds(alice.collection("users").doc(ALICE_UID).collection("ad_cooldowns").doc("scratch").get());
+  await assertSucceeds(alice.collection("app_settings").doc("referral").get());
+
+  // Cross-user and unauthenticated probes on Alice's scratch tx ID remain strictly denied
+  await assertFails(bob.collection("transactions").doc(txId).get());
+  await assertFails(unauth.collection("transactions").doc(txId).get());
+  await assertFails(alice.collection("transactions").doc(`tx_scratch_${BOB_UID}_${roundId}`).get());
+
+  // Full Scratch Card claim writes (+30 BCP -> 50 BCP total) succeed
+  await assertSucceeds(
+    alice.collection("users").doc(ALICE_UID).collection("ad_claims").doc(claimId).set({
+      userId: ALICE_UID,
+      claimId,
+      featureKey: "scratch_card",
+      rewardBcp: 30,
+      createdAt: pastDate(1000),
+    })
+  );
+  await assertSucceeds(
+    alice.collection("users").doc(ALICE_UID).collection("scratch_sessions").doc(idemKey).set({
+      userId: ALICE_UID,
+      dateKey: "2026-12-16",
+      rewardBcp: 30,
+      verifiedByBackend: false,
+      createdAt: pastDate(1000),
+    })
+  );
+  await assertSucceeds(
+    alice.collection("users").doc(ALICE_UID).collection("ad_cooldowns").doc("scratch").set({
+      userId: ALICE_UID,
+      featureKey: "scratch",
+      dateKey: "2026-12-16",
+      dailyCount: 1,
+      totalCount: 1,
+      lastAdNumber: 1,
+      cooldownSecondsApplied: 30,
+      cooldownUntilMillis: Date.now() + 30000,
+      lastAdWatchedAt: pastDate(1000),
+      updatedAt: pastDate(1000),
+    })
+  );
+  await assertSucceeds(
+    alice.collection("wallets").doc(ALICE_UID).update({
+      totalBalance: 50,
+      eligibleBalance: 0,
+      nonCashableBalance: 50,
+      lifetimeEarned: 50,
+      updatedAt: pastDate(1000),
+    })
+  );
+  await assertSucceeds(
+    alice.collection("users").doc(ALICE_UID).update({
+      totalBcpEarned: 50,
+      updatedAt: pastDate(1000),
+    })
+  );
+  await assertSucceeds(
+    alice.collection("transactions").doc(txId).set({
+      userId: ALICE_UID,
+      type: "CREDIT",
+      source: "SCRATCH_CARD",
+      amount: 30,
+      withdrawableEligible: false,
+      status: "COMPLETED",
+      description: "Scratch Card reward (+30 BCP)",
+      referenceId: idemKey,
+      idempotencyKey: idemKey,
+      balanceAfter: 50,
+      createdAt: pastDate(1000),
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  // Replay / duplicate claim and cross-user read of existing tx are strictly denied
+  await assertFails(bob.collection("transactions").doc(txId).get());
+  await assertFails(
+    alice.collection("users").doc(ALICE_UID).collection("ad_claims").doc(claimId).set({
+      userId: ALICE_UID,
+      claimId,
+      featureKey: "scratch_card",
+      rewardBcp: 30,
+      createdAt: pastDate(500),
+    })
+  );
+  await assertFails(
+    alice.collection("users").doc(ALICE_UID).collection("scratch_sessions").doc(idemKey).set({
+      userId: ALICE_UID,
+      dateKey: "2026-12-16",
+      rewardBcp: 30,
+      verifiedByBackend: false,
+      createdAt: pastDate(500),
+    })
+  );
+  await assertFails(
+    alice.collection("transactions").doc(txId).update({
+      amount: 999,
+      updatedAt: pastDate(500),
+    })
+  );
+  // Existing scratch tx remains readable by its owner
+  await assertSucceeds(alice.collection("transactions").doc(txId).get());
+});
+
