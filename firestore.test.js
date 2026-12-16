@@ -1189,3 +1189,395 @@ test("Scratch Card claim flow: own non-existent tx pre-read, +30 BCP credit, iso
   await assertSucceeds(alice.collection("transactions").doc(txId).get());
 });
 
+test("13. Spin Wheel, Daily Check-In, AdMob & Unity Ads pre-reads and claims are caller-scoped", async () => {
+  const alice = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bob = testEnv.authenticatedContext(BOB_UID).firestore();
+  const unauth = testEnv.unauthenticatedContext().firestore();
+  const ts = pastDate(10000);
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("wallets").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      totalBalance: 100,
+      eligibleBalance: 0,
+      nonCashableBalance: 100,
+      pendingReserved: 0,
+      lifetimeEarned: 100,
+      lifetimeWithdrawn: 0,
+      updatedAt: ts,
+    });
+  });
+
+  const spinTx = `tx_spin_${ALICE_UID}_round01`;
+  const checkinTx = `tx_checkin_${ALICE_UID}_2026-12-16`;
+  const badCheckinTx = `tx_checkin_${ALICE_UID}_not-a-date`;
+  const admobTx = `tx_ad_${ALICE_UID}_2026-12-16_deadbeef1234`;
+  const unityTx = `tx_ad_unity_${ALICE_UID}_2026-12-16_abcd123456`;
+
+  // Positive: owner pre-reads of non-existent tx docs succeed
+  await assertSucceeds(alice.collection("transactions").doc(spinTx).get());
+  await assertSucceeds(alice.collection("transactions").doc(checkinTx).get());
+  await assertSucceeds(alice.collection("transactions").doc(admobTx).get());
+  await assertSucceeds(alice.collection("transactions").doc(unityTx).get());
+
+  // Negative: invalid checkin suffix, cross-user, and unauthenticated probes fail
+  await assertFails(alice.collection("transactions").doc(badCheckinTx).get());
+  await assertFails(alice.collection("transactions").doc(`tx_spin_${BOB_UID}_round01`).get());
+  await assertFails(alice.collection("transactions").doc(`tx_checkin_${BOB_UID}_2026-12-16`).get());
+  await assertFails(alice.collection("transactions").doc(`tx_ad_${BOB_UID}_2026-12-16_deadbeef1234`).get());
+  await assertFails(alice.collection("transactions").doc(`tx_ad_unity_${BOB_UID}_2026-12-16_abcd123456`).get());
+  for (const txId of [spinTx, checkinTx, admobTx, unityTx]) {
+    await assertFails(bob.collection("transactions").doc(txId).get());
+    await assertFails(unauth.collection("transactions").doc(txId).get());
+  }
+
+  // Positive: non-cashable ad reward ledger create succeeds once
+  await assertSucceeds(
+    alice.collection("transactions").doc(admobTx).set({
+      userId: ALICE_UID,
+      type: "CREDIT",
+      source: "ADMOB_REWARD",
+      amount: 10,
+      withdrawableEligible: false,
+      status: "COMPLETED",
+      description: "Watch Ad reward (+10 BCP)",
+      idempotencyKey: `ad_${ALICE_UID}_2026-12-16_deadbeef1234`,
+      balanceAfter: 110,
+      createdAt: pastDate(1000),
+      updatedAt: pastDate(1000),
+    })
+  );
+  // Negative: withdrawableEligible=true on ADMOB_REWARD & UNITY_AD_REWARD stays blocked
+  await assertFails(
+    alice.collection("transactions").doc(unityTx).set({
+      userId: ALICE_UID,
+      type: "CREDIT",
+      source: "UNITY_AD_REWARD",
+      amount: 10,
+      withdrawableEligible: true,
+      status: "COMPLETED",
+      description: "Forged withdrawable Unity ad",
+      idempotencyKey: `ad_unity_${ALICE_UID}_2026-12-16_abcd123456`,
+      balanceAfter: 120,
+      createdAt: pastDate(1000),
+      updatedAt: pastDate(1000),
+    })
+  );
+  // Negative: replay / overwrite / cross-user read of existing ad tx blocked
+  await assertFails(bob.collection("transactions").doc(admobTx).get());
+  await assertFails(alice.collection("transactions").doc(admobTx).update({ amount: 999, updatedAt: pastDate(500) }));
+  await assertFails(alice.collection("transactions").doc(admobTx).delete());
+});
+
+test("14. Auto Tasks submission and transaction pre-reads & claim are caller-scoped", async () => {
+  const alice = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bob = testEnv.authenticatedContext(BOB_UID).firestore();
+  const unauth = testEnv.unauthenticatedContext().firestore();
+  const ts = pastDate(10000);
+  const taskId = "task_auto_01";
+  const subId = `auto_${ALICE_UID}_${taskId}`;
+  const txId = `tx_task_auto_${ALICE_UID}_${taskId}`;
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("tasks").doc(taskId).set({
+      title: "Auto Check Task",
+      description: "Complete automatic verification",
+      rewardBcp: 25,
+      withdrawableEligible: false,
+      verificationMode: "AUTOMATIC",
+      category: "GENERAL",
+      active: true,
+      createdBy: ADMIN_UID,
+      createdAt: ts,
+      updatedAt: ts,
+    });
+  });
+
+  // Positive: owner pre-reads for non-existent auto submission and tx succeed
+  await assertSucceeds(alice.collection("task_submissions").doc(subId).get());
+  await assertSucceeds(alice.collection("transactions").doc(txId).get());
+
+  // Negative: cross-user, unauth, and non-auto missing submission pre-reads fail
+  await assertFails(bob.collection("task_submissions").doc(subId).get());
+  await assertFails(unauth.collection("task_submissions").doc(subId).get());
+  await assertFails(alice.collection("task_submissions").doc(`auto_${BOB_UID}_${taskId}`).get());
+  await assertFails(alice.collection("task_submissions").doc(`manual_${ALICE_UID}_${taskId}`).get());
+  await assertFails(bob.collection("transactions").doc(txId).get());
+  await assertFails(unauth.collection("transactions").doc(txId).get());
+  await assertFails(alice.collection("transactions").doc(`tx_task_auto_${BOB_UID}_${taskId}`).get());
+
+  // Positive: valid auto task submission + tx create succeed
+  await assertSucceeds(
+    alice.collection("task_submissions").doc(subId).set({
+      userId: ALICE_UID,
+      taskId,
+      taskTitle: "Auto Check Task",
+      rewardBcp: 25,
+      withdrawableEligible: false,
+      verificationMode: "AUTOMATIC",
+      answerText: "Completed",
+      status: "APPROVED",
+      createdAt: pastDate(1000),
+      updatedAt: pastDate(1000),
+    })
+  );
+  await assertSucceeds(
+    alice.collection("transactions").doc(txId).set({
+      userId: ALICE_UID,
+      type: "CREDIT",
+      source: "TASK_REWARD",
+      amount: 25,
+      withdrawableEligible: false,
+      status: "COMPLETED",
+      description: "Auto task reward",
+      referenceId: subId,
+      idempotencyKey: `task_auto_${ALICE_UID}_${taskId}`,
+      balanceAfter: 125,
+      createdAt: pastDate(1000),
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  // Negative: cross-user read and replay of existing auto submission/tx fail
+  await assertFails(bob.collection("task_submissions").doc(subId).get());
+  await assertFails(alice.collection("task_submissions").doc(subId).update({ rewardBcp: 500, updatedAt: pastDate(500) }));
+  await assertFails(alice.collection("transactions").doc(txId).update({ amount: 500, updatedAt: pastDate(500) }));
+  await assertSucceeds(alice.collection("task_submissions").doc(subId).get());
+  await assertSucceeds(alice.collection("transactions").doc(txId).get());
+});
+
+test("15. Mini Games and Quiz transaction pre-reads and non-cashable rules", async () => {
+  const alice = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bob = testEnv.authenticatedContext(BOB_UID).firestore();
+  const unauth = testEnv.unauthenticatedContext().firestore();
+
+  const mgTx = `tx_mg_2048_${ALICE_UID}_sess01`;
+  const qzTx = `tx_qz_q42_${ALICE_UID}_att01`;
+
+  // Positive: owner pre-reads succeed
+  await assertSucceeds(alice.collection("transactions").doc(mgTx).get());
+  await assertSucceeds(alice.collection("transactions").doc(qzTx).get());
+
+  // Negative: cross-user & unauth probes fail
+  for (const txId of [mgTx, qzTx]) {
+    await assertFails(bob.collection("transactions").doc(txId).get());
+    await assertFails(unauth.collection("transactions").doc(txId).get());
+  }
+  await assertFails(alice.collection("transactions").doc(`tx_mg_2048_${BOB_UID}_sess01`).get());
+  await assertFails(alice.collection("transactions").doc(`tx_qz_q42_${BOB_UID}_att01`).get());
+
+  // Positive: non-cashable mini game & quiz credits succeed
+  await assertSucceeds(
+    alice.collection("transactions").doc(mgTx).set({
+      userId: ALICE_UID,
+      type: "CREDIT",
+      source: "MINI_GAME_REWARD",
+      amount: 15,
+      withdrawableEligible: false,
+      status: "COMPLETED",
+      description: "Mini game reward",
+      idempotencyKey: `mg_2048_${ALICE_UID}_sess01`,
+      balanceAfter: 15,
+      createdAt: pastDate(1000),
+      updatedAt: pastDate(1000),
+    })
+  );
+  // Negative: withdrawable quiz credit stays denied
+  await assertFails(
+    alice.collection("transactions").doc(qzTx).set({
+      userId: ALICE_UID,
+      type: "CREDIT",
+      source: "QUIZ_REWARD",
+      amount: 10,
+      withdrawableEligible: true,
+      status: "COMPLETED",
+      description: "Forged withdrawable quiz",
+      idempotencyKey: `qz_q42_${ALICE_UID}_att01`,
+      balanceAfter: 25,
+      createdAt: pastDate(1000),
+      updatedAt: pastDate(1000),
+    })
+  );
+  await assertFails(bob.collection("transactions").doc(mgTx).get());
+});
+
+test("16. Ludo victories, winner ad bonuses, and missing ludo_matches pre-read are participant-scoped", async () => {
+  const alice = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bob = testEnv.authenticatedContext(BOB_UID).firestore();
+  const unauth = testEnv.unauthenticatedContext().firestore();
+  const ts = pastDate(10000);
+  const roomId = "room_online_01";
+  const privateRoomId = "room_private_bob";
+  const matchId = `match_${roomId}`;
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("ludo_rooms").doc(roomId).set({
+      roomCode: "123456",
+      hostUserId: ALICE_UID,
+      mode: "ONLINE",
+      visibility: "PRIVATE",
+      status: "FINISHED",
+      entryFeeBcp: 0,
+      rewardBcp: 50,
+      freePlay: true,
+      playerUids: [ALICE_UID, BOB_UID],
+      playersJson: "[]",
+      turnIndex: 0,
+      diceValue: 6,
+      diceRolled: false,
+      consecutiveSixes: 0,
+      tokensJson: "{}",
+      winnerUserId: ALICE_UID,
+      createdAt: ts,
+      updatedAt: ts,
+    });
+    await db.collection("ludo_rooms").doc(privateRoomId).set({
+      roomCode: "654321",
+      hostUserId: BOB_UID,
+      mode: "ONLINE",
+      visibility: "PRIVATE",
+      status: "FINISHED",
+      entryFeeBcp: 0,
+      rewardBcp: 50,
+      freePlay: true,
+      playerUids: [BOB_UID],
+      playersJson: "[]",
+      turnIndex: 0,
+      diceValue: 6,
+      diceRolled: false,
+      consecutiveSixes: 0,
+      tokensJson: "{}",
+      winnerUserId: BOB_UID,
+      createdAt: ts,
+      updatedAt: ts,
+    });
+  });
+
+  // Positive: missing ludo_matches/{match_roomId} pre-read allowed only for room participants
+  await assertSucceeds(alice.collection("ludo_matches").doc(matchId).get());
+  await assertSucceeds(bob.collection("ludo_matches").doc(matchId).get());
+  // Negative: non-participant, unauth, and non-existent room fail
+  await assertFails(alice.collection("ludo_matches").doc(`match_${privateRoomId}`).get());
+  await assertFails(alice.collection("ludo_matches").doc("match_nonexistent_room").get());
+  await assertFails(unauth.collection("ludo_matches").doc(matchId).get());
+
+  // Transaction pre-reads for Ludo victory, Bot victory, Online Winner Ad, Local Winner Ad
+  const ludoWinTx = `tx_ludo_win_${roomId}_${ALICE_UID}`;
+  const botWinTx = `tx_bot_win_${ALICE_UID}_local01`;
+  const winnerAdTx = `tx_winner_ad_${roomId}_${ALICE_UID}`;
+  const winnerLocalTx = `tx_winner_local_sess01_${ALICE_UID}`;
+
+  for (const txId of [ludoWinTx, botWinTx, winnerAdTx, winnerLocalTx]) {
+    await assertSucceeds(alice.collection("transactions").doc(txId).get());
+    await assertFails(bob.collection("transactions").doc(txId).get());
+    await assertFails(unauth.collection("transactions").doc(txId).get());
+  }
+  await assertFails(alice.collection("transactions").doc(`tx_ludo_win_${roomId}_${BOB_UID}`).get());
+  await assertFails(alice.collection("transactions").doc(`tx_bot_win_${BOB_UID}_local01`).get());
+  await assertFails(alice.collection("transactions").doc(`tx_winner_ad_${roomId}_${BOB_UID}`).get());
+  await assertFails(alice.collection("transactions").doc(`tx_winner_local_sess01_${BOB_UID}`).get());
+
+  // Positive: non-cashable winner ad bonus tx succeeds
+  await assertSucceeds(
+    alice.collection("transactions").doc(winnerAdTx).set({
+      userId: ALICE_UID,
+      type: "CREDIT",
+      source: "WINNER_AD_BONUS",
+      amount: 20,
+      withdrawableEligible: false,
+      status: "COMPLETED",
+      description: "Winner ad bonus",
+      referenceId: roomId,
+      idempotencyKey: `winner_ad_${roomId}_${ALICE_UID}`,
+      balanceAfter: 20,
+      createdAt: pastDate(1000),
+      updatedAt: pastDate(1000),
+    })
+  );
+  // Negative: withdrawable winner ad bonus stays denied
+  await assertFails(
+    alice.collection("transactions").doc(winnerLocalTx).set({
+      userId: ALICE_UID,
+      type: "CREDIT",
+      source: "WINNER_AD_BONUS",
+      amount: 20,
+      withdrawableEligible: true,
+      status: "COMPLETED",
+      description: "Forged withdrawable local bonus",
+      idempotencyKey: `winner_local_sess01_${ALICE_UID}`,
+      balanceAfter: 40,
+      createdAt: pastDate(1000),
+      updatedAt: pastDate(1000),
+    })
+  );
+  await assertFails(bob.collection("transactions").doc(winnerAdTx).get());
+});
+
+test("17. Cancel withdrawal tx_wd_rel pre-read requires matching existing withdrawal owner", async () => {
+  const alice = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bob = testEnv.authenticatedContext(BOB_UID).firestore();
+  const unauth = testEnv.unauthenticatedContext().firestore();
+  const ts = pastDate(10000);
+  const aliceWdId = "wd_alice_01";
+  const bobWdId = "wd_bob_01";
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("withdrawals").doc(aliceWdId).set({
+      userId: ALICE_UID,
+      userName: "Alice",
+      amountBcp: 100,
+      inrValue: 1,
+      paymentMethod: "UPI",
+      payoutAccount: "alice@upi",
+      status: "PENDING",
+      createdAt: ts,
+      updatedAt: ts,
+    });
+    await db.collection("withdrawals").doc(bobWdId).set({
+      userId: BOB_UID,
+      userName: "Bob",
+      amountBcp: 100,
+      inrValue: 1,
+      paymentMethod: "UPI",
+      payoutAccount: "bob@upi",
+      status: "PENDING",
+      createdAt: ts,
+      updatedAt: ts,
+    });
+    await db.collection("wallets").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      totalBalance: 100,
+      eligibleBalance: 0,
+      nonCashableBalance: 0,
+      pendingReserved: 100,
+      lifetimeEarned: 100,
+      lifetimeWithdrawn: 0,
+      updatedAt: ts,
+    });
+  });
+
+  // Positive: owner pre-read of tx_wd_rel_<ownWdId> succeeds
+  await assertSucceeds(alice.collection("transactions").doc(`tx_wd_rel_${aliceWdId}`).get());
+
+  // Negative: other user's withdrawal, non-existent withdrawal, and unauth fail
+  await assertFails(alice.collection("transactions").doc(`tx_wd_rel_${bobWdId}`).get());
+  await assertFails(bob.collection("transactions").doc(`tx_wd_rel_${aliceWdId}`).get());
+  await assertFails(alice.collection("transactions").doc("tx_wd_rel_does_not_exist").get());
+  await assertFails(unauth.collection("transactions").doc(`tx_wd_rel_${aliceWdId}`).get());
+
+  // Confirm wallet > 1,000 BCP delta anti-minting cap remains enforced
+  await assertFails(
+    alice.collection("wallets").doc(ALICE_UID).update({
+      totalBalance: 1200,
+      eligibleBalance: 1100,
+      pendingReserved: 0,
+      updatedAt: pastDate(500),
+    })
+  );
+});
+
+
