@@ -91,7 +91,8 @@ class NotificationRepository(
         userId: String,
         subject: String,
         category: String,
-        message: String
+        message: String,
+        senderName: String = "User"
     ): Result<Unit> {
         val s = subject.trim()
         val m = message.trim()
@@ -100,6 +101,15 @@ class NotificationRepository(
         val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
         val reqId = "sup_${UUID.randomUUID().toString().replace("-", "").take(14)}"
         val ref = db.collection("support_requests").document(reqId)
+        val now = System.currentTimeMillis()
+        val initialMsg = mapOf(
+            "id" to "initial",
+            "senderRole" to "USER",
+            "senderId" to uid,
+            "senderName" to senderName.trim().ifBlank { "User" }.take(60),
+            "text" to m.take(1500),
+            "createdAtMillis" to now
+        )
 
         return try {
             ref.set(
@@ -109,6 +119,9 @@ class NotificationRepository(
                     "category" to category.take(40),
                     "message" to m.take(1500),
                     "status" to SupportStatus.OPEN.name,
+                    "messages" to listOf(initialMsg),
+                    "lastRepliedBy" to uid,
+                    "lastRepliedAtMillis" to now,
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
@@ -118,6 +131,65 @@ class NotificationRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.CREATE, ref.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun sendUserSupportReply(
+        request: SupportRequest,
+        replyText: String,
+        senderName: String = "User"
+    ): Result<Unit> {
+        val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
+        if (request.userId != uid) return Result.failure(IllegalStateException("Ticket ownership mismatch."))
+        if (request.status == SupportStatus.CLOSED.name) {
+            return Result.failure(IllegalStateException("This ticket is closed."))
+        }
+        val clean = replyText.trim().take(1500)
+        if (clean.length < 2) {
+            return Result.failure(IllegalArgumentException("Please enter a reply message."))
+        }
+        val ref = db.collection("support_requests").document(request.id)
+        val now = System.currentTimeMillis()
+        val baseThread = request.resolvedMessages()
+        val newMsg = com.example.data.model.SupportMessage(
+            id = "msg_${UUID.randomUUID().toString().replace("-", "").take(10)}",
+            senderRole = "USER",
+            senderId = uid,
+            senderName = senderName.trim().ifBlank { "User" }.take(60),
+            text = clean,
+            createdAtMillis = now
+        )
+        val updatedMessages = (baseThread + newMsg).takeLast(50).map { msg ->
+            mapOf(
+                "id" to msg.id,
+                "senderRole" to msg.senderRole,
+                "senderId" to msg.senderId,
+                "senderName" to msg.senderName,
+                "text" to msg.text,
+                "createdAtMillis" to msg.createdAtMillis
+            )
+        }
+        val nextStatus = if (request.status == SupportStatus.IN_PROGRESS.name) {
+            SupportStatus.IN_PROGRESS.name
+        } else {
+            SupportStatus.OPEN.name
+        }
+        return try {
+            ref.update(
+                mapOf(
+                    "status" to nextStatus,
+                    "messages" to updatedMessages,
+                    "lastRepliedBy" to uid,
+                    "lastRepliedAtMillis" to now,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, ref.path)
             Result.failure(e)
         }
     }

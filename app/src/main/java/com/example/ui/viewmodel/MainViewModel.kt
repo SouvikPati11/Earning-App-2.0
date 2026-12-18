@@ -341,6 +341,9 @@ class MainViewModel(
 
     init {
         viewModelScope.launch {
+            preferencesManager.recordFirstAppSeenIfNeeded()
+        }
+        viewModelScope.launch {
             authRepo.ensureUserInitialized()
                 .onSuccess { outcome ->
                     if (outcome.isNewUser) {
@@ -918,21 +921,29 @@ class MainViewModel(
         }
         if (!acquireActionLock("withdraw")) return@launch
         try {
-            withdrawalRepo.requestWithdrawal(currentUserId, withdrawalSettings.value, methodRule, amountBcp, paymentDetails)
-                .onSuccess {
-                    emitMessage("Withdrawal request submitted (${it.amountBcp} BCP reserved).")
-                    onDone()
-                }
-                .onFailure { emitMessage(it.localizedMessage ?: "Withdrawal request failed.") }
+            val res = withdrawalRepo.requestWithdrawal(currentUserId, withdrawalSettings.value, methodRule, amountBcp, paymentDetails)
+            res.onSuccess {
+                preferencesManager.setWithdrawalReviewPriority(true)
+                emitMessage("Withdrawal request submitted (${it.amountBcp} BCP reserved).")
+                onDone()
+            }.onFailure {
+                emitMessage(it.localizedMessage ?: "Withdrawal request failed.")
+            }
         } finally {
             releaseActionLock("withdraw")
         }
     }
 
     fun cancelWithdrawal(request: WithdrawalRequest) = viewModelScope.launch {
-        withdrawalRepo.cancelWithdrawal(currentUserId, request)
-            .onSuccess { emitMessage("Withdrawal cancelled and ${request.amountBcp} BCP returned.") }
-            .onFailure { emitMessage(it.localizedMessage ?: "Cannot cancel withdrawal.") }
+        val lockKey = "cancel_wd_${request.id}"
+        if (!acquireActionLock(lockKey)) return@launch
+        try {
+            withdrawalRepo.cancelWithdrawal(currentUserId, request)
+                .onSuccess { emitMessage("Withdrawal cancelled and ${request.amountBcp} BCP returned.") }
+                .onFailure { emitMessage(it.localizedMessage ?: "Cannot cancel withdrawal.") }
+        } finally {
+            releaseActionLock(lockKey)
+        }
     }
 
     // --- NOTIFICATIONS & SUPPORT ---
@@ -946,12 +957,41 @@ class MainViewModel(
 
     fun submitSupportRequest(subject: String, category: String, message: String, onDone: () -> Unit) =
         viewModelScope.launch {
-            notificationRepo.submitSupportRequest(currentUserId, subject, category, message)
-                .onSuccess {
-                    emitMessage("Support ticket submitted.")
-                    onDone()
-                }
-                .onFailure { emitMessage(it.localizedMessage ?: "Failed to submit ticket.") }
+            if (!acquireActionLock("support_new")) return@launch
+            try {
+                val senderName = (userProfile.value as? UiState.Success)?.data?.displayName
+                    ?.ifBlank { auth.currentUser?.displayName ?: "User" }
+                    ?: auth.currentUser?.displayName
+                    ?: "User"
+                notificationRepo.submitSupportRequest(currentUserId, subject, category, message, senderName)
+                    .onSuccess {
+                        emitMessage("Support ticket submitted.")
+                        onDone()
+                    }
+                    .onFailure { emitMessage(it.localizedMessage ?: "Failed to submit ticket.") }
+            } finally {
+                releaseActionLock("support_new")
+            }
+        }
+
+    fun sendSupportReply(request: SupportRequest, replyText: String, onDone: () -> Unit = {}) =
+        viewModelScope.launch {
+            val lockKey = "support_reply_${request.id}"
+            if (!acquireActionLock(lockKey)) return@launch
+            try {
+                val senderName = (userProfile.value as? UiState.Success)?.data?.displayName
+                    ?.ifBlank { auth.currentUser?.displayName ?: "User" }
+                    ?: auth.currentUser?.displayName
+                    ?: "User"
+                notificationRepo.sendUserSupportReply(request, replyText, senderName)
+                    .onSuccess {
+                        emitMessage("Reply sent to Support.")
+                        onDone()
+                    }
+                    .onFailure { emitMessage(it.localizedMessage ?: "Failed to send reply.") }
+            } finally {
+                releaseActionLock(lockKey)
+            }
         }
 
     // --- ONLINE MULTIPLAYER & CONTESTS (UNIFIED BCP POINTS) ---

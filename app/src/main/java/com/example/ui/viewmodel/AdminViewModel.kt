@@ -4,10 +4,12 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.core.unwrapFirestoreError
 import com.example.data.model.AccountStatus
+import com.example.data.model.AdAnalyticsEvent
 import com.example.data.model.AdClaimRecord
 import com.example.data.model.AdCooldownConfigPayload
 import com.example.data.model.AdMobAppIdConfigPayload
 import com.example.data.model.AdMobSettingsPayload
+import com.example.data.model.AdRevenueReportEntry
 import com.example.data.model.AdminRole
 import com.example.data.model.AdminRoleType
 import com.example.data.model.Announcement
@@ -18,10 +20,10 @@ import com.example.data.model.Campaign
 import com.example.data.model.CmsConfigPayload
 import com.example.data.model.EarningTask
 import com.example.data.model.GameContestsPayload
+import com.example.data.model.HtmlGameConfig
 import com.example.data.model.LudoRoom
 import com.example.data.model.LudoSettingsPayload
 import com.example.data.model.MiniGamesConfigPayload
-import com.example.data.model.HtmlGameConfig
 import com.example.data.model.QuizConfigPayload
 import com.example.data.model.ReferralRecord
 import com.example.data.model.ReferralSettingsPayload
@@ -35,17 +37,21 @@ import com.example.data.model.WalletTransaction
 import com.example.data.model.WithdrawalRequest
 import com.example.data.model.WithdrawalSettingsPayload
 import com.example.data.model.WithdrawalStatus
+import com.example.data.repository.AdAnalyticsRepository
 import com.example.data.repository.AdminRepository
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /**
@@ -57,9 +63,37 @@ class AdminViewModel(
     auth: FirebaseAuth
 ) : ViewModel() {
     private val repo = AdminRepository(db, auth)
+    private val analyticsRepo = AdAnalyticsRepository(db, auth)
 
     private val _adminEvents = MutableSharedFlow<String>(extraBufferCapacity = 16)
     val adminEvents: SharedFlow<String> = _adminEvents.asSharedFlow()
+
+    private val _inFlightActions = MutableStateFlow<Set<String>>(emptySet())
+    val inFlightActions: StateFlow<Set<String>> = _inFlightActions.asStateFlow()
+
+    fun emitAdminEvent(message: String) {
+        if (message.isNotBlank()) _adminEvents.tryEmit(message)
+    }
+
+    private fun runLockedAction(key: String, block: suspend () -> Unit) {
+        var acquired = false
+        _inFlightActions.update { current ->
+            if (key in current) {
+                current
+            } else {
+                acquired = true
+                current + key
+            }
+        }
+        if (!acquired) return
+        viewModelScope.launch {
+            try {
+                block()
+            } finally {
+                _inFlightActions.update { it - key }
+            }
+        }
+    }
 
     val users: StateFlow<List<UserProfile>> = repo.observeAllUsers()
         .catch { unwrapFirestoreError(it); emit(emptyList()) }
@@ -177,24 +211,34 @@ class AdminViewModel(
         .catch { unwrapFirestoreError(it); emit(emptyList()) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
+    val analyticsEvents: StateFlow<List<AdAnalyticsEvent>> = analyticsRepo.observeRecentAnalyticsEvents()
+        .catch { unwrapFirestoreError(it); emit(emptyList()) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val revenueReports: StateFlow<List<AdRevenueReportEntry>> = analyticsRepo.observeRevenueReports()
+        .catch { unwrapFirestoreError(it); emit(emptyList()) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
     fun observeUserTransactions(userId: String): Flow<List<WalletTransaction>> =
         repo.observeUserTransactions(userId)
             .catch { unwrapFirestoreError(it); emit(emptyList()) }
 
-    fun updateUserStatus(userId: String, status: AccountStatus, reason: String) = viewModelScope.launch {
-        repo.updateUserStatus(userId, status, reason)
-            .onSuccess { _adminEvents.tryEmit("User status updated to ${status.name}") }
-            .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Failed to update user") }
-    }
+    fun updateUserStatus(userId: String, status: AccountStatus, reason: String) =
+        runLockedAction("user_status_$userId") {
+            repo.updateUserStatus(userId, status, reason)
+                .onSuccess { _adminEvents.tryEmit("User status updated to ${status.name}") }
+                .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Failed to update user") }
+        }
 
-    fun updateUserDisplayName(userId: String, displayName: String, reason: String) = viewModelScope.launch {
-        repo.updateUserDisplayName(userId, displayName, reason)
-            .onSuccess { _adminEvents.tryEmit("User display name updated.") }
-            .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Failed to update name") }
-    }
+    fun updateUserDisplayName(userId: String, displayName: String, reason: String) =
+        runLockedAction("user_name_$userId") {
+            repo.updateUserDisplayName(userId, displayName, reason)
+                .onSuccess { _adminEvents.tryEmit("User display name updated.") }
+                .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Failed to update name") }
+        }
 
     fun adjustWallet(userId: String, amount: Long, isCredit: Boolean, withdrawable: Boolean, reason: String) =
-        viewModelScope.launch {
+        runLockedAction("user_wallet_$userId") {
             repo.adjustUserWallet(userId, amount, isCredit, withdrawable, reason)
                 .onSuccess { _adminEvents.tryEmit("Wallet adjustment recorded & audited.") }
                 .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Adjustment failed.") }
@@ -215,7 +259,7 @@ class AdminViewModel(
         requiresUrl: Boolean = false,
         externalUrl: String,
         active: Boolean
-    ) = viewModelScope.launch {
+    ) = runLockedAction("save_task_${existingId ?: "new"}") {
         repo.createOrUpdateTask(
             existingId = existingId,
             title = title,
@@ -235,182 +279,230 @@ class AdminViewModel(
             .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Failed to save task.") }
     }
 
-    fun deleteOrDeactivateTask(taskId: String, permanentDelete: Boolean) = viewModelScope.launch {
-        repo.deleteOrDeactivateTask(taskId, permanentDelete)
-            .onSuccess { _adminEvents.tryEmit(if (permanentDelete) "Task permanently deleted." else "Task deactivated.") }
-            .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Failed to update task.") }
-    }
+    fun deleteOrDeactivateTask(taskId: String, permanentDelete: Boolean) =
+        runLockedAction("delete_task_$taskId") {
+            repo.deleteOrDeactivateTask(taskId, permanentDelete)
+                .onSuccess { _adminEvents.tryEmit(if (permanentDelete) "Task permanently deleted." else "Task deactivated.") }
+                .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Failed to update task.") }
+        }
 
-    fun reviewSubmission(sub: TaskSubmission, approve: Boolean, note: String) = viewModelScope.launch {
-        repo.reviewTaskSubmission(sub, approve, note)
-            .onSuccess { _adminEvents.tryEmit(if (approve) "Submission approved & BCP credited." else "Submission rejected.") }
-            .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Review failed.") }
-    }
+    fun reviewSubmission(sub: TaskSubmission, approve: Boolean, note: String) =
+        runLockedAction("sub_${sub.id}") {
+            repo.reviewTaskSubmission(sub, approve, note)
+                .onSuccess { _adminEvents.tryEmit(if (approve) "Submission approved & BCP credited." else "Submission rejected.") }
+                .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Review failed.") }
+        }
 
     fun advanceWithdrawal(req: WithdrawalRequest, status: WithdrawalStatus, ref: String, note: String) =
-        viewModelScope.launch {
+        runLockedAction("wd_${req.id}") {
             repo.advanceWithdrawalStatus(req, status, ref, note)
                 .onSuccess { _adminEvents.tryEmit("Withdrawal moved to ${status.name}.") }
                 .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Withdrawal update failed.") }
         }
 
-    fun saveRewardConfig(config: RewardConfig) = viewModelScope.launch {
-        repo.saveRewardConfig(config)
-            .onSuccess { _adminEvents.tryEmit("Saved ${config.featureKey} configuration.") }
-            .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Save failed.") }
-    }
+    fun saveRewardConfig(config: RewardConfig) =
+        runLockedAction("reward_${config.featureKey}") {
+            repo.saveRewardConfig(config)
+                .onSuccess { _adminEvents.tryEmit("Saved ${config.featureKey} configuration.") }
+                .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Save failed.") }
+        }
 
-    fun saveWithdrawalSettings(settings: WithdrawalSettingsPayload) = viewModelScope.launch {
-        repo.saveWithdrawalSettings(settings)
-            .onSuccess { _adminEvents.tryEmit("Withdrawal settings & rails saved.") }
-            .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Save failed.") }
-    }
+    fun saveWithdrawalSettings(settings: WithdrawalSettingsPayload) =
+        runLockedAction("save_withdrawal_settings") {
+            repo.saveWithdrawalSettings(settings)
+                .onSuccess { _adminEvents.tryEmit("Withdrawal settings & rails saved.") }
+                .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Save failed.") }
+        }
 
-    fun saveAdMobSettings(settings: AdMobSettingsPayload) = viewModelScope.launch {
-        repo.saveAdMobSettings(settings)
-            .onSuccess { _adminEvents.tryEmit("Ad mediation settings saved.") }
-            .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Save failed.") }
-    }
+    fun saveAdMobSettings(settings: AdMobSettingsPayload) =
+        runLockedAction("save_admob") {
+            repo.saveAdMobSettings(settings)
+                .onSuccess { _adminEvents.tryEmit("Ad mediation settings saved.") }
+                .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Save failed.") }
+        }
 
-    fun saveAdMobAppIdConfig(rawAppId: String) = viewModelScope.launch {
-        repo.saveAdMobAppIdConfig(rawAppId)
-            .onSuccess { _adminEvents.tryEmit("AdMob App ID saved securely. Rebuild APK/AAB with ADMOB_APP_ID to apply to AndroidManifest.") }
-            .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "AdMob App ID save failed.") }
-    }
+    fun saveAdMobAppIdConfig(rawAppId: String) =
+        runLockedAction("save_admob_app_id") {
+            repo.saveAdMobAppIdConfig(rawAppId)
+                .onSuccess { _adminEvents.tryEmit("AdMob App ID saved securely. Rebuild APK/AAB with ADMOB_APP_ID to apply to AndroidManifest.") }
+                .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "AdMob App ID save failed.") }
+        }
 
-    fun saveAdCooldownConfig(config: AdCooldownConfigPayload) = viewModelScope.launch {
-        repo.saveAdCooldownConfig(config)
-            .onSuccess { _adminEvents.tryEmit("Tiered ad cooldown rules saved.") }
-            .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Cooldown save failed.") }
-    }
+    fun saveAdCooldownConfig(config: AdCooldownConfigPayload) =
+        runLockedAction("save_ad_cooldowns") {
+            repo.saveAdCooldownConfig(config)
+                .onSuccess { _adminEvents.tryEmit("Tiered ad cooldown rules saved.") }
+                .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Cooldown save failed.") }
+        }
 
-    fun saveLudoSettings(settings: LudoSettingsPayload) = viewModelScope.launch {
-        repo.saveLudoSettings(settings)
-            .onSuccess { _adminEvents.tryEmit("Game rules & settings saved.") }
-            .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Save failed.") }
-    }
+    fun saveRevenueReport(entry: AdRevenueReportEntry, onDone: () -> Unit = {}) =
+        runLockedAction("save_revenue_report") {
+            analyticsRepo.saveRevenueReport(entry)
+                .onSuccess {
+                    _adminEvents.tryEmit("Reported eCPM & revenue saved.")
+                    onDone()
+                }
+                .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Failed to save revenue report.") }
+        }
 
-    fun saveGameContests(payload: GameContestsPayload) = viewModelScope.launch {
-        repo.saveGameContests(payload)
-            .onSuccess { _adminEvents.tryEmit("Game contests updated.") }
-            .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Contest save failed.") }
-    }
+    fun deleteRevenueReport(reportId: String) =
+        runLockedAction("delete_rev_$reportId") {
+            analyticsRepo.deleteRevenueReport(reportId)
+                .onSuccess { _adminEvents.tryEmit("Revenue report deleted.") }
+                .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Delete failed.") }
+        }
 
-    fun saveMiniGamesConfig(payload: MiniGamesConfigPayload) = viewModelScope.launch {
-        repo.saveMiniGamesConfig(payload)
-            .onSuccess { _adminEvents.tryEmit("Game settings & ad controls saved.") }
-            .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Game settings save failed.") }
-    }
+    fun saveLudoSettings(settings: LudoSettingsPayload) =
+        runLockedAction("save_ludo") {
+            repo.saveLudoSettings(settings)
+                .onSuccess { _adminEvents.tryEmit("Game rules & settings saved.") }
+                .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Save failed.") }
+        }
 
-    fun saveQuizConfig(payload: QuizConfigPayload) = viewModelScope.launch {
-        repo.saveQuizConfig(payload)
-            .onSuccess { _adminEvents.tryEmit("Quiz categories & questions saved.") }
-            .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Quiz save failed.") }
-    }
+    fun saveGameContests(payload: GameContestsPayload) =
+        runLockedAction("save_contests") {
+            repo.saveGameContests(payload)
+                .onSuccess { _adminEvents.tryEmit("Game contests updated.") }
+                .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Contest save failed.") }
+        }
 
-    fun saveHtmlGame(game: HtmlGameConfig, onResult: (Result<Unit>) -> Unit = {}) = viewModelScope.launch {
-        val res = repo.saveHtmlGame(game)
-        res.onSuccess { _adminEvents.tryEmit("HTML game saved: ${game.title.trim()}") }
-            .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "HTML game save failed.") }
-        onResult(res)
-    }
+    fun saveMiniGamesConfig(payload: MiniGamesConfigPayload) =
+        runLockedAction("save_mini_games") {
+            repo.saveMiniGamesConfig(payload)
+                .onSuccess { _adminEvents.tryEmit("Game settings & ad controls saved.") }
+                .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Game settings save failed.") }
+        }
 
-    fun deleteHtmlGame(game: HtmlGameConfig) = viewModelScope.launch {
-        repo.deleteHtmlGame(game.id, game.title)
-            .onSuccess { _adminEvents.tryEmit("HTML game deleted.") }
-            .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Delete failed.") }
-    }
+    fun saveQuizConfig(payload: QuizConfigPayload) =
+        runLockedAction("save_quiz") {
+            repo.saveQuizConfig(payload)
+                .onSuccess { _adminEvents.tryEmit("Quiz categories & questions saved.") }
+                .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Quiz save failed.") }
+        }
+
+    fun saveHtmlGame(game: HtmlGameConfig, onResult: (Result<Unit>) -> Unit = {}) =
+        runLockedAction("save_html_${game.id.ifBlank { "new" }}") {
+            val res = repo.saveHtmlGame(game)
+            res.onSuccess { _adminEvents.tryEmit("HTML game saved: ${game.title.trim()}") }
+                .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "HTML game save failed.") }
+            onResult(res)
+        }
+
+    fun deleteHtmlGame(game: HtmlGameConfig) =
+        runLockedAction("del_html_${game.id}") {
+            repo.deleteHtmlGame(game.id, game.title)
+                .onSuccess { _adminEvents.tryEmit("HTML game deleted.") }
+                .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Delete failed.") }
+        }
 
     fun adjustGamePoints(userId: String, amountGp: Long, isCredit: Boolean, reason: String) =
-        viewModelScope.launch {
+        runLockedAction("gp_adj_$userId") {
             repo.adjustUserGamePoints(userId, amountGp, isCredit, reason)
                 .onSuccess { _adminEvents.tryEmit("Game adjustment recorded & audited.") }
                 .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Update failed.") }
         }
 
     fun setUserRemoveAds(userId: String, unlocked: Boolean, reason: String) =
-        viewModelScope.launch {
+        runLockedAction("remove_ads_$userId") {
             repo.setUserRemoveAds(userId, unlocked, reason)
                 .onSuccess { _adminEvents.tryEmit("Account ad flag updated.") }
                 .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Update failed.") }
         }
 
-    fun saveAppConfig(config: AppConfigPayload) = viewModelScope.launch {
-        repo.saveAppConfig(config)
-            .onSuccess { _adminEvents.tryEmit("App configuration saved.") }
-            .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Save failed.") }
-    }
+    fun saveAppConfig(config: AppConfigPayload) =
+        runLockedAction("save_app_config") {
+            repo.saveAppConfig(config)
+                .onSuccess { _adminEvents.tryEmit("App configuration saved.") }
+                .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Save failed.") }
+        }
 
-    fun saveCmsConfig(config: CmsConfigPayload) = viewModelScope.launch {
-        repo.saveCmsConfig(config)
-            .onSuccess { _adminEvents.tryEmit("User Panel CMS content saved.") }
-            .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "CMS save failed.") }
-    }
+    fun saveCmsConfig(config: CmsConfigPayload) =
+        runLockedAction("save_cms") {
+            repo.saveCmsConfig(config)
+                .onSuccess { _adminEvents.tryEmit("User Panel CMS content saved.") }
+                .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "CMS save failed.") }
+        }
 
-    fun saveReferralSettings(settings: ReferralSettingsPayload) = viewModelScope.launch {
-        repo.saveReferralSettings(settings)
-            .onSuccess { _adminEvents.tryEmit("Multi-level referral settings saved.") }
-            .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Save failed.") }
-    }
+    fun saveReferralSettings(settings: ReferralSettingsPayload) =
+        runLockedAction("save_referral") {
+            repo.saveReferralSettings(settings)
+                .onSuccess { _adminEvents.tryEmit("Multi-level referral settings saved.") }
+                .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Save failed.") }
+        }
 
-    fun saveRemoveAdsSettings(settings: RemoveAdsSettingsPayload) = viewModelScope.launch {
-        repo.saveRemoveAdsSettings(settings)
-            .onSuccess { _adminEvents.tryEmit("Settings saved.") }
-            .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Save failed.") }
-    }
+    fun saveRemoveAdsSettings(settings: RemoveAdsSettingsPayload) =
+        runLockedAction("save_remove_ads") {
+            repo.saveRemoveAdsSettings(settings)
+                .onSuccess { _adminEvents.tryEmit("Settings saved.") }
+                .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Save failed.") }
+        }
 
-    fun publishAnnouncement(title: String, body: String, priority: String) = viewModelScope.launch {
-        repo.publishAnnouncement(title, body, priority)
-            .onSuccess { _adminEvents.tryEmit("Announcement published to all users.") }
-            .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Publish failed.") }
-    }
+    fun publishAnnouncement(title: String, body: String, priority: String, onDone: () -> Unit = {}) =
+        runLockedAction("publish_announcement") {
+            repo.publishAnnouncement(title, body, priority)
+                .onSuccess {
+                    _adminEvents.tryEmit("Announcement published to all users.")
+                    onDone()
+                }
+                .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Publish failed.") }
+        }
 
-    fun toggleAnnouncementActive(announcementId: String, active: Boolean) = viewModelScope.launch {
-        repo.toggleAnnouncementActive(announcementId, active)
-            .onSuccess { _adminEvents.tryEmit(if (active) "Announcement activated." else "Announcement paused.") }
-            .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Update failed.") }
-    }
+    fun toggleAnnouncementActive(announcementId: String, active: Boolean) =
+        runLockedAction("ann_toggle_$announcementId") {
+            repo.toggleAnnouncementActive(announcementId, active)
+                .onSuccess { _adminEvents.tryEmit(if (active) "Announcement activated." else "Announcement paused.") }
+                .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Update failed.") }
+        }
 
-    fun deleteAnnouncement(announcementId: String) = viewModelScope.launch {
-        repo.deleteAnnouncement(announcementId)
-            .onSuccess { _adminEvents.tryEmit("Announcement deleted.") }
-            .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Delete failed.") }
-    }
+    fun deleteAnnouncement(announcementId: String) =
+        runLockedAction("ann_del_$announcementId") {
+            repo.deleteAnnouncement(announcementId)
+                .onSuccess { _adminEvents.tryEmit("Announcement deleted.") }
+                .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Delete failed.") }
+        }
 
-    fun replySupport(requestId: String, status: SupportStatus, reply: String) = viewModelScope.launch {
-        repo.replySupportRequest(requestId, status, reply)
-            .onSuccess { _adminEvents.tryEmit("Support ticket updated.") }
-            .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Update failed.") }
-    }
+    fun replySupport(requestId: String, status: SupportStatus, reply: String, onDone: () -> Unit = {}) =
+        runLockedAction("support_$requestId") {
+            repo.replySupportRequest(requestId, status, reply)
+                .onSuccess {
+                    _adminEvents.tryEmit("Support ticket updated.")
+                    onDone()
+                }
+                .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Update failed.") }
+        }
 
-    fun grantAdminRole(uid: String, email: String, role: AdminRoleType) = viewModelScope.launch {
-        repo.grantAdminRole(uid, email, role)
-            .onSuccess { _adminEvents.tryEmit("Admin role granted to $email.") }
-            .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Role grant failed.") }
-    }
+    fun grantAdminRole(uid: String, email: String, role: AdminRoleType) =
+        runLockedAction("grant_admin_$uid") {
+            repo.grantAdminRole(uid, email, role)
+                .onSuccess { _adminEvents.tryEmit("Admin role granted to $email.") }
+                .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Role grant failed.") }
+        }
 
-    fun toggleAdminRoleActive(uid: String, active: Boolean) = viewModelScope.launch {
-        repo.toggleAdminRoleActive(uid, active)
-            .onSuccess { _adminEvents.tryEmit(if (active) "Admin role activated." else "Admin role paused.") }
-            .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Role update failed.") }
-    }
+    fun toggleAdminRoleActive(uid: String, active: Boolean) =
+        runLockedAction("toggle_admin_$uid") {
+            repo.toggleAdminRoleActive(uid, active)
+                .onSuccess { _adminEvents.tryEmit(if (active) "Admin role activated." else "Admin role paused.") }
+                .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Role update failed.") }
+        }
 
     fun saveCampaign(existingId: String?, title: String, description: String, externalUrl: String, active: Boolean) =
-        viewModelScope.launch {
+        runLockedAction("save_campaign_${existingId ?: "new"}") {
             repo.saveCampaign(existingId, title, description, externalUrl, active)
                 .onSuccess { _adminEvents.tryEmit(if (existingId == null) "Campaign created." else "Campaign updated.") }
                 .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Campaign error.") }
         }
 
-    fun toggleCampaignActive(campaignId: String, active: Boolean) = viewModelScope.launch {
-        repo.toggleCampaignActive(campaignId, active)
-            .onSuccess { _adminEvents.tryEmit(if (active) "Campaign activated." else "Campaign paused.") }
-            .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Update failed.") }
-    }
+    fun toggleCampaignActive(campaignId: String, active: Boolean) =
+        runLockedAction("cmp_toggle_$campaignId") {
+            repo.toggleCampaignActive(campaignId, active)
+                .onSuccess { _adminEvents.tryEmit(if (active) "Campaign activated." else "Campaign paused.") }
+                .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Update failed.") }
+        }
 
-    fun deleteCampaign(campaignId: String) = viewModelScope.launch {
-        repo.deleteCampaign(campaignId)
-            .onSuccess { _adminEvents.tryEmit("Campaign deleted.") }
-            .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Delete failed.") }
-    }
+    fun deleteCampaign(campaignId: String) =
+        runLockedAction("cmp_del_$campaignId") {
+            repo.deleteCampaign(campaignId)
+                .onSuccess { _adminEvents.tryEmit("Campaign deleted.") }
+                .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Delete failed.") }
+        }
 }

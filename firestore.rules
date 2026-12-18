@@ -26,6 +26,7 @@ service cloud.firestore {
         return d.userId is string && d.userId.size() >= 1 && d.userId.size() <= 128 &&
                d.displayName is string && d.displayName.size() >= 1 && d.displayName.size() <= 80 &&
                (!('email' in d) || (d.email is string && d.email.size() <= 200)) &&
+               (!('phone' in d) || (d.phone is string && d.phone.size() <= 32)) &&
                (!('photoUrl' in d) || (d.photoUrl is string && d.photoUrl.size() <= 500)) &&
                (!('fcmToken' in d) || (d.fcmToken is string && d.fcmToken.size() <= 512)) &&
                (!('referralCode' in d) || (d.referralCode is string && d.referralCode.size() <= 32)) &&
@@ -39,6 +40,7 @@ service cloud.firestore {
                d.ludoMatchesPlayed is int && d.ludoMatchesPlayed >= 0 &&
                d.totalBcpEarned is int && d.totalBcpEarned >= 0 &&
                d.createdAt is timestamp && d.createdAt <= request.time &&
+               (!('lastActiveAt' in d) || (d.lastActiveAt is timestamp && d.lastActiveAt <= request.time)) &&
                d.updatedAt is timestamp && d.updatedAt <= request.time;
       }
 
@@ -53,7 +55,7 @@ service cloud.firestore {
                        (!('referralCount' in request.resource.data) || request.resource.data.referralCount == 0) &&
                        (!('removeAdsUnlocked' in request.resource.data) || request.resource.data.removeAdsUnlocked == false) &&
                        request.resource.data.keys().hasAll(['userId', 'displayName', 'accountStatus', 'ludoWins', 'ludoMatchesPlayed', 'totalBcpEarned', 'createdAt', 'updatedAt']) &&
-                       request.resource.data.keys().hasOnly(['userId', 'displayName', 'email', 'photoUrl', 'fcmToken', 'referralCode', 'referredBy', 'referredByCode', 'referralChain', 'referralCount', 'removeAdsUnlocked', 'accountStatus', 'ludoWins', 'ludoMatchesPlayed', 'totalBcpEarned', 'createdAt', 'updatedAt']) &&
+                       request.resource.data.keys().hasOnly(['userId', 'displayName', 'email', 'phone', 'photoUrl', 'fcmToken', 'referralCode', 'referredBy', 'referredByCode', 'referralChain', 'referralCount', 'removeAdsUnlocked', 'accountStatus', 'ludoWins', 'ludoMatchesPlayed', 'totalBcpEarned', 'createdAt', 'lastActiveAt', 'updatedAt']) &&
                        isValidUser(request.resource.data);
       allow update: if isValidId(userId) && isValidUser(request.resource.data) &&
                        request.resource.data.userId == resource.data.userId &&
@@ -63,7 +65,7 @@ service cloud.firestore {
                           request.resource.data.accountStatus == resource.data.accountStatus &&
                           (!('referredBy' in request.resource.data.diff(resource.data).affectedKeys()) || !('referredBy' in resource.data) || resource.data.referredBy == '') &&
                           (!('referredBy' in request.resource.data) || request.resource.data.referredBy != userId) &&
-                          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['displayName', 'email', 'photoUrl', 'fcmToken', 'referredBy', 'referredByCode', 'referralChain', 'referralCount', 'removeAdsUnlocked', 'ludoWins', 'ludoMatchesPlayed', 'totalBcpEarned', 'updatedAt']))
+                          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['displayName', 'email', 'phone', 'photoUrl', 'fcmToken', 'referredBy', 'referredByCode', 'referralChain', 'referralCount', 'removeAdsUnlocked', 'ludoWins', 'ludoMatchesPlayed', 'totalBcpEarned', 'lastActiveAt', 'updatedAt']))
                        );
       allow delete: if false;
 
@@ -126,7 +128,7 @@ service cloud.firestore {
                          request.resource.data.keys().hasOnly(['userId', 'dateKey', 'adNetwork', 'featureKey', 'adUnitId', 'rewardBcp', 'withdrawableEligible', 'idempotencyKey', 'createdAt']) &&
                          request.resource.data.userId is string && request.resource.data.userId.size() <= 128 &&
                          request.resource.data.dateKey is string && request.resource.data.dateKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
-                         (!('adNetwork' in request.resource.data) || request.resource.data.adNetwork in ['ADMOB', 'UNITY']) &&
+                         (!('adNetwork' in request.resource.data) || request.resource.data.adNetwork in ['ADMOB', 'UNITY', 'META']) &&
                          (!('featureKey' in request.resource.data) || (request.resource.data.featureKey is string && request.resource.data.featureKey.size() >= 2 && request.resource.data.featureKey.size() <= 40)) &&
                          request.resource.data.adUnitId is string && request.resource.data.adUnitId.size() >= 1 && request.resource.data.adUnitId.size() <= 128 &&
                          request.resource.data.rewardBcp is int && request.resource.data.rewardBcp >= 1 && request.resource.data.rewardBcp <= 500 &&
@@ -275,12 +277,13 @@ service cloud.firestore {
       function isValidTx(d) {
         return d.userId is string && d.userId.size() >= 1 && d.userId.size() <= 128 &&
                d.type in ['CREDIT', 'DEBIT', 'REVERSAL', 'ADJUSTMENT', 'WITHDRAWAL_RESERVE', 'WITHDRAWAL_RELEASE', 'WITHDRAWAL_PAID', 'LUDO_ENTRY', 'LUDO_REWARD', 'GAME_POINTS_CREDIT', 'GAME_POINTS_DEBIT'] &&
-               d.source in ['DAILY_CHECKIN', 'SCRATCH_CARD', 'SPIN_WHEEL', 'TASK_REWARD', 'ADMOB_REWARD', 'UNITY_AD_REWARD', 'WINNER_AD_BONUS', 'WITHDRAWAL', 'LUDO_MATCH', 'ADMIN_ADJUSTMENT', 'CAMPAIGN', 'REFERRAL_BONUS', 'REMOVE_ADS', 'GAME_POINTS_BONUS', 'MINI_GAME_REWARD', 'QUIZ_REWARD'] &&
+               d.source in ['DAILY_CHECKIN', 'SCRATCH_CARD', 'SPIN_WHEEL', 'TASK_REWARD', 'ADMOB_REWARD', 'UNITY_AD_REWARD', 'META_AD_REWARD', 'WINNER_AD_BONUS', 'WITHDRAWAL', 'LUDO_MATCH', 'ADMIN_ADJUSTMENT', 'CAMPAIGN', 'REFERRAL_BONUS', 'REMOVE_ADS', 'GAME_POINTS_BONUS', 'MINI_GAME_REWARD', 'QUIZ_REWARD'] &&
                d.amount is int && d.amount > 0 && d.amount <= 10000000 &&
                d.withdrawableEligible is bool &&
                (!('currencyBucket' in d) || d.currencyBucket in ['BCP', 'GAME_POINTS']) &&
                (d.source != 'ADMOB_REWARD' || d.withdrawableEligible == false) &&
                (d.source != 'UNITY_AD_REWARD' || d.withdrawableEligible == false) &&
+               (d.source != 'META_AD_REWARD' || d.withdrawableEligible == false) &&
                (d.source != 'WINNER_AD_BONUS' || d.withdrawableEligible == false) &&
                (d.source != 'LUDO_MATCH' || d.withdrawableEligible == false) &&
                (d.source != 'GAME_POINTS_BONUS' || d.withdrawableEligible == false) &&
@@ -293,6 +296,8 @@ service cloud.firestore {
                (!('adminReason' in d) || (d.adminReason is string && d.adminReason.size() <= 240)) &&
                d.idempotencyKey is string && d.idempotencyKey.size() >= 4 && d.idempotencyKey.size() <= 128 &&
                d.balanceAfter is int && d.balanceAfter >= 0 &&
+               (!('amountFromEligible' in d) || (d.amountFromEligible is int && d.amountFromEligible >= 0)) &&
+               (!('amountFromNonCashable' in d) || (d.amountFromNonCashable is int && d.amountFromNonCashable >= 0)) &&
                d.createdAt is timestamp && d.createdAt <= request.time &&
                d.updatedAt is timestamp && d.updatedAt <= request.time;
       }
@@ -309,6 +314,7 @@ service cloud.firestore {
           txId.matches('^tx_checkin_' + request.auth.uid + '_[0-9]{4}-[0-9]{2}-[0-9]{2}$') ||
           txId.matches('^tx_ad_' + request.auth.uid + '_[a-zA-Z0-9_\\-]+$') ||
           txId.matches('^tx_ad_unity_' + request.auth.uid + '_[a-zA-Z0-9_\\-]+$') ||
+          txId.matches('^tx_ad_meta_' + request.auth.uid + '_[a-zA-Z0-9_\\-]+$') ||
           txId.matches('^tx_task_auto_' + request.auth.uid + '_[a-zA-Z0-9_\\-]+$') ||
           txId.matches('^tx_mg_[a-zA-Z0-9_\\-]+_' + request.auth.uid + '_[a-zA-Z0-9_\\-]+$') ||
           txId.matches('^tx_qz_[a-zA-Z0-9_\\-]+_' + request.auth.uid + '_[a-zA-Z0-9_\\-]+$') ||
@@ -316,6 +322,7 @@ service cloud.firestore {
           txId.matches('^tx_bot_win_' + request.auth.uid + '_[a-zA-Z0-9_\\-]+$') ||
           txId.matches('^tx_winner_ad_[a-zA-Z0-9_\\-]+_' + request.auth.uid + '$') ||
           txId.matches('^tx_winner_local_[a-zA-Z0-9_\\-]+_' + request.auth.uid + '$') ||
+          txId.matches('^tx_wd_res_wd_' + request.auth.uid + '_[a-zA-Z0-9_\\-]+$') ||
           (txId.matches('^tx_wd_rel_[a-zA-Z0-9_\\-]+$') &&
            exists(/databases/$(database)/documents/withdrawals/$(txId.replace('^tx_wd_rel_', ''))) &&
            get(/databases/$(database)/documents/withdrawals/$(txId.replace('^tx_wd_rel_', ''))).data.userId == request.auth.uid)
@@ -324,7 +331,7 @@ service cloud.firestore {
       allow list: if request.auth != null && (resource.data.userId == request.auth.uid || isAdmin());
       allow create: if isValidId(txId) && request.auth != null && isValidTx(request.resource.data) &&
                        request.resource.data.keys().hasAll(['userId', 'type', 'source', 'amount', 'withdrawableEligible', 'status', 'description', 'idempotencyKey', 'balanceAfter', 'createdAt', 'updatedAt']) &&
-                       request.resource.data.keys().hasOnly(['userId', 'type', 'source', 'amount', 'withdrawableEligible', 'currencyBucket', 'status', 'description', 'referenceId', 'idempotencyKey', 'balanceAfter', 'adminReason', 'createdAt', 'updatedAt']) && (
+                       request.resource.data.keys().hasOnly(['userId', 'type', 'source', 'amount', 'withdrawableEligible', 'currencyBucket', 'status', 'description', 'referenceId', 'idempotencyKey', 'balanceAfter', 'amountFromEligible', 'amountFromNonCashable', 'adminReason', 'createdAt', 'updatedAt']) && (
                          isAdmin() ||
                          (request.resource.data.userId == request.auth.uid && request.resource.data.type != 'ADJUSTMENT' && request.resource.data.type != 'REVERSAL')
                        );
@@ -439,6 +446,11 @@ service cloud.firestore {
                d.amountBcp is int && d.amountBcp >= 10 && d.amountBcp <= 10000000 &&
                d.feeBcp is int && d.feeBcp >= 0 && d.feeBcp < d.amountBcp &&
                d.netBcp is int && d.netBcp > 0 && d.netBcp == d.amountBcp - d.feeBcp &&
+               (!('amountFromEligible' in d) || (d.amountFromEligible is int && d.amountFromEligible >= 0)) &&
+               (!('amountFromNonCashable' in d) || (d.amountFromNonCashable is int && d.amountFromNonCashable >= 0)) &&
+               (!('amountFromEligible' in d) || !('amountFromNonCashable' in d) || (d.amountFromEligible + d.amountFromNonCashable == d.amountBcp)) &&
+               (!('eligibleBalanceBefore' in d) || (d.eligibleBalanceBefore is int && d.eligibleBalanceBefore >= 0)) &&
+               (!('nonCashableBalanceBefore' in d) || (d.nonCashableBalanceBefore is int && d.nonCashableBalanceBefore >= 0)) &&
                d.exchangeRateAtRequest is number && d.exchangeRateAtRequest > 0 &&
                d.currencyCode is string && d.currencyCode.size() >= 2 && d.currencyCode.size() <= 16 &&
                d.estimatedPayoutAmount is number && d.estimatedPayoutAmount > 0 &&
@@ -447,26 +459,38 @@ service cloud.firestore {
                (!('paymentReference' in d) || (d.paymentReference is string && d.paymentReference.size() <= 120)) &&
                (!('adminNote' in d) || (d.adminNote is string && d.adminNote.size() <= 300)) &&
                d.idempotencyKey is string && d.idempotencyKey.size() >= 4 && d.idempotencyKey.size() <= 128 &&
+               (!('approvedAt' in d) || (d.approvedAt is timestamp && d.approvedAt <= request.time)) &&
                (!('paidAt' in d) || (d.paidAt is timestamp && d.paidAt <= request.time)) &&
                d.createdAt is timestamp && d.createdAt <= request.time &&
                d.updatedAt is timestamp && d.updatedAt <= request.time;
       }
 
-      allow get: if isValidId(withdrawalId) && request.auth != null && (resource.data.userId == request.auth.uid || isAdmin());
+      allow get: if isValidId(withdrawalId) && request.auth != null && (
+        isAdmin() ||
+        (resource != null && resource.data.userId == request.auth.uid) ||
+        (resource == null && withdrawalId.matches('^wd_' + request.auth.uid + '_[a-zA-Z0-9_\\-]+$'))
+      );
       allow list: if request.auth != null && (resource.data.userId == request.auth.uid || isAdmin());
       allow create: if isValidId(withdrawalId) && request.auth != null &&
                        request.resource.data.userId == request.auth.uid &&
                        request.resource.data.status == 'REQUESTED' &&
                        request.resource.data.keys().hasAll(['userId', 'method', 'amountBcp', 'feeBcp', 'netBcp', 'exchangeRateAtRequest', 'currencyCode', 'estimatedPayoutAmount', 'paymentDetails', 'status', 'idempotencyKey', 'createdAt', 'updatedAt']) &&
-                       request.resource.data.keys().hasOnly(['userId', 'method', 'amountBcp', 'feeBcp', 'netBcp', 'exchangeRateAtRequest', 'currencyCode', 'estimatedPayoutAmount', 'paymentDetails', 'status', 'paymentReference', 'adminNote', 'idempotencyKey', 'paidAt', 'createdAt', 'updatedAt']) &&
+                       request.resource.data.keys().hasOnly(['userId', 'method', 'amountBcp', 'feeBcp', 'netBcp', 'amountFromEligible', 'amountFromNonCashable', 'eligibleBalanceBefore', 'nonCashableBalanceBefore', 'exchangeRateAtRequest', 'currencyCode', 'estimatedPayoutAmount', 'paymentDetails', 'status', 'paymentReference', 'adminNote', 'idempotencyKey', 'approvedAt', 'paidAt', 'createdAt', 'updatedAt']) &&
                        isValidWd(request.resource.data);
       allow update: if isValidId(withdrawalId) && request.auth != null && isValidWd(request.resource.data) &&
+                       !(resource.data.status in ['PAID', 'REJECTED', 'CANCELLED', 'FAILED']) &&
                        request.resource.data.userId == resource.data.userId &&
                        request.resource.data.createdAt == resource.data.createdAt &&
                        request.resource.data.amountBcp == resource.data.amountBcp &&
                        request.resource.data.feeBcp == resource.data.feeBcp &&
-                       request.resource.data.netBcp == resource.data.netBcp && (
-                         (isAdmin() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'paymentReference', 'adminNote', 'paidAt', 'updatedAt'])) ||
+                       request.resource.data.netBcp == resource.data.netBcp &&
+                       request.resource.data.get('amountFromEligible', -1) == resource.data.get('amountFromEligible', -1) &&
+                       request.resource.data.get('amountFromNonCashable', -1) == resource.data.get('amountFromNonCashable', -1) &&
+                       request.resource.data.get('eligibleBalanceBefore', -1) == resource.data.get('eligibleBalanceBefore', -1) &&
+                       request.resource.data.get('nonCashableBalanceBefore', -1) == resource.data.get('nonCashableBalanceBefore', -1) && (
+                         (isAdmin() &&
+                          !(resource.data.status == 'APPROVED' && request.resource.data.status == 'APPROVED') &&
+                          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'paymentReference', 'adminNote', 'approvedAt', 'paidAt', 'updatedAt'])) ||
                          (resource.data.userId == request.auth.uid &&
                           resource.data.status in ['REQUESTED', 'PENDING'] &&
                           request.resource.data.status == 'CANCELLED' &&
@@ -700,6 +724,9 @@ service cloud.firestore {
                d.message is string && d.message.size() >= 5 && d.message.size() <= 1500 &&
                d.status in ['OPEN', 'IN_PROGRESS', 'RESOLVED', 'CLOSED'] &&
                (!('adminReply' in d) || (d.adminReply is string && d.adminReply.size() <= 1000)) &&
+               (!('messages' in d) || (d.messages is list && d.messages.size() <= 50 && (d.messages.size() == 0 || d.messages[0] is map))) &&
+               (!('lastRepliedBy' in d) || (d.lastRepliedBy is string && d.lastRepliedBy.size() <= 128)) &&
+               (!('lastRepliedAtMillis' in d) || (d.lastRepliedAtMillis is int && d.lastRepliedAtMillis >= 0)) &&
                d.createdAt is timestamp && d.createdAt <= request.time &&
                d.updatedAt is timestamp && d.updatedAt <= request.time;
       }
@@ -709,15 +736,30 @@ service cloud.firestore {
       allow create: if isValidId(requestId) && request.auth != null &&
                        request.resource.data.userId == request.auth.uid &&
                        request.resource.data.status == 'OPEN' &&
+                       (!('adminReply' in request.resource.data) || request.resource.data.adminReply == '') &&
                        request.resource.data.keys().hasAll(['userId', 'subject', 'category', 'message', 'status', 'createdAt', 'updatedAt']) &&
-                       request.resource.data.keys().hasOnly(['userId', 'subject', 'category', 'message', 'status', 'adminReply', 'createdAt', 'updatedAt']) &&
+                       request.resource.data.keys().hasOnly(['userId', 'subject', 'category', 'message', 'status', 'adminReply', 'messages', 'lastRepliedBy', 'lastRepliedAtMillis', 'createdAt', 'updatedAt']) &&
                        isValidSupport(request.resource.data);
       allow update: if isValidId(requestId) && request.auth != null && isValidSupport(request.resource.data) &&
                        request.resource.data.userId == resource.data.userId &&
-                       request.resource.data.createdAt == resource.data.createdAt && (
-                         isAdmin() ||
-                         (resource.data.userId == request.auth.uid && request.resource.data.status == 'CLOSED' &&
-                          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt']))
+                       request.resource.data.createdAt == resource.data.createdAt &&
+                       request.resource.data.subject == resource.data.subject &&
+                       request.resource.data.category == resource.data.category &&
+                       request.resource.data.message == resource.data.message && (
+                         (isAdmin() &&
+                          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'adminReply', 'messages', 'lastRepliedBy', 'lastRepliedAtMillis', 'updatedAt'])) ||
+                         (resource.data.userId == request.auth.uid &&
+                          request.resource.data.status == 'CLOSED' &&
+                          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+                         (resource.data.userId == request.auth.uid &&
+                          resource.data.status != 'CLOSED' &&
+                          request.resource.data.status in ['OPEN', 'IN_PROGRESS'] &&
+                          request.resource.data.get('adminReply', '') == resource.data.get('adminReply', '') &&
+                          request.resource.data.messages is list &&
+                          request.resource.data.messages.size() >= resource.data.get('messages', []).size() &&
+                          request.resource.data.messages.size() <= 50 &&
+                          request.resource.data.lastRepliedBy == request.auth.uid &&
+                          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'messages', 'lastRepliedBy', 'lastRepliedAtMillis', 'updatedAt']))
                        );
       allow delete: if false;
     }
@@ -883,6 +925,52 @@ service cloud.firestore {
                                request.resource.data.updatedBy is string && request.resource.data.updatedBy.size() >= 1 && request.resource.data.updatedBy.size() <= 128 &&
                                request.resource.data.updatedAt is timestamp && request.resource.data.updatedAt <= request.time;
       allow delete: if false;
+    }
+
+    match /ad_analytics_events/{eventId} {
+      allow get, list: if isAdmin();
+      allow create: if isValidId(eventId) && request.auth != null &&
+                       request.resource.data.userId == request.auth.uid &&
+                       request.resource.data.keys().hasAll(['userId', 'network', 'format', 'placement', 'eventType', 'dateKey', 'monthKey', 'createdAt']) &&
+                       request.resource.data.keys().hasOnly(['userId', 'network', 'format', 'placement', 'eventType', 'adUnitId', 'errorCode', 'errorMessage', 'countryCode', 'dateKey', 'monthKey', 'createdAt']) &&
+                       request.resource.data.network in ['ADMOB', 'UNITY', 'META'] &&
+                       request.resource.data.format in ['REWARDED', 'INTERSTITIAL', 'BANNER', 'APP_OPEN'] &&
+                       request.resource.data.placement is string && request.resource.data.placement.size() >= 1 && request.resource.data.placement.size() <= 60 &&
+                       request.resource.data.eventType in ['REQUEST', 'LOAD', 'IMPRESSION', 'COMPLETE', 'FAILURE'] &&
+                       (!('adUnitId' in request.resource.data) || (request.resource.data.adUnitId is string && request.resource.data.adUnitId.size() <= 128)) &&
+                       (!('errorCode' in request.resource.data) || (request.resource.data.errorCode is string && request.resource.data.errorCode.size() <= 40)) &&
+                       (!('errorMessage' in request.resource.data) || (request.resource.data.errorMessage is string && request.resource.data.errorMessage.size() <= 200)) &&
+                       (!('countryCode' in request.resource.data) || (request.resource.data.countryCode is string && request.resource.data.countryCode.size() <= 12)) &&
+                       request.resource.data.dateKey is string && request.resource.data.dateKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+                       request.resource.data.monthKey is string && request.resource.data.monthKey.matches('^[0-9]{4}-[0-9]{2}$') &&
+                       request.resource.data.createdAt is timestamp && request.resource.data.createdAt <= request.time;
+      allow update, delete: if false;
+    }
+
+    match /ad_revenue_reports/{reportId} {
+      function isValidRevenueReport(d) {
+        return d.dateKey is string && d.dateKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+               d.monthKey is string && d.monthKey.matches('^[0-9]{4}-[0-9]{2}$') &&
+               d.network in ['ADMOB', 'UNITY', 'META', 'ALL'] &&
+               d.placement is string && d.placement.size() >= 1 && d.placement.size() <= 60 &&
+               d.format in ['REWARDED', 'INTERSTITIAL', 'BANNER', 'APP_OPEN', 'ALL'] &&
+               d.countryCode is string && d.countryCode.size() >= 2 && d.countryCode.size() <= 12 &&
+               d.reportedImpressions is int && d.reportedImpressions >= 0 &&
+               d.reportedEcpmUsd is number && d.reportedEcpmUsd >= 0 &&
+               d.reportedRevenueUsd is number && d.reportedRevenueUsd >= 0 &&
+               d.sourceLabel is string && d.sourceLabel.size() >= 2 && d.sourceLabel.size() <= 60 &&
+               (!('note' in d) || (d.note is string && d.note.size() <= 240)) &&
+               d.updatedBy is string && d.updatedBy.size() >= 1 && d.updatedBy.size() <= 128 &&
+               d.updatedAt is timestamp && d.updatedAt <= request.time;
+      }
+
+      allow get, list: if isAdmin();
+      allow create, update: if isValidId(reportId) && isAdmin() &&
+                               request.resource.data.updatedBy == request.auth.uid &&
+                               request.resource.data.keys().hasAll(['dateKey', 'monthKey', 'network', 'placement', 'format', 'countryCode', 'reportedImpressions', 'reportedEcpmUsd', 'reportedRevenueUsd', 'sourceLabel', 'updatedBy', 'updatedAt']) &&
+                               request.resource.data.keys().hasOnly(['dateKey', 'monthKey', 'network', 'placement', 'format', 'countryCode', 'reportedImpressions', 'reportedEcpmUsd', 'reportedRevenueUsd', 'sourceLabel', 'note', 'updatedBy', 'updatedAt']) &&
+                               isValidRevenueReport(request.resource.data);
+      allow delete: if isValidId(reportId) && isAdmin();
     }
 
     match /{path=**}/ad_claims/{claimId} {

@@ -93,7 +93,8 @@ import com.example.ui.components.Tactile3dButton
 import com.example.ui.components.formatBcp
 import com.example.ui.components.formatStatusLabel
 import com.example.ui.components.formatTimestamp
-import com.example.ui.components.formatTransactionSource
+import com.example.ui.components.formatUserTransactionSource
+import com.example.ui.components.sanitizeUserTransactionDescription
 import com.example.ui.theme.CoralDanger
 import com.example.ui.theme.EmeraldBright
 import com.example.ui.theme.EmeraldPrimary
@@ -880,14 +881,14 @@ fun HomeScreen(
                         Arena3dIconBadge(
                             icon = txIcon,
                             accent = txAccent,
-                            contentDescription = formatTransactionSource(tx.source),
+                            contentDescription = formatUserTransactionSource(tx.source),
                             size = 42.dp,
                             iconSize = 20.dp
                         )
                         Spacer(Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = tx.description.ifBlank { formatTransactionSource(tx.source) },
+                                text = sanitizeUserTransactionDescription(tx.description, tx.source),
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.onSurface,
@@ -900,7 +901,7 @@ fun HomeScreen(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Text(
-                                    text = formatTransactionSource(tx.source),
+                                    text = formatUserTransactionSource(tx.source),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = txAccent,
                                     fontWeight = FontWeight.SemiBold
@@ -952,7 +953,8 @@ fun HomeScreen(
                 ArenaBannerAdSlot(
                     settings = adMobSettings,
                     unifiedAdsManager = unifiedAdsManager,
-                    placementTag = "home_banner",
+                    placementTag = "home",
+                    userRemoveAdsUnlocked = profile?.removeAdsUnlocked == true,
                     modifier = Modifier.testTag("home_banner_ad")
                 )
             }

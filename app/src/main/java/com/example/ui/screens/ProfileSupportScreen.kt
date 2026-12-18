@@ -467,11 +467,14 @@ private fun ProfileStatBadge(label: String, value: String, modifier: Modifier = 
 fun SupportScreen(
     requests: List<SupportRequest>,
     cmsConfig: CmsConfigPayload = CmsConfigPayload(),
-    onSubmitSupport: (String, String, String, () -> Unit) -> Unit
+    inFlightActions: Set<String> = emptySet(),
+    onSubmitSupport: (String, String, String, () -> Unit) -> Unit,
+    onSendTicketReply: (SupportRequest, String, () -> Unit) -> Unit = { _, _, _ -> }
 ) {
     var subject by remember { mutableStateOf("") }
     var category by remember { mutableStateOf("WALLET") }
     var message by remember { mutableStateOf("") }
+    val submittingNew = "support_new" in inFlightActions
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -538,13 +541,14 @@ fun SupportScreen(
                         modifier = Modifier.testTag("support_message_input")
                     )
                     Tactile3dButton(
-                        text = "Submit Support Ticket",
+                        text = if (submittingNew) "Submitting..." else "Submit Support Ticket",
                         onClick = {
                             onSubmitSupport(subject, category, message) {
                                 subject = ""
                                 message = ""
                             }
                         },
+                        enabled = !submittingNew,
                         containerColor = EmeraldPrimary,
                         skirtColor = EmeraldSkirt,
                         height = 46.dp,
@@ -584,25 +588,110 @@ fun SupportScreen(
             item { EmptyStateCard(title = "No Tickets", message = "Your submitted support requests and admin replies will appear here.") }
         } else {
             items(requests, key = { it.id }) { req ->
+                val thread = remember(req.id, req.messages, req.message, req.adminReply, req.lastRepliedAtMillis) {
+                    req.resolvedMessages()
+                }
+                var followUpDraft by remember(req.id) { mutableStateOf("") }
+                val sendingReply = "support_reply_${req.id}" in inFlightActions
+                val isClosed = req.status == "CLOSED"
+
                 Arena3dCard(
                     cornerRadius = 18.dp,
                     elevation = 3.dp,
                     contentPadding = PaddingValues(14.dp)
                 ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text(req.subject, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                req.subject,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Spacer(Modifier.width(8.dp))
                             StatusPill(
                                 text = req.status,
                                 containerColor = MaterialTheme.colorScheme.secondaryContainer,
                                 contentColor = MaterialTheme.colorScheme.onSecondaryContainer
                             )
                         }
-                        Text(req.message, style = MaterialTheme.typography.bodyMedium)
-                        if (req.adminReply.isNotBlank()) {
-                            Text("Admin Reply: ${req.adminReply}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
+
+                        thread.forEach { msg ->
+                            val isAdminMsg = msg.senderRole.equals("ADMIN", ignoreCase = true)
+                            val bubbleBg = if (isAdminMsg) {
+                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = if (isAdminMsg) Arrangement.Start else Arrangement.End
+                            ) {
+                                Surface(
+                                    color = bubbleBg,
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.widthIn(max = 310.dp)
+                                ) {
+                                    Column(modifier = Modifier.padding(10.dp)) {
+                                        Text(
+                                            text = if (isAdminMsg) "Support Admin" else "You",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (isAdminMsg) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Spacer(Modifier.height(2.dp))
+                                        Text(
+                                            text = msg.text,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
+                                }
+                            }
                         }
-                        Text("${req.category} • ${formatTimestamp(req.createdAt)}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+
+                        if (!isClosed) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Arena3dTextField(
+                                    value = followUpDraft,
+                                    onValueChange = { followUpDraft = it },
+                                    label = "Write a reply...",
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("support_followup_input_${req.id}")
+                                )
+                                Arena3dCompactButton(
+                                    text = if (sendingReply) "..." else "Send",
+                                    enabled = !sendingReply && followUpDraft.trim().length >= 2,
+                                    onClick = {
+                                        onSendTicketReply(req, followUpDraft) {
+                                            followUpDraft = ""
+                                        }
+                                    },
+                                    modifier = Modifier.testTag("support_followup_send_${req.id}")
+                                )
+                            }
+                        } else {
+                            Text(
+                                text = "This ticket is closed.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+
+                        Text(
+                            "${req.category} • ${formatTimestamp(req.createdAt)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
             }

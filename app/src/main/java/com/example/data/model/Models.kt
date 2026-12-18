@@ -16,7 +16,19 @@ enum class AccountStatus { ACTIVE, SUSPENDED, BANNED }
 enum class AdminRoleType { SUPER_ADMIN, MODERATOR, FINANCE_ADMIN }
 enum class AdNetworkType(val label: String) {
     ADMOB("Google AdMob"),
-    UNITY("Unity Ads")
+    UNITY("Unity Ads"),
+    META("Meta Audience Network")
+}
+
+enum class AdFormatType(val label: String) {
+    REWARDED("Rewarded"),
+    INTERSTITIAL("Interstitial"),
+    BANNER("Banner"),
+    APP_OPEN("App Open")
+}
+
+enum class AdAnalyticsEventType {
+    REQUEST, LOAD, IMPRESSION, COMPLETE, FAILURE
 }
 
 enum class GlobalAdMode(
@@ -40,7 +52,7 @@ enum class TransactionType {
 
 enum class TransactionSource {
     DAILY_CHECKIN, SCRATCH_CARD, SPIN_WHEEL, TASK_REWARD,
-    ADMOB_REWARD, UNITY_AD_REWARD, WINNER_AD_BONUS,
+    ADMOB_REWARD, UNITY_AD_REWARD, META_AD_REWARD, WINNER_AD_BONUS,
     WITHDRAWAL, LUDO_MATCH, ADMIN_ADJUSTMENT, CAMPAIGN,
     REFERRAL_BONUS, REMOVE_ADS, GAME_POINTS_BONUS,
     MINI_GAME_REWARD, QUIZ_REWARD
@@ -83,6 +95,7 @@ data class UserProfile(
     val userId: String = "",
     val displayName: String = "",
     val email: String = "",
+    val phone: String = "",
     val photoUrl: String = "",
     val fcmToken: String = "",
     val referralCode: String = "",
@@ -96,6 +109,7 @@ data class UserProfile(
     val ludoMatchesPlayed: Long = 0L,
     val totalBcpEarned: Long = 0L,
     @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val lastActiveAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
     fun statusEnum(): AccountStatus = safeEnumValueOf(accountStatus, AccountStatus.ACTIVE)
@@ -144,6 +158,8 @@ data class WalletTransaction(
     val referenceId: String = "",
     val idempotencyKey: String = "",
     val balanceAfter: Long = 0L,
+    val amountFromEligible: Long = 0L,
+    val amountFromNonCashable: Long = 0L,
     val adminReason: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
@@ -287,6 +303,10 @@ data class WithdrawalRequest(
     val amountBcp: Long = 0L,
     val feeBcp: Long = 0L,
     val netBcp: Long = 0L,
+    val amountFromEligible: Long = 0L,
+    val amountFromNonCashable: Long = 0L,
+    val eligibleBalanceBefore: Long = 0L,
+    val nonCashableBalanceBefore: Long = 0L,
     val exchangeRateAtRequest: Double = 0.1,
     val currencyCode: String = "INR",
     val estimatedPayoutAmount: Double = 0.0,
@@ -295,6 +315,7 @@ data class WithdrawalRequest(
     val paymentReference: String = "",
     val adminNote: String = "",
     val idempotencyKey: String = "",
+    @ServerTimestamp val approvedAt: Timestamp? = null,
     @ServerTimestamp val paidAt: Timestamp? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
@@ -414,6 +435,17 @@ data class Campaign(
 
 @Keep
 @IgnoreExtraProperties
+data class SupportMessage(
+    val id: String = "",
+    val senderRole: String = "USER",
+    val senderId: String = "",
+    val senderName: String = "",
+    val text: String = "",
+    val createdAtMillis: Long = 0L
+)
+
+@Keep
+@IgnoreExtraProperties
 data class SupportRequest(
     @DocumentId val id: String = "",
     val userId: String = "",
@@ -422,9 +454,48 @@ data class SupportRequest(
     val message: String = "",
     val status: String = SupportStatus.OPEN.name,
     val adminReply: String = "",
+    val messages: List<SupportMessage> = emptyList(),
+    val lastRepliedBy: String = "",
+    val lastRepliedAtMillis: Long = 0L,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
-)
+) {
+    fun resolvedMessages(): List<SupportMessage> {
+        val result = mutableListOf<SupportMessage>()
+        val cleanInitial = message.trim()
+        val hasInitial = messages.any {
+            it.id == "initial" || (it.senderRole == "USER" && it.text.trim() == cleanInitial)
+        }
+        if (cleanInitial.isNotEmpty() && !hasInitial) {
+            result += SupportMessage(
+                id = "initial",
+                senderRole = "USER",
+                senderId = userId,
+                senderName = "User",
+                text = cleanInitial,
+                createdAtMillis = createdAt?.toDate()?.time ?: 0L
+            )
+        }
+        result += messages.filter { it.text.isNotBlank() }
+        val cleanLegacyAdmin = adminReply.trim()
+        val hasLegacyAdmin = messages.any {
+            it.senderRole == "ADMIN" && it.text.trim() == cleanLegacyAdmin
+        }
+        if (cleanLegacyAdmin.isNotEmpty() && !hasLegacyAdmin) {
+            result += SupportMessage(
+                id = "legacy_admin",
+                senderRole = "ADMIN",
+                senderId = lastRepliedBy,
+                senderName = "Support Admin",
+                text = cleanLegacyAdmin,
+                createdAtMillis = lastRepliedAtMillis.takeIf { it > 0L }
+                    ?: updatedAt?.toDate()?.time
+                    ?: (createdAt?.toDate()?.time ?: 0L) + 1L
+            )
+        }
+        return result.sortedBy { it.createdAtMillis }
+    }
+}
 
 @Keep
 @IgnoreExtraProperties
@@ -577,23 +648,44 @@ data class AdClaimRecord(
 data class AdMobSettingsPayload(
     val adsEnabled: Boolean = true,
     val activeAdMode: String = "",
+    val admobEnabled: Boolean = true,
+    val unityEnabled: Boolean = true,
+    val metaEnabled: Boolean = false,
     val admobTestMode: Boolean = false,
+    val unityTestMode: Boolean = false,
+    val metaTestMode: Boolean = true,
+    val admobCashRewardPolicyApproved: Boolean = false,
+    val metaCashRewardPolicyApproved: Boolean = false,
+    val unityCashRewardPolicyApproved: Boolean = false,
+    val rewardedEnabled: Boolean = true,
     val bannerEnabled: Boolean = true,
     val homeBannerEnabled: Boolean = true,
     val earnBannerEnabled: Boolean = true,
     val interstitialEnabled: Boolean = true,
     val ludoInterstitialEnabled: Boolean = true,
+    val appOpenEnabled: Boolean = false,
+    val screenPlacements: Map<String, Boolean> = defaultScreenPlacements(),
+    val priorityOrder: List<String> = listOf("UNITY", "ADMOB", "META"),
+    val fallbackEnabled: Boolean = true,
+    val maxRetryAttempts: Int = 2,
+    val retryBaseDelaySeconds: Long = 2L,
+    val interstitialCooldownSeconds: Long = 45L,
+    val appOpenCooldownSeconds: Long = 300L,
+    val appOpenDailyLimit: Long = 3L,
     val bannerNetwork: String = AdNetworkType.ADMOB.name,
     val interstitialNetwork: String = AdNetworkType.ADMOB.name,
     val rewardedNetwork: String = AdNetworkType.ADMOB.name,
     val unityGameId: String = "800500675",
-    val unityTestMode: Boolean = false,
     val unityBannerPlacement: String = "BP_Banner_Android",
     val unityInterstitialPlacement: String = "BP_Interstitial_Android",
     val unityRewardedPlacement: String = "BP_Rewarded_Android",
     val rewardedUnitId: String = "",
     val bannerUnitId: String = "",
     val interstitialUnitId: String = "",
+    val admobAppOpenUnitId: String = "",
+    val metaPlacementBanner: String = "",
+    val metaPlacementInterstitial: String = "",
+    val metaPlacementRewarded: String = "",
     val rewardBcpPerAd: Long = 20L,
     val dailyAdLimit: Long = 5L,
     val perUserTotalAdLimit: Long = 0L,
@@ -611,11 +703,65 @@ data class AdMobSettingsPayload(
         return when (legacyNetwork) {
             AdNetworkType.UNITY -> if (unityTestMode) GlobalAdMode.UNITY_TEST else GlobalAdMode.UNITY_REAL
             AdNetworkType.ADMOB -> if (admobTestMode) GlobalAdMode.ADMOB_TEST else GlobalAdMode.ADMOB_REAL
+            AdNetworkType.META -> if (admobTestMode) GlobalAdMode.ADMOB_TEST else GlobalAdMode.ADMOB_REAL
         }
     }
 
     fun effectiveNetwork(): AdNetworkType = effectiveAdMode().network
     fun isTestModeActive(): Boolean = effectiveAdMode().testMode
+
+    fun isNetworkEnabled(network: AdNetworkType): Boolean = when (network) {
+        AdNetworkType.ADMOB -> admobEnabled
+        AdNetworkType.UNITY -> unityEnabled
+        AdNetworkType.META -> metaEnabled
+    }
+
+    fun isNetworkTestMode(network: AdNetworkType): Boolean = when (network) {
+        AdNetworkType.ADMOB -> admobTestMode
+        AdNetworkType.UNITY -> unityTestMode
+        AdNetworkType.META -> metaTestMode
+    }
+
+    fun isCashRewardPolicyApproved(network: AdNetworkType): Boolean = when (network) {
+        AdNetworkType.ADMOB -> admobCashRewardPolicyApproved
+        AdNetworkType.UNITY -> unityCashRewardPolicyApproved
+        AdNetworkType.META -> metaCashRewardPolicyApproved
+    }
+
+    fun isScreenPlacementEnabled(screenKey: String): Boolean {
+        val raw = screenKey.trim().lowercase()
+        val normalized = when {
+            raw.startsWith("home") -> "home"
+            raw.startsWith("earn") -> "earn"
+            raw.startsWith("ludo") -> "ludo"
+            raw.startsWith("quiz") -> "quiz"
+            raw.startsWith("spin") -> "spin"
+            raw.startsWith("scratch") -> "scratch"
+            raw.startsWith("task") -> "tasks"
+            raw.startsWith("wallet") -> "wallet"
+            raw.startsWith("game") || raw in setOf("tic_tac_toe", "archery_world_tour", "tower_crash_3d", "element_blocks", "html_game") -> "games"
+            else -> raw
+        }
+        val fromMap = screenPlacements[normalized] ?: true
+        return when (normalized) {
+            "home" -> fromMap && homeBannerEnabled
+            "earn" -> fromMap && earnBannerEnabled
+            else -> fromMap
+        }
+    }
+
+    fun resolvedPriorityOrder(): List<AdNetworkType> {
+        val parsed = priorityOrder.mapNotNull { raw ->
+            AdNetworkType.entries.firstOrNull { it.name == raw.trim().uppercase() }
+        }.distinct().toMutableList()
+        // Prioritize legacy selected network first if priorityOrder wasn't customized away from default
+        val preferred = effectiveNetwork()
+        if (parsed.isEmpty()) {
+            parsed += preferred
+        }
+        AdNetworkType.entries.forEach { if (it !in parsed) parsed += it }
+        return parsed
+    }
 
     fun withGlobalAdMode(mode: GlobalAdMode): AdMobSettingsPayload = copy(
         activeAdMode = mode.name,
@@ -629,7 +775,58 @@ data class AdMobSettingsPayload(
     fun bannerNetworkEnum(): AdNetworkType = effectiveNetwork()
     fun interstitialNetworkEnum(): AdNetworkType = effectiveNetwork()
     fun rewardedNetworkEnum(): AdNetworkType = effectiveNetwork()
+
+    companion object {
+        fun defaultScreenPlacements(): Map<String, Boolean> = mapOf(
+            "home" to true,
+            "earn" to true,
+            "games" to true,
+            "ludo" to true,
+            "quiz" to true,
+            "spin" to true,
+            "scratch" to true,
+            "tasks" to true,
+            "wallet" to true
+        )
+    }
 }
+
+@Keep
+@IgnoreExtraProperties
+data class AdAnalyticsEvent(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val network: String = AdNetworkType.ADMOB.name,
+    val format: String = AdFormatType.REWARDED.name,
+    val placement: String = "watch_ad",
+    val eventType: String = AdAnalyticsEventType.REQUEST.name,
+    val adUnitId: String = "",
+    val errorCode: String = "",
+    val errorMessage: String = "",
+    val countryCode: String = "",
+    val dateKey: String = "",
+    val monthKey: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class AdRevenueReportEntry(
+    @DocumentId val id: String = "",
+    val dateKey: String = "",
+    val monthKey: String = "",
+    val network: String = AdNetworkType.ADMOB.name,
+    val placement: String = "all",
+    val format: String = AdFormatType.REWARDED.name,
+    val countryCode: String = "ALL",
+    val reportedImpressions: Long = 0L,
+    val reportedEcpmUsd: Double = 0.0,
+    val reportedRevenueUsd: Double = 0.0,
+    val sourceLabel: String = "MANUAL_OR_NETWORK_REPORT",
+    val note: String = "",
+    val updatedBy: String = "",
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
 
 @Serializable
 data class AdMobAppIdConfigPayload(

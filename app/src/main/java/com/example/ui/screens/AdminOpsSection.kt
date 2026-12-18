@@ -7,10 +7,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Campaign
@@ -18,6 +20,7 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -26,10 +29,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.data.model.AdminRole
 import com.example.data.model.AdminRoleType
@@ -60,13 +61,14 @@ fun AdminOpsSection(
     adminRoles: List<AdminRole>,
     announcements: List<Announcement>,
     campaigns: List<Campaign>,
-    onPublishAnnouncement: (String, String, String) -> Unit,
+    inFlightActions: Set<String> = emptySet(),
+    onPublishAnnouncement: (String, String, String, () -> Unit) -> Unit,
     onToggleAnnouncementActive: (String, Boolean) -> Unit,
     onDeleteAnnouncement: (String) -> Unit,
     onSaveCampaign: (String?, String, String, String, Boolean) -> Unit,
     onToggleCampaignActive: (String, Boolean) -> Unit,
     onDeleteCampaign: (String) -> Unit,
-    onReplySupport: (String, SupportStatus, String) -> Unit,
+    onReplySupport: (String, SupportStatus, String, () -> Unit) -> Unit,
     onGrantAdminRole: (String, String, AdminRoleType) -> Unit,
     onToggleAdminRoleActive: (String, Boolean) -> Unit
 ) {
@@ -74,6 +76,7 @@ fun AdminOpsSection(
         var annTitle by remember { mutableStateOf("") }
         var annBody by remember { mutableStateOf("") }
         var annPriority by remember { mutableStateOf("INFO") }
+        val publishingAnn = "publish_announcement" in inFlightActions
 
         Arena3dCard(accentColor = MaterialTheme.colorScheme.primary, contentPadding = PaddingValues(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -112,16 +115,18 @@ fun AdminOpsSection(
             Arena3dTextField(value = annBody, onValueChange = { annBody = it }, label = "Message", singleLine = false, minLines = 2)
             Spacer(Modifier.height(12.dp))
             Tactile3dButton(
-                text = "Publish Announcement",
+                text = if (publishingAnn) "Publishing..." else "Publish Announcement",
                 icon = Icons.Filled.NotificationsActive,
+                isLoading = publishingAnn,
                 onClick = {
                     if (annTitle.isNotBlank() && annBody.isNotBlank()) {
-                        onPublishAnnouncement(annTitle, annBody, annPriority)
-                        annTitle = ""
-                        annBody = ""
+                        onPublishAnnouncement(annTitle, annBody, annPriority) {
+                            annTitle = ""
+                            annBody = ""
+                        }
                     }
                 },
-                enabled = annTitle.isNotBlank() && annBody.isNotBlank(),
+                enabled = !publishingAnn && annTitle.isNotBlank() && annBody.isNotBlank(),
                 height = 46.dp,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -154,15 +159,19 @@ fun AdminOpsSection(
                             }
                             Spacer(Modifier.height(8.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                val togglingAnn = "ann_toggle_${ann.id}" in inFlightActions
+                                val deletingAnn = "ann_del_${ann.id}" in inFlightActions
                                 Arena3dCompactButton(
                                     text = if (ann.active) "Pause" else "Activate",
                                     filled = false,
+                                    enabled = !togglingAnn,
                                     containerColor = if (ann.active) GoldAccent else EmeraldPrimary,
                                     onClick = { onToggleAnnouncementActive(ann.id, !ann.active) }
                                 )
                                 Arena3dCompactButton(
                                     text = "Delete",
                                     filled = false,
+                                    enabled = !deletingAnn,
                                     containerColor = CoralDanger,
                                     onClick = { onDeleteAnnouncement(ann.id) }
                                 )
@@ -180,6 +189,7 @@ fun AdminOpsSection(
         var campTitle by remember(editingCampaignId, editingCampaign) { mutableStateOf(editingCampaign?.title ?: "") }
         var campDesc by remember(editingCampaignId, editingCampaign) { mutableStateOf(editingCampaign?.description ?: "") }
         var campUrl by remember(editingCampaignId, editingCampaign) { mutableStateOf(editingCampaign?.externalUrl ?: "") }
+        val savingCampaign = "save_campaign_${editingCampaignId ?: "new"}" in inFlightActions
 
         Arena3dCard(accentColor = GoldAccent, contentPadding = PaddingValues(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -208,6 +218,7 @@ fun AdminOpsSection(
             Spacer(Modifier.height(12.dp))
             Tactile3dButton(
                 text = if (editingCampaignId == null) "Publish Campaign" else "Update Campaign",
+                isLoading = savingCampaign,
                 onClick = {
                     if (campTitle.isNotBlank() && campDesc.isNotBlank()) {
                         onSaveCampaign(
@@ -223,9 +234,9 @@ fun AdminOpsSection(
                         campUrl = ""
                     }
                 },
-                enabled = campTitle.isNotBlank() && campDesc.isNotBlank(),
+                enabled = !savingCampaign && campTitle.isNotBlank() && campDesc.isNotBlank(),
                 containerColor = GoldAccent,
-                contentColor = Color.White,
+                contentColor = MaterialTheme.colorScheme.onPrimary,
                 skirtColor = GoldSkirt,
                 height = 46.dp,
                 modifier = Modifier.fillMaxWidth()
@@ -278,12 +289,14 @@ fun AdminOpsSection(
                                 Arena3dCompactButton(
                                     text = if (camp.active) "Pause" else "Activate",
                                     filled = false,
+                                    enabled = "cmp_toggle_${camp.id}" !in inFlightActions,
                                     containerColor = if (camp.active) GoldAccent else EmeraldPrimary,
                                     onClick = { onToggleCampaignActive(camp.id, !camp.active) }
                                 )
                                 Arena3dCompactButton(
                                     text = "Delete",
                                     filled = false,
+                                    enabled = "cmp_del_${camp.id}" !in inFlightActions,
                                     containerColor = CoralDanger,
                                     onClick = {
                                         if (editingCampaignId == camp.id) editingCampaignId = null
@@ -297,28 +310,67 @@ fun AdminOpsSection(
             }
         }
 
-        SectionHeader(title = "Support Tickets (${supportRequests.size})", subtitle = "Student help desk requests")
+        SectionHeader(title = "Support Tickets (${supportRequests.size})", subtitle = "Multi-turn student help desk conversation")
         if (supportRequests.isEmpty()) {
             EmptyStateCard(
                 title = "No Support Tickets",
                 message = "Student help desk requests will appear here as soon as they are submitted."
             )
         } else {
-            supportRequests.take(15).forEach { req ->
-                var replyText by remember(req.id) { mutableStateOf(req.adminReply) }
+            supportRequests.take(20).forEach { req ->
+                val thread = remember(req.id, req.messages, req.message, req.adminReply, req.lastRepliedAtMillis) {
+                    req.resolvedMessages()
+                }
+                var replyText by remember(req.id) { mutableStateOf("") }
+                val isReplying = "support_${req.id}" in inFlightActions
                 Arena3dCard(accentColor = MaterialTheme.colorScheme.secondary, contentPadding = PaddingValues(14.dp)) {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text(req.subject, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                        Spacer(Modifier.width(8.dp))
                         StatusPill(req.status, MaterialTheme.colorScheme.secondaryContainer, MaterialTheme.colorScheme.onSecondaryContainer)
                     }
                     Text("${req.category} • User: ${req.userId.take(10)} • ${formatTimestamp(req.createdAt)}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Spacer(Modifier.height(4.dp))
-                    Text(req.message, style = MaterialTheme.typography.bodyMedium)
+                    Spacer(Modifier.height(8.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        thread.forEach { msg ->
+                            val isAdminMsg = msg.senderRole.equals("ADMIN", ignoreCase = true)
+                            val bubbleBg = if (isAdminMsg) {
+                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = if (isAdminMsg) Arrangement.End else Arrangement.Start
+                            ) {
+                                Surface(
+                                    color = bubbleBg,
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.widthIn(max = 310.dp)
+                                ) {
+                                    Column(modifier = Modifier.padding(10.dp)) {
+                                        Text(
+                                            text = if (isAdminMsg) "Admin" else "Student",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (isAdminMsg) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Spacer(Modifier.height(2.dp))
+                                        Text(
+                                            text = msg.text,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                     Spacer(Modifier.height(8.dp))
                     Arena3dTextField(
                         value = replyText,
                         onValueChange = { replyText = it },
-                        label = "Admin Reply",
+                        label = "Write Admin Reply",
                         singleLine = false,
                         minLines = 2
                     )
@@ -327,14 +379,36 @@ fun AdminOpsSection(
                         Arena3dCompactButton(
                             text = "In Progress",
                             filled = false,
+                            enabled = !isReplying,
                             containerColor = IndigoAccent,
-                            onClick = { onReplySupport(req.id, SupportStatus.IN_PROGRESS, replyText) }
+                            onClick = {
+                                onReplySupport(req.id, SupportStatus.IN_PROGRESS, replyText) {
+                                    replyText = ""
+                                }
+                            }
                         )
                         Tactile3dButton(
-                            text = "Resolve & Reply",
-                            onClick = { onReplySupport(req.id, SupportStatus.RESOLVED, replyText) },
+                            text = if (isReplying) "Sending..." else "Resolve & Reply",
+                            enabled = !isReplying,
+                            isLoading = isReplying,
+                            onClick = {
+                                onReplySupport(req.id, SupportStatus.RESOLVED, replyText) {
+                                    replyText = ""
+                                }
+                            },
                             height = 44.dp,
                             modifier = Modifier.weight(1f)
+                        )
+                        Arena3dCompactButton(
+                            text = "Close",
+                            filled = false,
+                            enabled = !isReplying,
+                            containerColor = CoralDanger,
+                            onClick = {
+                                onReplySupport(req.id, SupportStatus.CLOSED, replyText) {
+                                    replyText = ""
+                                }
+                            }
                         )
                     }
                 }
@@ -382,7 +456,7 @@ fun AdminOpsSection(
                 },
                 enabled = newAdminUid.isNotBlank() && newAdminEmail.isNotBlank(),
                 containerColor = IndigoAccent,
-                contentColor = Color.White,
+                contentColor = MaterialTheme.colorScheme.onPrimary,
                 skirtColor = IndigoSkirt,
                 height = 46.dp,
                 modifier = Modifier.fillMaxWidth()

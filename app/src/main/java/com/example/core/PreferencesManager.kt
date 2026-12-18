@@ -3,6 +3,8 @@ package com.example.core
 import android.content.Context
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
@@ -29,7 +31,13 @@ data class UserPreferences(
     val installReferrerChecked: Boolean = false,
     val pendingReferralCode: String = "",
     val pendingReferralProcessed: Boolean = false,
-    val pendingReferralEligibleUid: String = ""
+    val pendingReferralEligibleUid: String = "",
+    val firstAppSeenAtMillis: Long = 0L,
+    val lastReviewPromptAtMillis: Long = 0L,
+    val withdrawalReviewPendingPriority: Boolean = false,
+    val appOpenDateKey: String = "",
+    val appOpenDailyCount: Int = 0,
+    val lastAppOpenAtMillis: Long = 0L
 )
 
 class PreferencesManager(private val context: Context) {
@@ -47,6 +55,12 @@ class PreferencesManager(private val context: Context) {
         val PENDING_REFERRAL_CODE = stringPreferencesKey("pending_referral_code")
         val PENDING_REFERRAL_PROCESSED = booleanPreferencesKey("pending_referral_processed")
         val PENDING_REFERRAL_ELIGIBLE_UID = stringPreferencesKey("pending_referral_eligible_uid")
+        val FIRST_APP_SEEN_AT_MILLIS = longPreferencesKey("first_app_seen_at_millis")
+        val LAST_REVIEW_PROMPT_AT_MILLIS = longPreferencesKey("last_review_prompt_at_millis")
+        val WITHDRAWAL_REVIEW_PENDING_PRIORITY = booleanPreferencesKey("withdrawal_review_pending_priority")
+        val APP_OPEN_DATE_KEY = stringPreferencesKey("app_open_date_key")
+        val APP_OPEN_DAILY_COUNT = intPreferencesKey("app_open_daily_count")
+        val LAST_APP_OPEN_AT_MILLIS = longPreferencesKey("last_app_open_at_millis")
     }
 
     val preferencesFlow: Flow<UserPreferences> = context.dataStore.data.map { prefs ->
@@ -65,7 +79,13 @@ class PreferencesManager(private val context: Context) {
             installReferrerChecked = prefs[Keys.INSTALL_REFERRER_CHECKED] ?: false,
             pendingReferralCode = prefs[Keys.PENDING_REFERRAL_CODE] ?: "",
             pendingReferralProcessed = prefs[Keys.PENDING_REFERRAL_PROCESSED] ?: false,
-            pendingReferralEligibleUid = prefs[Keys.PENDING_REFERRAL_ELIGIBLE_UID] ?: ""
+            pendingReferralEligibleUid = prefs[Keys.PENDING_REFERRAL_ELIGIBLE_UID] ?: "",
+            firstAppSeenAtMillis = prefs[Keys.FIRST_APP_SEEN_AT_MILLIS] ?: 0L,
+            lastReviewPromptAtMillis = prefs[Keys.LAST_REVIEW_PROMPT_AT_MILLIS] ?: 0L,
+            withdrawalReviewPendingPriority = prefs[Keys.WITHDRAWAL_REVIEW_PENDING_PRIORITY] ?: false,
+            appOpenDateKey = prefs[Keys.APP_OPEN_DATE_KEY] ?: "",
+            appOpenDailyCount = prefs[Keys.APP_OPEN_DAILY_COUNT] ?: 0,
+            lastAppOpenAtMillis = prefs[Keys.LAST_APP_OPEN_AT_MILLIS] ?: 0L
         )
     }
 
@@ -136,6 +156,37 @@ class PreferencesManager(private val context: Context) {
             prefs[Keys.PENDING_REFERRAL_PROCESSED] = true
             prefs[Keys.PENDING_REFERRAL_CODE] = ""
             prefs[Keys.PENDING_REFERRAL_ELIGIBLE_UID] = ""
+        }
+    }
+
+    suspend fun recordFirstAppSeenIfNeeded(nowMillis: Long = System.currentTimeMillis()) {
+        context.dataStore.edit { prefs ->
+            if ((prefs[Keys.FIRST_APP_SEEN_AT_MILLIS] ?: 0L) <= 0L) {
+                prefs[Keys.FIRST_APP_SEEN_AT_MILLIS] = nowMillis
+            }
+        }
+    }
+
+    suspend fun setWithdrawalReviewPriority(pending: Boolean) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.WITHDRAWAL_REVIEW_PENDING_PRIORITY] = pending
+        }
+    }
+
+    suspend fun recordReviewAttemptNow(nowMillis: Long = System.currentTimeMillis()) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.LAST_REVIEW_PROMPT_AT_MILLIS] = nowMillis
+            prefs[Keys.WITHDRAWAL_REVIEW_PENDING_PRIORITY] = false
+        }
+    }
+
+    suspend fun recordAppOpenShown(dateKey: String, nowMillis: Long = System.currentTimeMillis()) {
+        context.dataStore.edit { prefs ->
+            val currentDate = prefs[Keys.APP_OPEN_DATE_KEY].orEmpty()
+            val prevCount = if (currentDate == dateKey) (prefs[Keys.APP_OPEN_DAILY_COUNT] ?: 0) else 0
+            prefs[Keys.APP_OPEN_DATE_KEY] = dateKey
+            prefs[Keys.APP_OPEN_DAILY_COUNT] = prevCount + 1
+            prefs[Keys.LAST_APP_OPEN_AT_MILLIS] = nowMillis
         }
     }
 }

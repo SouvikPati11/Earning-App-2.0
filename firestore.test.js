@@ -4,6 +4,7 @@ const {
   assertSucceeds,
 } = require("@firebase/rules-unit-testing");
 const { test, before, after, beforeEach } = require("node:test");
+const assert = require("node:assert/strict");
 const fs = require("node:fs");
 
 let testEnv;
@@ -1579,5 +1580,587 @@ test("17. Cancel withdrawal tx_wd_rel pre-read requires matching existing withdr
     })
   );
 });
+
+test("18. Support ticket multi-turn thread, anti-spoof, and v1.0.1 compatibility", async () => {
+  const alice = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bob = testEnv.authenticatedContext(BOB_UID).firestore();
+  const admin = testEnv.authenticatedContext(ADMIN_UID, {
+    email: ADMIN_EMAIL,
+    email_verified: true,
+  }).firestore();
+  const ts = pastDate(10000);
+
+  // Alice creates a v1.0.1-compatible support ticket
+  await assertSucceeds(
+    alice.collection("support_requests").doc("sup_1").set({
+      userId: ALICE_UID,
+      subject: "Payout status check",
+      category: "WITHDRAWAL",
+      message: "Please check my withdrawal status.",
+      status: "OPEN",
+      adminReply: "",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Admin replies with both adminReply scalar and chronological messages array
+  await assertSucceeds(
+    admin.collection("support_requests").doc("sup_1").update({
+      status: "IN_PROGRESS",
+      adminReply: "Checking your UPI payout reference now.",
+      messages: [
+        {
+          id: "m1",
+          senderRole: "ADMIN",
+          senderId: ADMIN_UID,
+          senderName: "Admin",
+          text: "Checking your UPI payout reference now.",
+          createdAtMillis: Date.now() - 2000,
+        },
+      ],
+      lastRepliedBy: ADMIN_UID,
+      lastRepliedAtMillis: Date.now() - 2000,
+      updatedAt: pastDate(2000),
+    })
+  );
+
+  // Alice sends a follow-up message without modifying adminReply or original message
+  await assertSucceeds(
+    alice.collection("support_requests").doc("sup_1").update({
+      status: "OPEN",
+      messages: [
+        {
+          id: "m1",
+          senderRole: "ADMIN",
+          senderId: ADMIN_UID,
+          senderName: "Admin",
+          text: "Checking your UPI payout reference now.",
+          createdAtMillis: Date.now() - 2000,
+        },
+        {
+          id: "m2",
+          senderRole: "USER",
+          senderId: ALICE_UID,
+          senderName: "Alice",
+          text: "Thank you, my UPI is alice@upi.",
+          createdAtMillis: Date.now() - 1000,
+        },
+      ],
+      lastRepliedBy: ALICE_UID,
+      lastRepliedAtMillis: Date.now() - 1000,
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  // Alice cannot forge adminReply or overwrite original message
+  await assertFails(
+    alice.collection("support_requests").doc("sup_1").update({
+      adminReply: "Forged reply",
+      updatedAt: pastDate(500),
+    })
+  );
+  await assertFails(
+    bob.collection("support_requests").doc("sup_1").get()
+  );
+});
+
+test("19. Meta ad non-cashable enforcement, ad_analytics_events, ad_revenue_reports, and user lastActiveAt", async () => {
+  const alice = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bob = testEnv.authenticatedContext(BOB_UID).firestore();
+  const admin = testEnv.authenticatedContext(ADMIN_UID, {
+    email: ADMIN_EMAIL,
+    email_verified: true,
+  }).firestore();
+  const ts = pastDate(10000);
+
+  // User profile supports phone + lastActiveAt updates
+  await assertSucceeds(
+    alice.collection("users").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      displayName: "Alice",
+      phone: "+919999999999",
+      accountStatus: "ACTIVE",
+      ludoWins: 0,
+      ludoMatchesPlayed: 0,
+      totalBcpEarned: 0,
+      createdAt: ts,
+      lastActiveAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // META_AD_REWARD pre-read and non-cashable enforcement
+  const metaTx = `tx_ad_meta_${ALICE_UID}_2026-12-17_abc123`;
+  await assertSucceeds(alice.collection("transactions").doc(metaTx).get());
+  await assertFails(bob.collection("transactions").doc(metaTx).get());
+  await assertFails(
+    alice.collection("transactions").doc(metaTx).set({
+      userId: ALICE_UID,
+      type: "CREDIT",
+      source: "META_AD_REWARD",
+      amount: 10,
+      withdrawableEligible: true,
+      status: "COMPLETED",
+      description: "Ad Reward",
+      idempotencyKey: `ad_meta_${ALICE_UID}_2026-12-17_abc123`,
+      balanceAfter: 10,
+      createdAt: pastDate(1000),
+      updatedAt: pastDate(1000),
+    })
+  );
+  await assertSucceeds(
+    alice.collection("transactions").doc(metaTx).set({
+      userId: ALICE_UID,
+      type: "CREDIT",
+      source: "META_AD_REWARD",
+      amount: 10,
+      withdrawableEligible: false,
+      status: "COMPLETED",
+      description: "Ad Reward",
+      idempotencyKey: `ad_meta_${ALICE_UID}_2026-12-17_abc123`,
+      balanceAfter: 10,
+      createdAt: pastDate(1000),
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  // Analytics event: user can create own event, cannot read/list analytics, admin can read
+  await assertSucceeds(
+    alice.collection("ad_analytics_events").doc("evt_1").set({
+      userId: ALICE_UID,
+      network: "ADMOB",
+      format: "REWARDED",
+      placement: "watch_ad",
+      eventType: "IMPRESSION",
+      countryCode: "IN",
+      dateKey: "2026-12-17",
+      monthKey: "2026-12",
+      createdAt: pastDate(1000),
+    })
+  );
+  await assertFails(alice.collection("ad_analytics_events").get());
+  await assertFails(
+    alice.collection("ad_analytics_events").doc("evt_spoof").set({
+      userId: BOB_UID,
+      network: "ADMOB",
+      format: "REWARDED",
+      placement: "watch_ad",
+      eventType: "IMPRESSION",
+      dateKey: "2026-12-17",
+      monthKey: "2026-12",
+      createdAt: pastDate(1000),
+    })
+  );
+  await assertSucceeds(admin.collection("ad_analytics_events").get());
+
+  // Revenue reports: admin-only CRUD
+  await assertFails(
+    alice.collection("ad_revenue_reports").doc("rep_1").set({
+      dateKey: "2026-12-17",
+      monthKey: "2026-12",
+      network: "ADMOB",
+      placement: "watch_ad",
+      format: "REWARDED",
+      countryCode: "IN",
+      reportedImpressions: 1200,
+      reportedEcpmUsd: 3.45,
+      reportedRevenueUsd: 4.14,
+      sourceLabel: "MANUAL_OR_NETWORK_REPORT",
+      updatedBy: ALICE_UID,
+      updatedAt: pastDate(1000),
+    })
+  );
+  await assertSucceeds(
+    admin.collection("ad_revenue_reports").doc("rep_1").set({
+      dateKey: "2026-12-17",
+      monthKey: "2026-12",
+      network: "ADMOB",
+      placement: "watch_ad",
+      format: "REWARDED",
+      countryCode: "IN",
+      reportedImpressions: 1200,
+      reportedEcpmUsd: 3.45,
+      reportedRevenueUsd: 4.14,
+      sourceLabel: "MANUAL_OR_NETWORK_REPORT",
+      updatedBy: ADMIN_UID,
+      updatedAt: pastDate(1000),
+    })
+  );
+  await assertSucceeds(admin.collection("ad_revenue_reports").get());
+});
+
+test("20. All-BCP withdrawal allocation pre-reads, exact bucket restoration, and tamper resistance", async () => {
+  const alice = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bob = testEnv.authenticatedContext(BOB_UID).firestore();
+  const ts = pastDate(10000);
+  const wdId = `wd_${ALICE_UID}_mix01`;
+  const resTxId = `tx_wd_res_${wdId}`;
+  const relTxId = `tx_wd_rel_${wdId}`;
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("wallets").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      totalBalance: 600,
+      eligibleBalance: 200,
+      nonCashableBalance: 400,
+      pendingReserved: 0,
+      lifetimeEarned: 600,
+      lifetimeWithdrawn: 0,
+      updatedAt: ts,
+    });
+  });
+
+  // Positive: caller-scoped pre-reads on wd_<uid>_* and tx_wd_res_wd_<uid>_* succeed for owner
+  await assertSucceeds(alice.collection("withdrawals").doc(wdId).get());
+  await assertSucceeds(alice.collection("transactions").doc(resTxId).get());
+
+  // Negative: Bob cannot pre-read Alice's withdrawal or reserve tx
+  await assertFails(bob.collection("withdrawals").doc(wdId).get());
+  await assertFails(bob.collection("transactions").doc(resTxId).get());
+
+  // Negative: mismatched split allocation (amountFromEligible + amountFromNonCashable != amountBcp) fails rules
+  await assertFails(
+    alice.collection("withdrawals").doc(wdId).set({
+      userId: ALICE_UID,
+      method: "UPI",
+      amountBcp: 500,
+      feeBcp: 10,
+      netBcp: 490,
+      amountFromEligible: 200,
+      amountFromNonCashable: 200,
+      eligibleBalanceBefore: 200,
+      nonCashableBalanceBefore: 400,
+      exchangeRateAtRequest: 0.1,
+      currencyCode: "INR",
+      estimatedPayoutAmount: 49.0,
+      paymentDetails: "UPI: Alice | alice@upi",
+      status: "REQUESTED",
+      idempotencyKey: `wd_res_${wdId}`,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Positive: atomic withdrawal from mixed buckets (200 eligible + 300 nonCashable = 500 BCP)
+  await assertSucceeds(
+    alice.runTransaction(async (tx) => {
+      const wdRef = alice.collection("withdrawals").doc(wdId);
+      const txRef = alice.collection("transactions").doc(resTxId);
+      const walletRef = alice.collection("wallets").doc(ALICE_UID);
+
+      const existingWd = await tx.get(wdRef);
+      const existingTx = await tx.get(txRef);
+      const walletSnap = await tx.get(walletRef);
+      assert.equal(existingWd.exists, false);
+      assert.equal(existingTx.exists, false);
+
+      const elig = walletSnap.data().eligibleBalance;
+      const nonCash = walletSnap.data().nonCashableBalance;
+      const fromElig = Math.min(elig, 500);
+      const fromNonCash = 500 - fromElig;
+      const newElig = elig - fromElig;
+      const newNonCash = nonCash - fromNonCash;
+      const newTotal = newElig + newNonCash;
+
+      tx.update(walletRef, {
+        totalBalance: newTotal,
+        eligibleBalance: newElig,
+        nonCashableBalance: newNonCash,
+        pendingReserved: 500,
+        updatedAt: pastDate(5000),
+      });
+      tx.set(wdRef, {
+        userId: ALICE_UID,
+        method: "UPI",
+        amountBcp: 500,
+        feeBcp: 10,
+        netBcp: 490,
+        amountFromEligible: fromElig,
+        amountFromNonCashable: fromNonCash,
+        eligibleBalanceBefore: elig,
+        nonCashableBalanceBefore: nonCash,
+        exchangeRateAtRequest: 0.1,
+        currencyCode: "INR",
+        estimatedPayoutAmount: 49.0,
+        paymentDetails: "UPI: Alice | alice@upi",
+        status: "REQUESTED",
+        idempotencyKey: `wd_res_${wdId}`,
+        createdAt: pastDate(5000),
+        updatedAt: pastDate(5000),
+      });
+      tx.set(txRef, {
+        userId: ALICE_UID,
+        type: "WITHDRAWAL_RESERVE",
+        source: "WITHDRAWAL",
+        amount: 500,
+        withdrawableEligible: true,
+        status: "PENDING",
+        description: "Reserved 500 BCP for UPI Instant withdrawal",
+        referenceId: wdId,
+        idempotencyKey: `wd_res_${wdId}`,
+        balanceAfter: newTotal,
+        amountFromEligible: fromElig,
+        amountFromNonCashable: fromNonCash,
+        createdAt: pastDate(5000),
+        updatedAt: pastDate(5000),
+      });
+    })
+  );
+
+  // Positive: atomic cancellation restores exact split (200 eligible, +300 nonCashable -> 400 nonCashable)
+  await assertSucceeds(
+    alice.runTransaction(async (tx) => {
+      const wdRef = alice.collection("withdrawals").doc(wdId);
+      const relRef = alice.collection("transactions").doc(relTxId);
+      const walletRef = alice.collection("wallets").doc(ALICE_UID);
+
+      const wdSnap = await tx.get(wdRef);
+      const relSnap = await tx.get(relRef);
+      const walletSnap = await tx.get(walletRef);
+      assert.equal(relSnap.exists, false);
+
+      const d = wdSnap.data();
+      const newElig = walletSnap.data().eligibleBalance + d.amountFromEligible;
+      const newNonCash = walletSnap.data().nonCashableBalance + d.amountFromNonCashable;
+      const newTotal = newElig + newNonCash;
+
+      tx.update(wdRef, {
+        status: "CANCELLED",
+        updatedAt: pastDate(2000),
+      });
+      tx.update(walletRef, {
+        totalBalance: newTotal,
+        eligibleBalance: newElig,
+        nonCashableBalance: newNonCash,
+        pendingReserved: 0,
+        updatedAt: pastDate(2000),
+      });
+      tx.set(relRef, {
+        userId: ALICE_UID,
+        type: "WITHDRAWAL_RELEASE",
+        source: "WITHDRAWAL",
+        amount: d.amountBcp,
+        withdrawableEligible: d.amountFromEligible > 0,
+        status: "COMPLETED",
+        description: "Released 500 BCP from cancelled withdrawal",
+        referenceId: wdId,
+        idempotencyKey: `wd_rel_${wdId}`,
+        balanceAfter: newTotal,
+        amountFromEligible: d.amountFromEligible,
+        amountFromNonCashable: d.amountFromNonCashable,
+        createdAt: pastDate(2000),
+        updatedAt: pastDate(2000),
+      });
+    })
+  );
+
+  const restoredWallet = (await alice.collection("wallets").doc(ALICE_UID).get()).data();
+  assert.equal(restoredWallet.eligibleBalance, 200);
+  assert.equal(restoredWallet.nonCashableBalance, 400);
+  assert.equal(restoredWallet.totalBalance, 600);
+  assert.equal(restoredWallet.pendingReserved, 0);
+
+  // Negative: cannot transition out of CANCELLED terminal state
+  await assertFails(
+    alice.collection("withdrawals").doc(wdId).update({
+      status: "REQUESTED",
+      updatedAt: pastDate(1000),
+    })
+  );
+});
+
+test("21. Admin approval/payout/rejection/failed transitions, terminal locks, and v1.0.1 legacy compatibility", async () => {
+  const alice = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const admin = testEnv.authenticatedContext(ADMIN_UID, {
+    email: ADMIN_EMAIL,
+    email_verified: true,
+  }).firestore();
+  const ts = pastDate(10000);
+  const wdPayId = `wd_${ALICE_UID}_pay01`;
+  const wdFailId = `wd_${ALICE_UID}_fail01`;
+  const wdLegacyId = "wd_legacy_v101";
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("wallets").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      totalBalance: 100,
+      eligibleBalance: 0,
+      nonCashableBalance: 100,
+      pendingReserved: 1000,
+      lifetimeEarned: 1100,
+      lifetimeWithdrawn: 0,
+      updatedAt: ts,
+    });
+    await db.collection("withdrawals").doc(wdPayId).set({
+      userId: ALICE_UID,
+      method: "UPI",
+      amountBcp: 500,
+      feeBcp: 10,
+      netBcp: 490,
+      amountFromEligible: 300,
+      amountFromNonCashable: 200,
+      eligibleBalanceBefore: 300,
+      nonCashableBalanceBefore: 300,
+      exchangeRateAtRequest: 0.1,
+      currencyCode: "INR",
+      estimatedPayoutAmount: 49.0,
+      paymentDetails: "UPI: Alice | alice@upi",
+      status: "REQUESTED",
+      idempotencyKey: `wd_res_${wdPayId}`,
+      createdAt: ts,
+      updatedAt: ts,
+    });
+    await db.collection("withdrawals").doc(wdFailId).set({
+      userId: ALICE_UID,
+      method: "UPI",
+      amountBcp: 500,
+      feeBcp: 0,
+      netBcp: 500,
+      amountFromEligible: 0,
+      amountFromNonCashable: 500,
+      eligibleBalanceBefore: 0,
+      nonCashableBalanceBefore: 600,
+      exchangeRateAtRequest: 0.1,
+      currencyCode: "INR",
+      estimatedPayoutAmount: 50.0,
+      paymentDetails: "UPI: Alice | alice@upi",
+      status: "APPROVED",
+      idempotencyKey: `wd_res_${wdFailId}`,
+      createdAt: ts,
+      updatedAt: ts,
+    });
+  });
+
+  // Positive: Admin approves wdPayId with approvedAt
+  await assertSucceeds(
+    admin.collection("withdrawals").doc(wdPayId).update({
+      status: "APPROVED",
+      adminNote: "Approved for payout",
+      approvedAt: pastDate(4000),
+      updatedAt: pastDate(4000),
+    })
+  );
+
+  // Negative: Duplicate APPROVED -> APPROVED transition blocked by rules
+  await assertFails(
+    admin.collection("withdrawals").doc(wdPayId).update({
+      status: "APPROVED",
+      adminNote: "Duplicate approve",
+      approvedAt: pastDate(3000),
+      updatedAt: pastDate(3000),
+    })
+  );
+
+  // Negative: Non-admin cannot forge PAID status or tamper with allocation fields
+  await assertFails(
+    alice.collection("withdrawals").doc(wdPayId).update({
+      status: "PAID",
+      updatedAt: pastDate(2500),
+    })
+  );
+  await assertFails(
+    admin.collection("withdrawals").doc(wdPayId).update({
+      amountFromEligible: 500,
+      amountFromNonCashable: 0,
+      status: "PAID",
+      paymentReference: "UTR998877",
+      paidAt: pastDate(2000),
+      updatedAt: pastDate(2000),
+    })
+  );
+
+  // Positive: Admin marks wdPayId as PAID
+  await assertSucceeds(
+    admin.collection("withdrawals").doc(wdPayId).update({
+      status: "PAID",
+      paymentReference: "UTR998877",
+      paidAt: pastDate(2000),
+      updatedAt: pastDate(2000),
+    })
+  );
+
+  // Negative: Terminal PAID status cannot be altered or reverted
+  await assertFails(
+    admin.collection("withdrawals").doc(wdPayId).update({
+      status: "REJECTED",
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  // Positive: Admin transitions wdFailId -> FAILED + restores exact nonCashableBalance and blocks subsequent transitions
+  await assertSucceeds(
+    admin.runTransaction(async (tx) => {
+      const wdRef = admin.collection("withdrawals").doc(wdFailId);
+      const relRef = admin.collection("transactions").doc(`tx_wd_rel_${wdFailId}`);
+      const walletRef = admin.collection("wallets").doc(ALICE_UID);
+
+      const wdSnap = await tx.get(wdRef);
+      const walletSnap = await tx.get(walletRef);
+      const d = wdSnap.data();
+      const newElig = walletSnap.data().eligibleBalance + d.amountFromEligible;
+      const newNonCash = walletSnap.data().nonCashableBalance + d.amountFromNonCashable;
+      const newTotal = newElig + newNonCash;
+
+      tx.update(wdRef, {
+        status: "FAILED",
+        adminNote: "Bank rejected UPI handle",
+        updatedAt: pastDate(2000),
+      });
+      tx.update(walletRef, {
+        totalBalance: newTotal,
+        eligibleBalance: newElig,
+        nonCashableBalance: newNonCash,
+        pendingReserved: walletSnap.data().pendingReserved - d.amountBcp,
+        updatedAt: pastDate(2000),
+      });
+      tx.set(relRef, {
+        userId: ALICE_UID,
+        type: "WITHDRAWAL_RELEASE",
+        source: "WITHDRAWAL",
+        amount: d.amountBcp,
+        withdrawableEligible: d.amountFromEligible > 0,
+        status: "COMPLETED",
+        description: "Withdrawal FAILED: funds released",
+        referenceId: wdFailId,
+        idempotencyKey: `wd_rel_${wdFailId}`,
+        balanceAfter: newTotal,
+        amountFromEligible: d.amountFromEligible,
+        amountFromNonCashable: d.amountFromNonCashable,
+        createdAt: pastDate(2000),
+        updatedAt: pastDate(2000),
+      });
+    })
+  );
+  await assertFails(
+    admin.collection("withdrawals").doc(wdFailId).update({
+      status: "PAID",
+      paymentReference: "UTR000",
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  // Positive: Legacy v1.0.1 withdrawal creation without new allocation fields remains valid
+  await assertSucceeds(
+    alice.collection("withdrawals").doc(wdLegacyId).set({
+      userId: ALICE_UID,
+      method: "UPI",
+      amountBcp: 100,
+      feeBcp: 2,
+      netBcp: 98,
+      exchangeRateAtRequest: 0.1,
+      currencyCode: "INR",
+      estimatedPayoutAmount: 9.8,
+      paymentDetails: "UPI: Alice | alice@upi",
+      status: "REQUESTED",
+      idempotencyKey: `wd_res_${wdLegacyId}`,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+});
+
 
 

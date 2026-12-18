@@ -1,7 +1,10 @@
 package com.example.domain
 
 import com.example.data.model.AccountStatus
+import com.example.data.model.AdAnalyticsEvent
+import com.example.data.model.AdAnalyticsEventType
 import com.example.data.model.AdClaimRecord
+import com.example.data.model.AdRevenueReportEntry
 import com.example.data.model.BcpWallet
 import com.example.data.model.SubmissionStatus
 import com.example.data.model.SupportRequest
@@ -13,6 +16,7 @@ import com.example.data.model.WalletTransaction
 import com.example.data.model.WithdrawalRequest
 import com.example.data.model.WithdrawalStatus
 import java.util.Calendar
+import java.util.Locale
 import java.util.TimeZone
 
 enum class AdminDateFilter(val label: String, val subtitle: String) {
@@ -65,6 +69,7 @@ object AdminStatsCalculator {
     private val AD_REWARD_SOURCES = setOf(
         TransactionSource.ADMOB_REWARD.name,
         TransactionSource.UNITY_AD_REWARD.name,
+        TransactionSource.META_AD_REWARD.name,
         TransactionSource.WINNER_AD_BONUS.name
     )
 
@@ -244,6 +249,118 @@ object AdminStatsCalculator {
             pendingTasks = filteredSubmissions.count { it.status == SubmissionStatus.PENDING.name },
             totalRewardAdsWatched = rewardedAdsWatched,
             totalRewardAdsBcp = rewardedAdsBcp
+        )
+    }
+}
+
+data class AdAnalyticsGroupRow(
+    val key: String,
+    val requests: Int = 0,
+    val loads: Int = 0,
+    val impressions: Int = 0,
+    val completions: Int = 0,
+    val failures: Int = 0
+) {
+    val fillRatePercent: Double
+        get() = if (requests <= 0) 0.0 else (loads.toDouble() / requests.toDouble()) * 100.0
+    val showRatePercent: Double
+        get() = if (loads <= 0) 0.0 else (impressions.toDouble() / loads.toDouble()) * 100.0
+    val completionRatePercent: Double
+        get() = if (impressions <= 0) 0.0 else (completions.toDouble() / impressions.toDouble()) * 100.0
+    val failureRatePercent: Double
+        get() = if (requests <= 0) 0.0 else (failures.toDouble() / requests.toDouble()) * 100.0
+}
+
+data class AdAnalyticsSummary(
+    val totalRequests: Int = 0,
+    val totalLoads: Int = 0,
+    val totalImpressions: Int = 0,
+    val totalCompletions: Int = 0,
+    val totalFailures: Int = 0,
+    val fillRatePercent: Double = 0.0,
+    val showRatePercent: Double = 0.0,
+    val completionRatePercent: Double = 0.0,
+    val failureRatePercent: Double = 0.0,
+    val byNetwork: List<AdAnalyticsGroupRow> = emptyList(),
+    val byFormat: List<AdAnalyticsGroupRow> = emptyList(),
+    val byPlacement: List<AdAnalyticsGroupRow> = emptyList(),
+    val byCountry: List<AdAnalyticsGroupRow> = emptyList()
+)
+
+data class AdReportedRevenueSummary(
+    val totalReportedImpressions: Long = 0L,
+    val totalReportedRevenueUsd: Double = 0.0,
+    val weightedAverageEcpmUsd: Double = 0.0,
+    val entryCount: Int = 0
+)
+
+object AdAnalyticsCalculator {
+    fun compute(
+        filter: AdminDateFilter,
+        events: List<AdAnalyticsEvent>,
+        nowMillis: Long = System.currentTimeMillis(),
+        timeZone: TimeZone = TimeZone.getDefault()
+    ): AdAnalyticsSummary {
+        val range = AdminStatsCalculator.dateRangeFor(filter, nowMillis, timeZone)
+        val filtered = if (filter == AdminDateFilter.LIFETIME) {
+            events
+        } else {
+            events.filter { range.contains(it.createdAt?.toDate()?.time) }
+        }
+
+        val req = filtered.count { it.eventType == AdAnalyticsEventType.REQUEST.name }
+        val load = filtered.count { it.eventType == AdAnalyticsEventType.LOAD.name }
+        val imp = filtered.count { it.eventType == AdAnalyticsEventType.IMPRESSION.name }
+        val comp = filtered.count { it.eventType == AdAnalyticsEventType.COMPLETE.name }
+        val fail = filtered.count { it.eventType == AdAnalyticsEventType.FAILURE.name }
+
+        fun groupByKey(selector: (AdAnalyticsEvent) -> String): List<AdAnalyticsGroupRow> {
+            return filtered
+                .groupBy { selector(it).ifBlank { "UNKNOWN" } }
+                .map { (k, list) ->
+                    AdAnalyticsGroupRow(
+                        key = k,
+                        requests = list.count { it.eventType == AdAnalyticsEventType.REQUEST.name },
+                        loads = list.count { it.eventType == AdAnalyticsEventType.LOAD.name },
+                        impressions = list.count { it.eventType == AdAnalyticsEventType.IMPRESSION.name },
+                        completions = list.count { it.eventType == AdAnalyticsEventType.COMPLETE.name },
+                        failures = list.count { it.eventType == AdAnalyticsEventType.FAILURE.name }
+                    )
+                }
+                .sortedByDescending { it.requests + it.impressions }
+        }
+
+        return AdAnalyticsSummary(
+            totalRequests = req,
+            totalLoads = load,
+            totalImpressions = imp,
+            totalCompletions = comp,
+            totalFailures = fail,
+            fillRatePercent = if (req <= 0) 0.0 else (load.toDouble() / req.toDouble()) * 100.0,
+            showRatePercent = if (load <= 0) 0.0 else (imp.toDouble() / load.toDouble()) * 100.0,
+            completionRatePercent = if (imp <= 0) 0.0 else (comp.toDouble() / imp.toDouble()) * 100.0,
+            failureRatePercent = if (req <= 0) 0.0 else (fail.toDouble() / req.toDouble()) * 100.0,
+            byNetwork = groupByKey { it.network.uppercase(Locale.US) },
+            byFormat = groupByKey { it.format.uppercase(Locale.US) },
+            byPlacement = groupByKey { it.placement.lowercase(Locale.US) },
+            byCountry = groupByKey { it.countryCode.ifBlank { "UNKNOWN" }.uppercase(Locale.US) }
+        )
+    }
+
+    fun summarizeReportedRevenue(entries: List<AdRevenueReportEntry>): AdReportedRevenueSummary {
+        if (entries.isEmpty()) return AdReportedRevenueSummary()
+        val totalImp = entries.sumOf { it.reportedImpressions.coerceAtLeast(0L) }
+        val totalRev = entries.sumOf { it.reportedRevenueUsd.coerceAtLeast(0.0) }
+        val avgEcpm = if (totalImp > 0L) {
+            (totalRev / totalImp.toDouble()) * 1000.0
+        } else {
+            entries.map { it.reportedEcpmUsd }.filter { it >= 0.0 }.average().takeIf { !it.isNaN() } ?: 0.0
+        }
+        return AdReportedRevenueSummary(
+            totalReportedImpressions = totalImp,
+            totalReportedRevenueUsd = totalRev,
+            weightedAverageEcpmUsd = avgEcpm,
+            entryCount = entries.size
         )
     }
 }

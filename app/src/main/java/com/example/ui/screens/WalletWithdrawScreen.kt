@@ -92,7 +92,8 @@ import com.example.ui.components.Tactile3dButton
 import com.example.ui.components.formatBcp
 import com.example.ui.components.formatStatusLabel
 import com.example.ui.components.formatTimestamp
-import com.example.ui.components.formatTransactionSource
+import com.example.ui.components.formatUserTransactionSource
+import com.example.ui.components.sanitizeUserTransactionDescription
 import com.example.ui.theme.BrandBlueSkirt
 import com.example.ui.theme.CoralDanger
 import com.example.ui.theme.EmeraldPrimary
@@ -250,14 +251,14 @@ fun WalletWithdrawScreen(
                                 Arena3dIconBadge(
                                     icon = txIcon,
                                     accent = txAccent,
-                                    contentDescription = formatTransactionSource(tx.source),
+                                    contentDescription = formatUserTransactionSource(tx.source),
                                     size = 42.dp,
                                     iconSize = 20.dp
                                 )
                                 Spacer(Modifier.width(12.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = tx.description.ifBlank { formatTransactionSource(tx.source) },
+                                        text = sanitizeUserTransactionDescription(tx.description, tx.source),
                                         style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.SemiBold,
                                         color = MaterialTheme.colorScheme.onSurface,
@@ -266,7 +267,7 @@ fun WalletWithdrawScreen(
                                     )
                                     Spacer(Modifier.height(3.dp))
                                     Text(
-                                        text = "${formatTransactionSource(tx.source)} • ${formatTimestamp(tx.createdAt)}",
+                                        text = "${formatUserTransactionSource(tx.source)} • ${formatTimestamp(tx.createdAt)}",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,

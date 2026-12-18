@@ -9,11 +9,13 @@ import android.util.Log
 import android.view.Gravity
 import android.view.ViewGroup
 import android.widget.FrameLayout
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -22,8 +24,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.example.data.model.AdAnalyticsEventType
+import com.example.data.model.AdFormatType
 import com.example.data.model.AdMobSettingsPayload
 import com.example.data.model.AdNetworkType
+import com.example.data.repository.AdAnalyticsRepository
+import com.example.domain.AdsWaterfallPolicy
 import com.google.android.gms.ads.AdListener
 import com.google.android.gms.ads.AdRequest
 import com.google.android.gms.ads.AdSize
@@ -44,6 +50,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import java.lang.ref.WeakReference
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -60,15 +67,23 @@ sealed interface AdShowPhase {
 }
 
 /**
- * Unified Mediation Manager supporting Google AdMob and Unity Ads side-by-side
- * across Banner, Interstitial, and Rewarded placements controlled remotely by Admin.
+ * Multi-network Ads Manager supporting Unity Ads (4.22.0), Google AdMob (23.6.0),
+ * and Meta Audience Network (6.22.1) as independent SDK integrations with Admin-controlled
+ * priority waterfall, per-screen placement gates, cooldowns, exponential retry backoff,
+ * and accurate analytics event tracking.
  */
 class UnifiedAdsManager(
     private val context: Context,
-    val adMobManager: AdMobManager
+    val adMobManager: AdMobManager,
+    private val adAnalyticsRepository: AdAnalyticsRepository? = null
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    val metaAdapter = MetaAudienceNetworkAdapter(context) { network, format, placement, eventType, unitId, errCode, errMsg ->
+        recordAnalytics(network, format, placement, eventType, unitId, errCode, errMsg)
+    }
+
     private val _unityRewardedReady = MutableStateFlow(false)
     private val _unityInterstitialReady = MutableStateFlow(false)
     private val _unityInitStarted = AtomicBoolean(false)
@@ -79,14 +94,26 @@ class UnifiedAdsManager(
     private var lastUnityRewardedPlacement: String = ""
     private var lastUnityInterstitialPlacement: String = ""
     private var lastPreloadKey: String = ""
+    private var lastInterstitialShownAtMs: Long = 0L
+
     private val pendingUnityCallbacks = mutableListOf<() -> Unit>()
     private var pendingUnityShow: PendingUnityRewardedShow? = null
     private var pendingUnityShowTimeout: Runnable? = null
 
+    private val _networkHealth = MutableStateFlow<Map<AdNetworkType, String>>(
+        mapOf(
+            AdNetworkType.UNITY to "Idle",
+            AdNetworkType.ADMOB to "Idle",
+            AdNetworkType.META to "Idle"
+        )
+    )
+    val networkHealth: StateFlow<Map<AdNetworkType, String>> = _networkHealth.asStateFlow()
+
     private data class PendingUnityRewardedShow(
-        val activityRef: java.lang.ref.WeakReference<Activity>,
+        val activityRef: WeakReference<Activity>,
         val userId: String,
         val placement: String,
+        val placementTag: String,
         val requestedTestMode: Boolean,
         val onEarnedReward: (network: AdNetworkType, resolvedUnitId: String, claimId: String) -> Unit,
         val onDismissedWithoutReward: () -> Unit,
@@ -94,7 +121,7 @@ class UnifiedAdsManager(
     )
 
     @Volatile
-    private var activeRewardedNetwork: AdNetworkType = AdNetworkType.ADMOB
+    private var activeRewardedNetwork: AdNetworkType = AdNetworkType.UNITY
 
     private val _rewardedState = MutableStateFlow<AdLoadState>(AdLoadState.Idle)
     val rewardedState: StateFlow<AdLoadState> = _rewardedState.asStateFlow()
@@ -105,11 +132,56 @@ class UnifiedAdsManager(
     init {
         scope.launch {
             adMobManager.rewardedState.collect { state ->
+                updateHealthFromLoadState(AdNetworkType.ADMOB, state)
                 if (activeRewardedNetwork == AdNetworkType.ADMOB) {
                     _rewardedState.value = state
                 }
             }
         }
+        scope.launch {
+            metaAdapter.rewardedState.collect { state ->
+                updateHealthFromLoadState(AdNetworkType.META, state)
+                if (activeRewardedNetwork == AdNetworkType.META) {
+                    _rewardedState.value = state
+                }
+            }
+        }
+    }
+
+    private fun updateHealthFromLoadState(network: AdNetworkType, state: AdLoadState) {
+        val statusText = when (state) {
+            AdLoadState.Idle -> "Idle"
+            AdLoadState.Loading -> "Loading"
+            AdLoadState.Ready -> "Ready"
+            is AdLoadState.Failed -> "Failed: ${state.reason.take(48)}"
+        }
+        setNetworkHealth(network, statusText)
+    }
+
+    private fun setNetworkHealth(network: AdNetworkType, status: String) {
+        _networkHealth.value = _networkHealth.value.toMutableMap().apply {
+            put(network, status)
+        }
+    }
+
+    fun recordAnalytics(
+        network: AdNetworkType,
+        format: AdFormatType,
+        placement: String,
+        eventType: AdAnalyticsEventType,
+        unitId: String = "",
+        errorCode: String = "",
+        errorMessage: String = ""
+    ) {
+        adAnalyticsRepository?.logEvent(
+            network = network,
+            format = format,
+            placement = placement,
+            eventType = eventType,
+            unitId = unitId,
+            errorCode = errorCode,
+            errorMessage = errorMessage
+        )
     }
 
     private fun runOnMain(block: () -> Unit) {
@@ -139,6 +211,7 @@ class UnifiedAdsManager(
 
     fun cancelPendingRewardedShow() {
         adMobManager.cancelPendingRewardedShow()
+        metaAdapter.cancelPendingShow()
         runOnMain {
             pendingUnityShowTimeout?.let { mainHandler.removeCallbacks(it) }
             pendingUnityShowTimeout = null
@@ -168,6 +241,7 @@ class UnifiedAdsManager(
             Log.w(TAG, msg)
             _unityRewardedReady.value = false
             _unityInterstitialReady.value = false
+            setNetworkHealth(AdNetworkType.UNITY, "Mode Conflict")
             runOnMain {
                 if (activeRewardedNetwork == AdNetworkType.UNITY) {
                     _rewardedState.value = AdLoadState.Failed(msg)
@@ -229,6 +303,7 @@ class UnifiedAdsManager(
                             initializedUnityGameId = null
                             synchronized(pendingUnityCallbacks) { pendingUnityCallbacks.clear() }
                             val detail = message ?: error?.name ?: "Unity init failed"
+                            setNetworkHealth(AdNetworkType.UNITY, "Init Failed: $detail")
                             if (activeRewardedNetwork == AdNetworkType.UNITY) {
                                 _rewardedState.value = AdLoadState.Failed(detail)
                             }
@@ -243,111 +318,185 @@ class UnifiedAdsManager(
             initializedUnityTestMode = null
             initializedUnityGameId = null
             synchronized(pendingUnityCallbacks) { pendingUnityCallbacks.clear() }
+            setNetworkHealth(AdNetworkType.UNITY, "Init Error")
             failPendingUnityShow("Unity Ads init error: ${e.message}")
             Log.w(TAG, "Unity Ads init exception: ${e.message}")
         }
     }
 
-    fun preloadConfiguredAds(settings: AdMobSettingsPayload) {
+    fun preloadConfiguredAds(
+        settings: AdMobSettingsPayload,
+        userRemoveAdsUnlocked: Boolean = false
+    ) {
         if (!settings.adsEnabled) {
             cancelPendingRewardedShow()
             adMobManager.clearCachedAds()
+            metaAdapter.clearCachedAds()
             clearUnityPendingAndReady()
             _rewardedState.value = AdLoadState.Idle
+            setNetworkHealth(AdNetworkType.UNITY, "Disabled")
+            setNetworkHealth(AdNetworkType.ADMOB, "Disabled")
+            setNetworkHealth(AdNetworkType.META, "Disabled")
             return
         }
-        val mode = settings.effectiveAdMode()
-        val network = mode.network
-        val testMode = mode.testMode
+
         val preloadKey = listOf(
-            mode.name,
+            settings.activeAdMode,
+            settings.unityEnabled,
+            settings.unityTestMode,
             settings.unityGameId,
             settings.unityRewardedPlacement,
             settings.unityInterstitialPlacement,
+            settings.admobEnabled,
+            settings.admobTestMode,
             settings.rewardedUnitId,
-            settings.interstitialUnitId
+            settings.interstitialUnitId,
+            settings.metaEnabled,
+            settings.metaTestMode,
+            settings.metaPlacementRewarded,
+            settings.metaPlacementInterstitial,
+            settings.rewardedEnabled,
+            settings.interstitialEnabled,
+            settings.priorityOrder.joinToString(","),
+            userRemoveAdsUnlocked
         ).joinToString("|")
         val configChanged = lastPreloadKey != preloadKey
         lastPreloadKey = preloadKey
-        activeRewardedNetwork = network
 
-        when (network) {
-            AdNetworkType.UNITY -> {
-                adMobManager.clearCachedAds()
-                if (hasUnityModeConflict(settings.unityGameId, testMode)) {
-                    clearUnityPendingAndReady()
-                    _rewardedState.value = AdLoadState.Failed(unityModeConflictMessage(testMode))
-                    return
-                }
-                ensureUnityInitialized(
-                    gameId = settings.unityGameId,
-                    testMode = testMode,
-                    onInitialized = {
-                        loadUnityRewarded(settings.unityRewardedPlacement, forceReload = configChanged)
-                        loadUnityInterstitial(settings.unityInterstitialPlacement, forceReload = configChanged)
-                    },
-                    onConflict = { msg -> _rewardedState.value = AdLoadState.Failed(msg) }
-                )
-            }
+        val order = settings.resolvedPriorityOrder()
+        activeRewardedNetwork = order.firstOrNull { settings.isNetworkEnabled(it) } ?: settings.effectiveAdMode().network
 
-            AdNetworkType.ADMOB -> {
+        if (settings.unityEnabled) {
+            val unityTest = settings.isNetworkTestMode(AdNetworkType.UNITY)
+            if (hasUnityModeConflict(settings.unityGameId, unityTest)) {
                 clearUnityPendingAndReady()
-                adMobManager.loadRewardedAd(
-                    configuredUnitId = settings.rewardedUnitId,
-                    forceReload = configChanged,
-                    useTestIds = testMode
-                )
-                _rewardedState.value = adMobManager.rewardedState.value
-                adMobManager.loadInterstitialAd(
-                    configuredUnitId = settings.interstitialUnitId,
-                    useTestIds = testMode
-                )
-            }
-        }
-    }
-
-    fun loadRewardedAd(settings: AdMobSettingsPayload, forceReload: Boolean = false) {
-        val mode = settings.effectiveAdMode()
-        val network = mode.network
-        val testMode = mode.testMode
-        activeRewardedNetwork = network
-        when (network) {
-            AdNetworkType.UNITY -> {
-                adMobManager.clearCachedAds()
-                if (hasUnityModeConflict(settings.unityGameId, testMode)) {
-                    val msg = unityModeConflictMessage(testMode)
-                    clearUnityPendingAndReady()
-                    _rewardedState.value = AdLoadState.Failed(msg)
-                    failPendingUnityShow(msg)
-                    return
-                }
-                val placement = settings.unityRewardedPlacement.trim().ifBlank { DEFAULT_UNITY_REWARDED_PLACEMENT }
-                val changed = lastUnityRewardedPlacement != placement || lastUnityTestMode != testMode
-                if (!forceReload && !changed && _unityRewardedReady.value) {
-                    _rewardedState.value = AdLoadState.Ready
-                    return
-                }
-                _rewardedState.value = AdLoadState.Loading
+                setNetworkHealth(AdNetworkType.UNITY, "Mode Conflict")
+            } else {
                 ensureUnityInitialized(
                     gameId = settings.unityGameId,
-                    testMode = testMode,
+                    testMode = unityTest,
                     onInitialized = {
-                        loadUnityRewarded(placement, forceReload = forceReload || changed)
+                        if (settings.rewardedEnabled && settings.isCashRewardPolicyApproved(AdNetworkType.UNITY)) {
+                            loadUnityRewarded(settings.unityRewardedPlacement, forceReload = configChanged)
+                        }
+                        if (settings.interstitialEnabled && !userRemoveAdsUnlocked) {
+                            loadUnityInterstitial(settings.unityInterstitialPlacement, forceReload = configChanged)
+                        }
                     },
                     onConflict = { msg ->
-                        _rewardedState.value = AdLoadState.Failed(msg)
-                        failPendingUnityShow(msg)
+                        setNetworkHealth(AdNetworkType.UNITY, msg.take(40))
+                        if (activeRewardedNetwork == AdNetworkType.UNITY) {
+                            _rewardedState.value = AdLoadState.Failed(msg)
+                        }
                     }
                 )
             }
-            AdNetworkType.ADMOB -> {
-                clearUnityPendingAndReady()
+        } else {
+            clearUnityPendingAndReady()
+            setNetworkHealth(AdNetworkType.UNITY, "Disabled")
+        }
+
+        if (settings.admobEnabled) {
+            val admobTest = settings.isNetworkTestMode(AdNetworkType.ADMOB)
+            if (settings.rewardedEnabled && settings.isCashRewardPolicyApproved(AdNetworkType.ADMOB)) {
                 adMobManager.loadRewardedAd(
                     configuredUnitId = settings.rewardedUnitId,
-                    forceReload = forceReload,
-                    useTestIds = testMode
+                    forceReload = configChanged,
+                    useTestIds = admobTest,
+                    placementTag = "preload"
                 )
-                _rewardedState.value = adMobManager.rewardedState.value
+            }
+            if (settings.interstitialEnabled && !userRemoveAdsUnlocked) {
+                adMobManager.loadInterstitialAd(
+                    configuredUnitId = settings.interstitialUnitId,
+                    useTestIds = admobTest,
+                    placementTag = "preload"
+                )
+            }
+        } else {
+            adMobManager.clearCachedAds()
+            setNetworkHealth(AdNetworkType.ADMOB, "Disabled")
+        }
+
+        if (settings.metaEnabled) {
+            val metaTest = settings.isNetworkTestMode(AdNetworkType.META)
+            if (settings.rewardedEnabled &&
+                settings.isCashRewardPolicyApproved(AdNetworkType.META) &&
+                settings.metaPlacementRewarded.isNotBlank()
+            ) {
+                metaAdapter.loadRewardedAd(
+                    placementId = settings.metaPlacementRewarded,
+                    testMode = metaTest,
+                    placementTag = "preload",
+                    forceReload = configChanged
+                )
+            }
+            if (settings.interstitialEnabled && !userRemoveAdsUnlocked && settings.metaPlacementInterstitial.isNotBlank()) {
+                metaAdapter.loadInterstitial(
+                    placementId = settings.metaPlacementInterstitial,
+                    testMode = metaTest,
+                    placementTag = "preload"
+                )
+            }
+        } else {
+            metaAdapter.clearCachedAds()
+            setNetworkHealth(AdNetworkType.META, "Disabled")
+        }
+    }
+
+    fun loadRewardedAd(
+        settings: AdMobSettingsPayload,
+        forceReload: Boolean = false,
+        placementTag: String = "watch_ad",
+        isCashRewardPlacement: Boolean = true
+    ) {
+        if (!settings.adsEnabled || !settings.rewardedEnabled) {
+            _rewardedState.value = AdLoadState.Failed("Rewarded Ads are currently disabled.")
+            return
+        }
+        val candidates = AdsWaterfallPolicy.eligibleNetworksFor(
+            format = AdFormatType.REWARDED,
+            screenKey = placementTag,
+            settings = settings,
+            isCashRewardPlacement = isCashRewardPlacement,
+            userRemoveAdsUnlocked = false
+        )
+        if (candidates.isEmpty()) {
+            _rewardedState.value = AdLoadState.Failed("No ad network enabled, configured, or policy-approved for cash-convertible rewards.")
+            return
+        }
+        activeRewardedNetwork = candidates.first()
+        candidates.forEach { network ->
+            when (network) {
+                AdNetworkType.UNITY -> {
+                    val unityTest = settings.isNetworkTestMode(AdNetworkType.UNITY)
+                    if (!hasUnityModeConflict(settings.unityGameId, unityTest)) {
+                        val placement = settings.unityRewardedPlacement.trim().ifBlank { DEFAULT_UNITY_REWARDED_PLACEMENT }
+                        ensureUnityInitialized(
+                            gameId = settings.unityGameId,
+                            testMode = unityTest,
+                            onInitialized = {
+                                loadUnityRewarded(placement, forceReload = forceReload, placementTag = placementTag)
+                            }
+                        )
+                    }
+                }
+                AdNetworkType.ADMOB -> {
+                    adMobManager.loadRewardedAd(
+                        configuredUnitId = settings.rewardedUnitId,
+                        forceReload = forceReload,
+                        useTestIds = settings.isNetworkTestMode(AdNetworkType.ADMOB),
+                        placementTag = placementTag
+                    )
+                }
+                AdNetworkType.META -> {
+                    metaAdapter.loadRewardedAd(
+                        placementId = settings.metaPlacementRewarded,
+                        testMode = settings.isNetworkTestMode(AdNetworkType.META),
+                        placementTag = placementTag,
+                        forceReload = forceReload
+                    )
+                }
             }
         }
     }
@@ -374,6 +523,7 @@ class UnifiedAdsManager(
             activity = act,
             userId = pending.userId,
             placement = placement,
+            placementTag = pending.placementTag,
             onEarnedReward = pending.onEarnedReward,
             onDismissedWithoutReward = pending.onDismissedWithoutReward,
             onFailedToShow = pending.onFailedToShow
@@ -389,21 +539,35 @@ class UnifiedAdsManager(
         pending.onFailedToShow(message)
     }
 
-    private fun loadUnityRewarded(placementId: String, forceReload: Boolean = false) {
+    private fun loadUnityRewarded(
+        placementId: String,
+        forceReload: Boolean = false,
+        placementTag: String = "watch_ad"
+    ) {
         val placement = placementId.trim().ifBlank { DEFAULT_UNITY_REWARDED_PLACEMENT }
         val placementChanged = lastUnityRewardedPlacement != placement
         if (!forceReload && !placementChanged && _unityRewardedReady.value) {
+            setNetworkHealth(AdNetworkType.UNITY, "Ready")
             if (activeRewardedNetwork == AdNetworkType.UNITY) {
                 _rewardedState.value = AdLoadState.Ready
             }
             consumePendingUnityShow(placement)
             return
         }
+        if (!context.isNetworkAvailable()) {
+            val offline = "No internet connection available for ads."
+            setNetworkHealth(AdNetworkType.UNITY, "Offline")
+            recordAnalytics(AdNetworkType.UNITY, AdFormatType.REWARDED, placementTag, AdAnalyticsEventType.FAILURE, placement, "NO_NET", offline)
+            failPendingUnityShow(offline)
+            return
+        }
         lastUnityRewardedPlacement = placement
         _unityRewardedReady.value = false
+        setNetworkHealth(AdNetworkType.UNITY, "Loading")
         if (activeRewardedNetwork == AdNetworkType.UNITY) {
             _rewardedState.value = AdLoadState.Loading
         }
+        recordAnalytics(AdNetworkType.UNITY, AdFormatType.REWARDED, placementTag, AdAnalyticsEventType.REQUEST, placement)
         UnityAds.load(
             placement,
             object : IUnityAdsLoadListener {
@@ -411,6 +575,8 @@ class UnifiedAdsManager(
                     runOnMain {
                         if (lastUnityRewardedPlacement != placement) return@runOnMain
                         _unityRewardedReady.value = true
+                        setNetworkHealth(AdNetworkType.UNITY, "Ready")
+                        recordAnalytics(AdNetworkType.UNITY, AdFormatType.REWARDED, placementTag, AdAnalyticsEventType.LOAD, placement)
                         if (activeRewardedNetwork == AdNetworkType.UNITY) {
                             _rewardedState.value = AdLoadState.Ready
                         }
@@ -427,6 +593,16 @@ class UnifiedAdsManager(
                         if (lastUnityRewardedPlacement != placement) return@runOnMain
                         _unityRewardedReady.value = false
                         val detail = message ?: error?.name ?: "Unity rewarded load failed"
+                        setNetworkHealth(AdNetworkType.UNITY, "Failed: ${detail.take(40)}")
+                        recordAnalytics(
+                            AdNetworkType.UNITY,
+                            AdFormatType.REWARDED,
+                            placementTag,
+                            AdAnalyticsEventType.FAILURE,
+                            placement,
+                            error?.name.orEmpty(),
+                            detail
+                        )
                         if (activeRewardedNetwork == AdNetworkType.UNITY) {
                             _rewardedState.value = AdLoadState.Failed(detail)
                         }
@@ -437,12 +613,18 @@ class UnifiedAdsManager(
         )
     }
 
-    private fun loadUnityInterstitial(placementId: String, forceReload: Boolean = false) {
+    private fun loadUnityInterstitial(
+        placementId: String,
+        forceReload: Boolean = false,
+        placementTag: String = "interstitial"
+    ) {
         val placement = placementId.trim().ifBlank { DEFAULT_UNITY_INTERSTITIAL_PLACEMENT }
         val changed = lastUnityInterstitialPlacement != placement
         if (!forceReload && !changed && _unityInterstitialReady.value) return
+        if (!context.isNetworkAvailable()) return
         lastUnityInterstitialPlacement = placement
         _unityInterstitialReady.value = false
+        recordAnalytics(AdNetworkType.UNITY, AdFormatType.INTERSTITIAL, placementTag, AdAnalyticsEventType.REQUEST, placement)
         UnityAds.load(
             placement,
             object : IUnityAdsLoadListener {
@@ -450,6 +632,7 @@ class UnifiedAdsManager(
                     runOnMain {
                         if (lastUnityInterstitialPlacement == placement) {
                             _unityInterstitialReady.value = true
+                            recordAnalytics(AdNetworkType.UNITY, AdFormatType.INTERSTITIAL, placementTag, AdAnalyticsEventType.LOAD, placement)
                         }
                     }
                 }
@@ -462,6 +645,15 @@ class UnifiedAdsManager(
                     runOnMain {
                         if (lastUnityInterstitialPlacement == placement) {
                             _unityInterstitialReady.value = false
+                            recordAnalytics(
+                                AdNetworkType.UNITY,
+                                AdFormatType.INTERSTITIAL,
+                                placementTag,
+                                AdAnalyticsEventType.FAILURE,
+                                placement,
+                                error?.name.orEmpty(),
+                                message.orEmpty()
+                            )
                         }
                     }
                 }
@@ -473,86 +665,209 @@ class UnifiedAdsManager(
         activity: Activity,
         userId: String,
         settings: AdMobSettingsPayload,
+        placementTag: String = "watch_ad",
+        isCashRewardPlacement: Boolean = false,
         onEarnedReward: (network: AdNetworkType, resolvedUnitId: String, claimId: String) -> Unit,
         onDismissedWithoutReward: () -> Unit,
         onFailedToShow: (String) -> Unit
     ) {
-        val mode = settings.effectiveAdMode()
-        val network = mode.network
-        val testMode = mode.testMode
-        activeRewardedNetwork = network
-        _adShowPhase.value = AdShowPhase.Loading
-
-        if (network == AdNetworkType.ADMOB) {
-            clearUnityPendingAndReady()
-            adMobManager.showRewardedAd(
-                activity = activity,
-                userId = userId,
-                configuredUnitId = settings.rewardedUnitId,
-                useTestIds = testMode,
-                onEarnedReward = { unitId, claimId ->
-                    _adShowPhase.value = AdShowPhase.Completed
-                    onEarnedReward(AdNetworkType.ADMOB, unitId, claimId)
-                },
-                onDismissedWithoutReward = {
-                    _adShowPhase.value = AdShowPhase.Skipped
-                    onDismissedWithoutReward()
-                },
-                onFailedToShow = { msg ->
-                    _adShowPhase.value = AdShowPhase.Failed(msg)
-                    onFailedToShow(msg)
-                }
-            )
+        if (!context.isNetworkAvailable()) {
+            val msg = "No internet connection available. Connect to internet and retry."
+            _adShowPhase.value = AdShowPhase.Failed(msg)
+            onFailedToShow(msg)
             return
         }
-
-        adMobManager.clearCachedAds()
-        if (hasUnityModeConflict(settings.unityGameId, testMode)) {
-            val msg = unityModeConflictMessage(testMode)
-            _rewardedState.value = AdLoadState.Failed(msg)
+        val networks = AdsWaterfallPolicy.eligibleNetworksFor(
+            format = AdFormatType.REWARDED,
+            screenKey = placementTag,
+            settings = settings,
+            isCashRewardPlacement = isCashRewardPlacement,
+            userRemoveAdsUnlocked = false
+        )
+        if (networks.isEmpty()) {
+            val msg = if (!settings.adsEnabled || !settings.rewardedEnabled) {
+                "Rewarded Ads are currently disabled by Admin."
+            } else {
+                "No ad network is configured or policy-approved for this placement."
+            }
             _adShowPhase.value = AdShowPhase.Failed(msg)
             onFailedToShow(msg)
             return
         }
 
-        val placement = settings.unityRewardedPlacement.trim().ifBlank { DEFAULT_UNITY_REWARDED_PLACEMENT }
-        if (UnityAds.isInitialized &&
-            _unityRewardedReady.value &&
-            lastUnityRewardedPlacement == placement &&
-            initializedUnityTestMode == testMode
-        ) {
-            cancelPendingRewardedShow()
-            presentUnityRewarded(
-                activity = activity,
-                userId = userId,
-                placement = placement,
-                onEarnedReward = onEarnedReward,
-                onDismissedWithoutReward = onDismissedWithoutReward,
-                onFailedToShow = onFailedToShow
-            )
+        _adShowPhase.value = AdShowPhase.Loading
+        tryShowRewardedWaterfall(
+            activity = activity,
+            userId = userId,
+            settings = settings,
+            placementTag = placementTag,
+            networks = networks,
+            index = 0,
+            lastError = null,
+            onEarnedReward = onEarnedReward,
+            onDismissedWithoutReward = onDismissedWithoutReward,
+            onFailedToShow = onFailedToShow
+        )
+    }
+
+    private fun tryShowRewardedWaterfall(
+        activity: Activity,
+        userId: String,
+        settings: AdMobSettingsPayload,
+        placementTag: String,
+        networks: List<AdNetworkType>,
+        index: Int,
+        lastError: String?,
+        onEarnedReward: (network: AdNetworkType, resolvedUnitId: String, claimId: String) -> Unit,
+        onDismissedWithoutReward: () -> Unit,
+        onFailedToShow: (String) -> Unit
+    ) {
+        if (index >= networks.size) {
+            val msg = lastError ?: "No rewarded ad available right now. Please try again in a moment."
+            _adShowPhase.value = AdShowPhase.Failed(msg)
+            onFailedToShow(msg)
+            return
+        }
+        if (activity.isFinishing || activity.isDestroyed) {
+            val msg = "Screen closed before ad could start."
+            _adShowPhase.value = AdShowPhase.Failed(msg)
+            onFailedToShow(msg)
             return
         }
 
-        // Auto-load & wait up to 12s instead of immediately failing
-        runOnMain {
-            pendingUnityShowTimeout?.let { mainHandler.removeCallbacks(it) }
-            pendingUnityShow = PendingUnityRewardedShow(
-                activityRef = java.lang.ref.WeakReference(activity),
-                userId = userId,
-                placement = placement,
-                requestedTestMode = testMode,
-                onEarnedReward = onEarnedReward,
-                onDismissedWithoutReward = onDismissedWithoutReward,
-                onFailedToShow = onFailedToShow
-            )
-            val timeoutRunnable = Runnable {
-                if (pendingUnityShow != null) {
-                    failPendingUnityShow("Unity Rewarded Ad took too long to load. Please retry.")
+        val network = networks[index]
+        activeRewardedNetwork = network
+        val tryNext: (String) -> Unit = { err ->
+            if (settings.fallbackEnabled && index + 1 < networks.size) {
+                val delayMs = if (settings.maxRetryAttempts > 0L) {
+                    AdsWaterfallPolicy.computeBackoffDelayMs(index, settings.retryBaseDelaySeconds).coerceAtMost(2_000L)
+                } else 0L
+                if (delayMs > 0L) {
+                    mainHandler.postDelayed({
+                        tryShowRewardedWaterfall(
+                            activity = activity,
+                            userId = userId,
+                            settings = settings,
+                            placementTag = placementTag,
+                            networks = networks,
+                            index = index + 1,
+                            lastError = err,
+                            onEarnedReward = onEarnedReward,
+                            onDismissedWithoutReward = onDismissedWithoutReward,
+                            onFailedToShow = onFailedToShow
+                        )
+                    }, delayMs)
+                } else {
+                    tryShowRewardedWaterfall(
+                        activity = activity,
+                        userId = userId,
+                        settings = settings,
+                        placementTag = placementTag,
+                        networks = networks,
+                        index = index + 1,
+                        lastError = err,
+                        onEarnedReward = onEarnedReward,
+                        onDismissedWithoutReward = onDismissedWithoutReward,
+                        onFailedToShow = onFailedToShow
+                    )
+                }
+            } else {
+                _adShowPhase.value = AdShowPhase.Failed(err)
+                onFailedToShow(err)
+            }
+        }
+
+        when (network) {
+            AdNetworkType.ADMOB -> {
+                adMobManager.showRewardedAd(
+                    activity = activity,
+                    userId = userId,
+                    configuredUnitId = settings.rewardedUnitId,
+                    useTestIds = settings.isNetworkTestMode(AdNetworkType.ADMOB),
+                    placementTag = placementTag,
+                    onEarnedReward = { unitId, claimId ->
+                        _adShowPhase.value = AdShowPhase.Completed
+                        onEarnedReward(AdNetworkType.ADMOB, unitId, claimId)
+                    },
+                    onDismissedWithoutReward = {
+                        _adShowPhase.value = AdShowPhase.Skipped
+                        onDismissedWithoutReward()
+                    },
+                    onFailedToShow = tryNext
+                )
+            }
+
+            AdNetworkType.META -> {
+                metaAdapter.showRewardedAd(
+                    activity = activity,
+                    userId = userId,
+                    placementId = settings.metaPlacementRewarded,
+                    testMode = settings.isNetworkTestMode(AdNetworkType.META),
+                    placementTag = placementTag,
+                    onEarnedReward = { unitId, claimId ->
+                        _adShowPhase.value = AdShowPhase.Completed
+                        onEarnedReward(AdNetworkType.META, unitId, claimId)
+                    },
+                    onDismissedWithoutReward = {
+                        _adShowPhase.value = AdShowPhase.Skipped
+                        onDismissedWithoutReward()
+                    },
+                    onFailedToShow = tryNext
+                )
+            }
+
+            AdNetworkType.UNITY -> {
+                val testMode = settings.isNetworkTestMode(AdNetworkType.UNITY)
+                if (hasUnityModeConflict(settings.unityGameId, testMode)) {
+                    tryNext(unityModeConflictMessage(testMode))
+                    return
+                }
+                val placement = settings.unityRewardedPlacement.trim().ifBlank { DEFAULT_UNITY_REWARDED_PLACEMENT }
+                if (UnityAds.isInitialized &&
+                    _unityRewardedReady.value &&
+                    lastUnityRewardedPlacement == placement &&
+                    initializedUnityTestMode == testMode
+                ) {
+                    presentUnityRewarded(
+                        activity = activity,
+                        userId = userId,
+                        placement = placement,
+                        placementTag = placementTag,
+                        onEarnedReward = onEarnedReward,
+                        onDismissedWithoutReward = onDismissedWithoutReward,
+                        onFailedToShow = tryNext
+                    )
+                    return
+                }
+                runOnMain {
+                    pendingUnityShowTimeout?.let { mainHandler.removeCallbacks(it) }
+                    pendingUnityShow = PendingUnityRewardedShow(
+                        activityRef = WeakReference(activity),
+                        userId = userId,
+                        placement = placement,
+                        placementTag = placementTag,
+                        requestedTestMode = testMode,
+                        onEarnedReward = onEarnedReward,
+                        onDismissedWithoutReward = onDismissedWithoutReward,
+                        onFailedToShow = tryNext
+                    )
+                    val timeoutRunnable = Runnable {
+                        if (pendingUnityShow != null) {
+                            failPendingUnityShow("Unity Rewarded Ad timed out.")
+                        }
+                    }
+                    pendingUnityShowTimeout = timeoutRunnable
+                    mainHandler.postDelayed(timeoutRunnable, 10_000L)
+                    ensureUnityInitialized(
+                        gameId = settings.unityGameId,
+                        testMode = testMode,
+                        onInitialized = {
+                            loadUnityRewarded(placement, forceReload = true, placementTag = placementTag)
+                        },
+                        onConflict = { conflict -> failPendingUnityShow(conflict) }
+                    )
                 }
             }
-            pendingUnityShowTimeout = timeoutRunnable
-            mainHandler.postDelayed(timeoutRunnable, 12_000L)
-            loadRewardedAd(settings, forceReload = true)
         }
     }
 
@@ -560,6 +875,7 @@ class UnifiedAdsManager(
         activity: Activity,
         userId: String,
         placement: String,
+        placementTag: String,
         onEarnedReward: (network: AdNetworkType, resolvedUnitId: String, claimId: String) -> Unit,
         onDismissedWithoutReward: () -> Unit,
         onFailedToShow: (String) -> Unit
@@ -586,14 +902,25 @@ class UnifiedAdsManager(
                     runOnMain {
                         _unityRewardedReady.value = false
                         val errText = message ?: error?.name ?: "Unity ad failed to show."
-                        _adShowPhase.value = AdShowPhase.Failed(errText)
-                        loadUnityRewarded(placement, forceReload = true)
+                        recordAnalytics(
+                            AdNetworkType.UNITY,
+                            AdFormatType.REWARDED,
+                            placementTag,
+                            AdAnalyticsEventType.FAILURE,
+                            placement,
+                            error?.name.orEmpty(),
+                            errText
+                        )
+                        loadUnityRewarded(placement, forceReload = true, placementTag = placementTag)
                         onFailedToShow(errText)
                     }
                 }
 
                 override fun onUnityAdsShowStart(id: String?) {
-                    runOnMain { _adShowPhase.value = AdShowPhase.Playing }
+                    runOnMain {
+                        _adShowPhase.value = AdShowPhase.Playing
+                        recordAnalytics(AdNetworkType.UNITY, AdFormatType.REWARDED, placementTag, AdAnalyticsEventType.IMPRESSION, placement)
+                    }
                 }
 
                 override fun onUnityAdsShowClick(id: String?) {}
@@ -604,10 +931,11 @@ class UnifiedAdsManager(
                 ) {
                     runOnMain {
                         _unityRewardedReady.value = false
-                        loadUnityRewarded(placement, forceReload = true)
+                        loadUnityRewarded(placement, forceReload = true, placementTag = placementTag)
                         if (state == UnityAds.UnityAdsShowCompletionState.COMPLETED &&
                             completedGuard.compareAndSet(false, true)
                         ) {
+                            recordAnalytics(AdNetworkType.UNITY, AdFormatType.REWARDED, placementTag, AdAnalyticsEventType.COMPLETE, placement)
                             _adShowPhase.value = AdShowPhase.Completed
                             onEarnedReward(AdNetworkType.UNITY, placement, claimId)
                         } else {
@@ -624,71 +952,129 @@ class UnifiedAdsManager(
         activity: Activity,
         settings: AdMobSettingsPayload,
         placementEnabled: Boolean = settings.interstitialEnabled,
+        placementTag: String = "interstitial",
+        userRemoveAdsUnlocked: Boolean = false,
         onClosed: () -> Unit = {}
     ) {
-        val closedGuard = java.util.concurrent.atomic.AtomicBoolean(false)
+        val closedGuard = AtomicBoolean(false)
         val notifyClosed: () -> Unit = {
             if (closedGuard.compareAndSet(false, true)) {
                 runOnMain { onClosed() }
             }
         }
-        if (!settings.adsEnabled || !placementEnabled) {
+        if (!placementEnabled || !context.isNetworkAvailable()) {
             notifyClosed()
             return
         }
-        val mode = settings.effectiveAdMode()
-        val testMode = mode.testMode
-        when (mode.network) {
-            AdNetworkType.ADMOB -> adMobManager.showInterstitialIfReady(
-                activity = activity,
-                configuredUnitId = settings.interstitialUnitId,
-                useTestIds = testMode,
-                onClosed = notifyClosed
-            )
-            AdNetworkType.UNITY -> {
-                if (hasUnityModeConflict(settings.unityGameId, testMode)) {
-                    notifyClosed()
-                    return
-                }
-                val placement = settings.unityInterstitialPlacement.trim().ifBlank { DEFAULT_UNITY_INTERSTITIAL_PLACEMENT }
-                if (!UnityAds.isInitialized ||
-                    !_unityInterstitialReady.value ||
-                    lastUnityInterstitialPlacement != placement ||
-                    initializedUnityTestMode != testMode
-                ) {
-                    ensureUnityInitialized(
-                        gameId = settings.unityGameId,
-                        testMode = testMode,
-                        onInitialized = { loadUnityInterstitial(placement, forceReload = true) }
-                    )
-                    notifyClosed()
-                    return
-                }
-                UnityAds.show(
-                    activity,
-                    placement,
-                    UnityAdsShowOptions(),
-                    object : IUnityAdsShowListener {
-                        override fun onUnityAdsShowFailure(id: String?, error: UnityAds.UnityAdsShowError?, message: String?) {
-                            runOnMain {
-                                _unityInterstitialReady.value = false
-                                loadUnityInterstitial(placement, forceReload = true)
-                                notifyClosed()
-                            }
-                        }
-                        override fun onUnityAdsShowStart(id: String?) {}
-                        override fun onUnityAdsShowClick(id: String?) {}
-                        override fun onUnityAdsShowComplete(id: String?, state: UnityAds.UnityAdsShowCompletionState?) {
-                            runOnMain {
-                                _unityInterstitialReady.value = false
-                                loadUnityInterstitial(placement, forceReload = true)
-                                notifyClosed()
-                            }
-                        }
+        val now = System.currentTimeMillis()
+        val cooldownMs = settings.interstitialCooldownSeconds.coerceAtLeast(0L) * 1000L
+        if (cooldownMs > 0L && lastInterstitialShownAtMs > 0L && (now - lastInterstitialShownAtMs) < cooldownMs) {
+            notifyClosed()
+            return
+        }
+
+        val candidates = AdsWaterfallPolicy.eligibleNetworksFor(
+            format = AdFormatType.INTERSTITIAL,
+            screenKey = placementTag,
+            settings = settings,
+            isCashRewardPlacement = false,
+            userRemoveAdsUnlocked = userRemoveAdsUnlocked
+        )
+        if (candidates.isEmpty()) {
+            notifyClosed()
+            return
+        }
+
+        for (network in candidates) {
+            when (network) {
+                AdNetworkType.ADMOB -> {
+                    val admobTest = settings.isNetworkTestMode(AdNetworkType.ADMOB)
+                    if (adMobManager.hasInterstitialReady(settings.interstitialUnitId, admobTest)) {
+                        lastInterstitialShownAtMs = now
+                        adMobManager.showInterstitialIfReady(
+                            activity = activity,
+                            configuredUnitId = settings.interstitialUnitId,
+                            useTestIds = admobTest,
+                            placementTag = placementTag,
+                            onClosed = notifyClosed
+                        )
+                        return
+                    } else {
+                        adMobManager.loadInterstitialAd(settings.interstitialUnitId, admobTest, placementTag)
                     }
-                )
+                }
+                AdNetworkType.META -> {
+                    val metaTest = settings.isNetworkTestMode(AdNetworkType.META)
+                    val metaUnit = settings.metaPlacementInterstitial.trim()
+                    if (metaAdapter.isInterstitialReady(metaUnit)) {
+                        lastInterstitialShownAtMs = now
+                        val shown = metaAdapter.showInterstitialIfReady(
+                            placementId = metaUnit,
+                            testMode = metaTest,
+                            placementTag = placementTag,
+                            onClosed = notifyClosed
+                        )
+                        if (shown) return
+                    } else if (metaUnit.isNotBlank()) {
+                        metaAdapter.loadInterstitial(metaUnit, metaTest, placementTag)
+                    }
+                }
+                AdNetworkType.UNITY -> {
+                    val unityTest = settings.isNetworkTestMode(AdNetworkType.UNITY)
+                    val placement = settings.unityInterstitialPlacement.trim().ifBlank { DEFAULT_UNITY_INTERSTITIAL_PLACEMENT }
+                    if (!hasUnityModeConflict(settings.unityGameId, unityTest) &&
+                        UnityAds.isInitialized &&
+                        _unityInterstitialReady.value &&
+                        lastUnityInterstitialPlacement == placement &&
+                        initializedUnityTestMode == unityTest
+                    ) {
+                        lastInterstitialShownAtMs = now
+                        UnityAds.show(
+                            activity,
+                            placement,
+                            UnityAdsShowOptions(),
+                            object : IUnityAdsShowListener {
+                                override fun onUnityAdsShowFailure(id: String?, error: UnityAds.UnityAdsShowError?, message: String?) {
+                                    runOnMain {
+                                        _unityInterstitialReady.value = false
+                                        recordAnalytics(
+                                            AdNetworkType.UNITY,
+                                            AdFormatType.INTERSTITIAL,
+                                            placementTag,
+                                            AdAnalyticsEventType.FAILURE,
+                                            placement,
+                                            error?.name.orEmpty(),
+                                            message.orEmpty()
+                                        )
+                                        loadUnityInterstitial(placement, forceReload = true, placementTag = placementTag)
+                                        notifyClosed()
+                                    }
+                                }
+                                override fun onUnityAdsShowStart(id: String?) {
+                                    recordAnalytics(AdNetworkType.UNITY, AdFormatType.INTERSTITIAL, placementTag, AdAnalyticsEventType.IMPRESSION, placement)
+                                }
+                                override fun onUnityAdsShowClick(id: String?) {}
+                                override fun onUnityAdsShowComplete(id: String?, state: UnityAds.UnityAdsShowCompletionState?) {
+                                    runOnMain {
+                                        _unityInterstitialReady.value = false
+                                        loadUnityInterstitial(placement, forceReload = true, placementTag = placementTag)
+                                        notifyClosed()
+                                    }
+                                }
+                            }
+                        )
+                        return
+                    } else if (!hasUnityModeConflict(settings.unityGameId, unityTest)) {
+                        ensureUnityInitialized(
+                            gameId = settings.unityGameId,
+                            testMode = unityTest,
+                            onInitialized = { loadUnityInterstitial(placement, forceReload = true, placementTag = placementTag) }
+                        )
+                    }
+                }
             }
         }
+        notifyClosed()
     }
 
     companion object {
@@ -707,63 +1093,52 @@ tailrec fun Context.findActivity(): Activity? = when (this) {
 }
 
 /**
- * Lifecycle-safe single Banner Ad slot supporting both Google AdMob and Unity Ads.
- * Uses a real 56dp container height during load so native AdView/BannerView always
- * receives valid >= 320x50dp bounds, destroys old instances cleanly, and collapses visually on failure.
+ * Lifecycle-safe multi-network Banner Ad slot supporting Google AdMob, Unity Ads,
+ * and Meta Audience Network with automatic waterfall fallback if the primary fails.
  */
 @Composable
 fun ArenaBannerAdSlot(
     settings: AdMobSettingsPayload,
     unifiedAdsManager: UnifiedAdsManager,
     placementTag: String,
+    userRemoveAdsUnlocked: Boolean = false,
     modifier: Modifier = Modifier
 ) {
-    if (!settings.adsEnabled || !settings.bannerEnabled) return
-
-    val context = LocalContext.current
-    val activity = remember(context) { context.findActivity() }
-    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
-    val mode = settings.effectiveAdMode()
-    val network = mode.network
-    val testMode = mode.testMode
-    val admobUnit = remember(settings.bannerUnitId, testMode) {
-        unifiedAdsManager.adMobManager.resolveBannerUnitId(
-            configuredId = settings.bannerUnitId,
-            useTestIds = testMode
+    val eligibleNetworks = remember(settings, placementTag, userRemoveAdsUnlocked) {
+        AdsWaterfallPolicy.eligibleNetworksFor(
+            format = AdFormatType.BANNER,
+            screenKey = placementTag,
+            settings = settings,
+            isCashRewardPlacement = false,
+            userRemoveAdsUnlocked = userRemoveAdsUnlocked
         )
     }
-    val unityPlacement = remember(settings.unityBannerPlacement) {
-        settings.unityBannerPlacement.trim().ifBlank { UnifiedAdsManager.DEFAULT_UNITY_BANNER_PLACEMENT }
-    }
-    val unityGameId = remember(settings.unityGameId) {
-        settings.unityGameId.trim().ifBlank { UnifiedAdsManager.DEFAULT_UNITY_GAME_ID }
-    }
+    if (eligibleNetworks.isEmpty()) return
 
-    if (network == AdNetworkType.ADMOB && admobUnit.isBlank()) {
-        Log.w("ArenaBannerAdSlot", "AdMob Real Banner Unit ID not configured ($placementTag)")
-        return
-    }
-    if (network == AdNetworkType.UNITY && unifiedAdsManager.hasUnityModeConflict(unityGameId, testMode)) {
-        Log.w("ArenaBannerAdSlot", "Unity mode conflict prevents banner load ($placementTag, mode=${mode.name})")
-        return
-    }
+    val context = LocalContext.current
+    if (!context.isNetworkAvailable()) return
 
-    var bannerLoaded by remember(
-        placementTag, mode, admobUnit, unityPlacement, unityGameId,
-        settings.adsEnabled, settings.bannerEnabled
-    ) {
-        mutableStateOf(false)
-    }
-    var bannerFailed by remember(
-        placementTag, mode, admobUnit, unityPlacement, unityGameId,
-        settings.adsEnabled, settings.bannerEnabled
-    ) {
-        mutableStateOf(false)
+    val activity = remember(context) { context.findActivity() }
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+
+    var attemptIndex by remember(placementTag, eligibleNetworks) { mutableIntStateOf(0) }
+    val activeNetwork = eligibleNetworks.getOrNull(attemptIndex) ?: return
+
+    var bannerLoaded by remember(placementTag, activeNetwork, settings) { mutableStateOf(false) }
+    var bannerFailed by remember(placementTag, activeNetwork, settings) { mutableStateOf(false) }
+
+    val advanceOrCollapse: () -> Unit = {
+        if (attemptIndex + 1 < eligibleNetworks.size) {
+            attemptIndex += 1
+        } else {
+            bannerLoaded = false
+            bannerFailed = true
+        }
     }
 
     val containerHeight = if (bannerFailed && !bannerLoaded) 0.dp else 56.dp
 
-    androidx.compose.foundation.layout.BoxWithConstraints(
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
             .height(containerHeight),
@@ -773,185 +1148,219 @@ fun ArenaBannerAdSlot(
         val admobBannerSize = remember(widthDp) {
             AdSize.getCurrentOrientationAnchoredAdaptiveBannerAdSize(context, widthDp)
         }
+        val admobTest = settings.isNetworkTestMode(AdNetworkType.ADMOB)
+        val admobUnit = remember(settings.bannerUnitId, admobTest) {
+            unifiedAdsManager.adMobManager.resolveBannerUnitId(settings.bannerUnitId, admobTest)
+        }
+        val unityTest = settings.isNetworkTestMode(AdNetworkType.UNITY)
+        val unityPlacement = remember(settings.unityBannerPlacement) {
+            settings.unityBannerPlacement.trim().ifBlank { UnifiedAdsManager.DEFAULT_UNITY_BANNER_PLACEMENT }
+        }
+        val unityGameId = remember(settings.unityGameId) {
+            settings.unityGameId.trim().ifBlank { UnifiedAdsManager.DEFAULT_UNITY_GAME_ID }
+        }
+        val metaTest = settings.isNetworkTestMode(AdNetworkType.META)
+        val metaUnit = remember(settings.metaPlacementBanner) { settings.metaPlacementBanner.trim() }
 
-        val admobContainer = remember(placementTag, mode, admobUnit, widthDp) {
-            if (network == AdNetworkType.ADMOB) FrameLayout(context) else null
+        val hostContainer = remember(placementTag, activeNetwork, admobUnit, unityPlacement, metaUnit, widthDp) {
+            FrameLayout(context)
         }
-        val unityContainer = remember(placementTag, mode, unityPlacement, unityGameId) {
-            if (network == AdNetworkType.UNITY) FrameLayout(context) else null
-        }
-        var activeAdView by remember(placementTag, mode, admobUnit, widthDp) {
-            mutableStateOf<AdView?>(null)
-        }
-        var unityBannerView by remember(placementTag, mode, unityPlacement, unityGameId) {
-            mutableStateOf<BannerView?>(null)
-        }
+        var activeAdMobView by remember(placementTag, activeNetwork, widthDp) { mutableStateOf<AdView?>(null) }
+        var activeUnityView by remember(placementTag, activeNetwork) { mutableStateOf<BannerView?>(null) }
+        var activeMetaView by remember(placementTag, activeNetwork) { mutableStateOf<com.facebook.ads.AdView?>(null) }
 
-        DisposableEffect(lifecycleOwner, activeAdView) {
+        DisposableEffect(lifecycleOwner, activeAdMobView) {
             val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
                 when (event) {
-                    androidx.lifecycle.Lifecycle.Event.ON_RESUME -> activeAdView?.resume()
-                    androidx.lifecycle.Lifecycle.Event.ON_PAUSE -> activeAdView?.pause()
+                    androidx.lifecycle.Lifecycle.Event.ON_RESUME -> activeAdMobView?.resume()
+                    androidx.lifecycle.Lifecycle.Event.ON_PAUSE -> activeAdMobView?.pause()
                     else -> Unit
                 }
             }
             lifecycleOwner.lifecycle.addObserver(observer)
-            onDispose {
-                lifecycleOwner.lifecycle.removeObserver(observer)
-            }
+            onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
         }
 
-        DisposableEffect(
-            placementTag, mode, admobContainer, admobUnit, admobBannerSize,
-            unityContainer, unityPlacement, unityGameId
-        ) {
+        DisposableEffect(placementTag, activeNetwork, admobUnit, admobBannerSize, unityPlacement, unityGameId, metaUnit) {
             bannerLoaded = false
             bannerFailed = false
             var disposed = false
-            var localAdView: AdView? = null
 
-            if (network == AdNetworkType.ADMOB && admobContainer != null) {
-                val adView = AdView(context).apply {
-                    setAdSize(admobBannerSize)
-                    adUnitId = admobUnit
-                    adListener = object : AdListener() {
-                        override fun onAdLoaded() {
-                            if (disposed) return
-                            bannerLoaded = true
-                            bannerFailed = false
-                        }
-
-                        override fun onAdFailedToLoad(error: LoadAdError) {
-                            if (disposed) return
-                            Log.w("ArenaBannerAdSlot", "AdMob banner failed ($placementTag, $admobUnit): ${error.message}")
-                            bannerLoaded = false
-                            bannerFailed = true
-                        }
-                    }
-                }
-                localAdView = adView
-                activeAdView = adView
-                admobContainer.removeAllViews()
-                admobContainer.addView(
-                    adView,
-                    FrameLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT,
-                        Gravity.CENTER
-                    )
-                )
-                admobContainer.post {
-                    if (!disposed) {
-                        adView.loadAd(AdRequest.Builder().build())
-                        adView.resume()
-                    }
-                }
-            } else if (network == AdNetworkType.UNITY && activity != null && unityContainer != null) {
-                unifiedAdsManager.ensureUnityInitialized(
-                    gameId = unityGameId,
-                    testMode = testMode,
-                    onInitialized = {
-                    if (disposed) return@ensureUnityInitialized
-                    activity.runOnUiThread {
-                        if (disposed) return@runOnUiThread
-                        unityBannerView?.let { prev ->
-                            prev.listener = null
-                            (prev.parent as? ViewGroup)?.removeView(prev)
-                            prev.destroy()
-                        }
-                        val banner = BannerView(activity, unityPlacement, UnityBannerSize(320, 50)).apply {
-                            listener = object : BannerView.IListener {
-                                override fun onBannerLoaded(view: BannerView) {
-                                    activity.runOnUiThread {
-                                        if (!disposed) {
-                                            bannerLoaded = true
-                                            bannerFailed = false
-                                        }
-                                    }
-                                }
-
-                                override fun onBannerShown(view: BannerView) {}
-                                override fun onBannerClick(view: BannerView) {}
-                                override fun onBannerFailedToLoad(view: BannerView, errorInfo: BannerErrorInfo) {
-                                    Log.w("ArenaBannerAdSlot", "Unity banner failed ($placementTag): ${errorInfo.errorMessage}")
-                                    activity.runOnUiThread {
-                                        if (!disposed) {
-                                            bannerLoaded = false
-                                            bannerFailed = true
-                                        }
-                                    }
-                                }
-
-                                override fun onBannerLeftApplication(view: BannerView) {}
-                            }
-                        }
-                        unityBannerView = banner
-                        unityContainer.removeAllViews()
-                        unityContainer.addView(
-                            banner,
-                            FrameLayout.LayoutParams(
-                                ViewGroup.LayoutParams.WRAP_CONTENT,
-                                ViewGroup.LayoutParams.WRAP_CONTENT,
-                                Gravity.CENTER
-                            )
+            when (activeNetwork) {
+                AdNetworkType.ADMOB -> {
+                    if (admobUnit.isBlank()) {
+                        advanceOrCollapse()
+                    } else {
+                        unifiedAdsManager.recordAnalytics(
+                            AdNetworkType.ADMOB, AdFormatType.BANNER, placementTag, AdAnalyticsEventType.REQUEST, admobUnit
                         )
-                        unityContainer.post {
-                            if (!disposed) banner.load()
+                        val adView = AdView(context).apply {
+                            setAdSize(admobBannerSize)
+                            adUnitId = admobUnit
+                            adListener = object : AdListener() {
+                                override fun onAdLoaded() {
+                                    if (disposed) return
+                                    bannerLoaded = true
+                                    bannerFailed = false
+                                    unifiedAdsManager.recordAnalytics(
+                                        AdNetworkType.ADMOB, AdFormatType.BANNER, placementTag, AdAnalyticsEventType.LOAD, admobUnit
+                                    )
+                                }
+
+                                override fun onAdImpression() {
+                                    if (disposed) return
+                                    unifiedAdsManager.recordAnalytics(
+                                        AdNetworkType.ADMOB, AdFormatType.BANNER, placementTag, AdAnalyticsEventType.IMPRESSION, admobUnit
+                                    )
+                                }
+
+                                override fun onAdFailedToLoad(error: LoadAdError) {
+                                    if (disposed) return
+                                    unifiedAdsManager.recordAnalytics(
+                                        AdNetworkType.ADMOB, AdFormatType.BANNER, placementTag, AdAnalyticsEventType.FAILURE,
+                                        admobUnit, error.code.toString(), error.message
+                                    )
+                                    advanceOrCollapse()
+                                }
+                            }
                         }
-                    }
-                },
-                    onConflict = {
-                        activity.runOnUiThread {
+                        activeAdMobView = adView
+                        hostContainer.removeAllViews()
+                        hostContainer.addView(
+                            adView,
+                            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER)
+                        )
+                        hostContainer.post {
                             if (!disposed) {
-                                bannerLoaded = false
-                                bannerFailed = true
+                                adView.loadAd(AdRequest.Builder().build())
+                                adView.resume()
                             }
                         }
                     }
-                )
+                }
+
+                AdNetworkType.UNITY -> {
+                    if (activity == null || unifiedAdsManager.hasUnityModeConflict(unityGameId, unityTest)) {
+                        advanceOrCollapse()
+                    } else {
+                        unifiedAdsManager.ensureUnityInitialized(
+                            gameId = unityGameId,
+                            testMode = unityTest,
+                            onInitialized = {
+                                if (disposed) return@ensureUnityInitialized
+                                activity.runOnUiThread {
+                                    if (disposed) return@runOnUiThread
+                                    unifiedAdsManager.recordAnalytics(
+                                        AdNetworkType.UNITY, AdFormatType.BANNER, placementTag, AdAnalyticsEventType.REQUEST, unityPlacement
+                                    )
+                                    val banner = BannerView(activity, unityPlacement, UnityBannerSize(320, 50)).apply {
+                                        listener = object : BannerView.IListener {
+                                            override fun onBannerLoaded(view: BannerView) {
+                                                activity.runOnUiThread {
+                                                    if (!disposed) {
+                                                        bannerLoaded = true
+                                                        bannerFailed = false
+                                                        unifiedAdsManager.recordAnalytics(
+                                                            AdNetworkType.UNITY, AdFormatType.BANNER, placementTag, AdAnalyticsEventType.LOAD, unityPlacement
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            override fun onBannerShown(view: BannerView) {
+                                                unifiedAdsManager.recordAnalytics(
+                                                    AdNetworkType.UNITY, AdFormatType.BANNER, placementTag, AdAnalyticsEventType.IMPRESSION, unityPlacement
+                                                )
+                                            }
+                                            override fun onBannerClick(view: BannerView) {}
+                                            override fun onBannerFailedToLoad(view: BannerView, errorInfo: BannerErrorInfo) {
+                                                activity.runOnUiThread {
+                                                    if (!disposed) {
+                                                        unifiedAdsManager.recordAnalytics(
+                                                            AdNetworkType.UNITY, AdFormatType.BANNER, placementTag, AdAnalyticsEventType.FAILURE,
+                                                            unityPlacement, errorInfo.errorCode.name, errorInfo.errorMessage
+                                                        )
+                                                        advanceOrCollapse()
+                                                    }
+                                                }
+                                            }
+                                            override fun onBannerLeftApplication(view: BannerView) {}
+                                        }
+                                    }
+                                    activeUnityView = banner
+                                    hostContainer.removeAllViews()
+                                    hostContainer.addView(
+                                        banner,
+                                        FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER)
+                                    )
+                                    hostContainer.post { if (!disposed) banner.load() }
+                                }
+                            },
+                            onConflict = {
+                                activity.runOnUiThread { if (!disposed) advanceOrCollapse() }
+                            }
+                        )
+                    }
+                }
+
+                AdNetworkType.META -> {
+                    val metaBanner = unifiedAdsManager.metaAdapter.createBannerAdView(
+                        placementId = metaUnit,
+                        testMode = metaTest,
+                        placementTag = placementTag,
+                        onLoaded = {
+                            if (!disposed) {
+                                bannerLoaded = true
+                                bannerFailed = false
+                            }
+                        },
+                        onFailed = {
+                            if (!disposed) {
+                                advanceOrCollapse()
+                            }
+                        }
+                    )
+                    if (metaBanner == null) {
+                        advanceOrCollapse()
+                    } else {
+                        activeMetaView = metaBanner
+                        hostContainer.removeAllViews()
+                        hostContainer.addView(
+                            metaBanner,
+                            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER)
+                        )
+                    }
+                }
             }
 
             onDispose {
                 disposed = true
-                localAdView?.let { view ->
-                    view.adListener = object : AdListener() {}
-                    view.pause()
-                    (view.parent as? ViewGroup)?.removeView(view)
-                    view.destroy()
+                activeAdMobView?.let { v ->
+                    v.adListener = object : AdListener() {}
+                    v.pause()
+                    (v.parent as? ViewGroup)?.removeView(v)
+                    v.destroy()
                 }
-                activeAdView = null
-                admobContainer?.removeAllViews()
-                unityBannerView?.let { uView ->
-                    uView.listener = null
-                    (uView.parent as? ViewGroup)?.removeView(uView)
-                    uView.destroy()
+                activeAdMobView = null
+                activeUnityView?.let { u ->
+                    u.listener = null
+                    (u.parent as? ViewGroup)?.removeView(u)
+                    u.destroy()
                 }
-                unityContainer?.removeAllViews()
-                unityBannerView = null
+                activeUnityView = null
+                activeMetaView?.let { m ->
+                    (m.parent as? ViewGroup)?.removeView(m)
+                    m.destroy()
+                }
+                activeMetaView = null
+                hostContainer.removeAllViews()
             }
         }
 
-        when (network) {
-            AdNetworkType.ADMOB -> {
-                if (admobContainer != null) {
-                    AndroidView(
-                        factory = { admobContainer },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(containerHeight)
-                    )
-                }
-            }
-            AdNetworkType.UNITY -> {
-                if (unityContainer != null) {
-                    AndroidView(
-                        factory = { unityContainer },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(containerHeight)
-                    )
-                }
-            }
-        }
+        AndroidView(
+            factory = { hostContainer },
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(containerHeight)
+        )
     }
 }

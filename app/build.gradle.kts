@@ -113,8 +113,8 @@ android {
     applicationId = "com.aistudio.bcparena.qzkmvx"
     minSdk = 24
     targetSdk = 36
-    versionCode = 2
-    versionName = "1.0.1"
+    versionCode = 3
+    versionName = "1.1.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     buildConfigField("String", "BACKEND_BASE_URL", toJavaStringLiteral(resolveBackendBaseUrl()))
@@ -230,6 +230,8 @@ dependencies {
   implementation(libs.firebase.appcheck.debug)
   implementation(libs.play.services.ads)
   implementation(libs.unity.ads)
+  implementation(libs.meta.audience.network)
+  implementation(libs.play.review.ktx)
   implementation(libs.installreferrer)
   implementation(libs.kotlinx.serialization.json)
   implementation(libs.kotlinx.coroutines.android)

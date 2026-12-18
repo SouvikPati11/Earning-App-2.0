@@ -82,7 +82,9 @@ class AuthRepository(
                     "ludoWins" to 0L,
                     "ludoMatchesPlayed" to 0L,
                     "totalBcpEarned" to 0L,
+                    "phone" to (user.phoneNumber ?: "").take(24),
                     "createdAt" to FieldValue.serverTimestamp(),
+                    "lastActiveAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 ).filterValues { it is String && it.isNotEmpty() || it !is String }
 
@@ -127,8 +129,11 @@ class AuthRepository(
                 db.runBatch { batch ->
                     val updateMap = mutableMapOf<String, Any>(
                         "displayName" to displayName.take(80),
+                        "lastActiveAt" to FieldValue.serverTimestamp(),
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
+                    val phoneStr = (user.phoneNumber ?: "").trim()
+                    if (phoneStr.isNotEmpty()) updateMap["phone"] = phoneStr.take(24)
                     if (email.isNotBlank()) updateMap["email"] = email.take(200)
                     if (photoUrl.isNotBlank()) updateMap["photoUrl"] = photoUrl.take(500)
                     batch.update(userRef, updateMap)

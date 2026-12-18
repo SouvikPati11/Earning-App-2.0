@@ -94,7 +94,9 @@ fun formatTransactionSource(source: String): String = when (source.uppercase(Loc
     "SCRATCH_CARD" -> "Scratch Card"
     "SPIN_WHEEL" -> "Spin Wheel"
     "TASK_REWARD" -> "Task Reward"
-    "ADMOB_REWARD", "UNITY_AD_REWARD" -> "Video Ad Reward"
+    "ADMOB_REWARD" -> "AdMob Video Reward"
+    "UNITY_AD_REWARD" -> "Unity Video Reward"
+    "META_AD_REWARD" -> "Meta Video Reward"
     "WINNER_AD_BONUS" -> "Winner Ad Bonus"
     "WITHDRAWAL" -> "Withdrawal"
     "LUDO_MATCH" -> "Ludo Contest"
@@ -108,6 +110,28 @@ fun formatTransactionSource(source: String): String = when (source.uppercase(Loc
         .filter { it.isNotBlank() }
         .joinToString(" ") { it.replaceFirstChar { ch -> ch.uppercaseChar() } }
         .ifBlank { "Wallet Activity" }
+}
+
+private val AD_NETWORK_MASK_REGEX = Regex(
+    pattern = "\\b(google\\s+admob|admob|unity\\s+ads?|meta\\s+audience\\s+network|facebook\\s+ads?|facebook|meta)\\b",
+    option = RegexOption.IGNORE_CASE
+)
+
+fun formatUserTransactionSource(source: String): String = when (source.uppercase(Locale.US)) {
+    "ADMOB_REWARD", "UNITY_AD_REWARD", "META_AD_REWARD" -> "Ad Reward"
+    "WINNER_AD_BONUS" -> "Bonus Ad Reward"
+    else -> formatTransactionSource(source)
+}
+
+fun sanitizeUserTransactionDescription(description: String, source: String): String {
+    val raw = description.trim()
+    if (raw.isBlank()) return formatUserTransactionSource(source)
+    val stripped = AD_NETWORK_MASK_REGEX.replace(raw, "")
+        .replace(Regex("\\(\\s*\\)"), "")
+        .replace(Regex("\\s{2,}"), " ")
+        .replace(Regex("\\s+([•-])\\s*([•-])\\s+"), " $1 ")
+        .trim()
+    return stripped.ifBlank { formatUserTransactionSource(source) }
 }
 
 fun formatStatusLabel(status: String): String =

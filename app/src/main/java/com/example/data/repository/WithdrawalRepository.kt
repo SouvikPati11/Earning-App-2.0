@@ -64,7 +64,8 @@ class WithdrawalRepository(
         settings: WithdrawalSettingsPayload,
         methodRule: PaymentMethodRule,
         amountBcp: Long,
-        paymentDetails: String
+        paymentDetails: String,
+        idempotencyKey: String? = null
     ): Result<WithdrawalRequest> {
         when (settings.systemStatusEnum()) {
             WithdrawalSystemStatus.HOLD ->
@@ -97,39 +98,55 @@ class WithdrawalRepository(
         val netBcp = breakdown.netBcp
         val estimatedPayout = breakdown.finalPayable.coerceAtLeast(0.01)
 
-        val wdId = "wd_${UUID.randomUUID().toString().replace("-", "").take(16)}"
-        val idempotencyKey = "wd_res_$wdId"
+        val cleanCallerKey = idempotencyKey?.trim()?.replace(Regex("[^a-zA-Z0-9_\\-]"), "_")?.take(40).orEmpty()
+        val wdId = if (cleanCallerKey.isNotEmpty()) {
+            if (cleanCallerKey.startsWith("wd_${uid}_")) cleanCallerKey else "wd_${uid}_$cleanCallerKey"
+        } else {
+            "wd_${uid}_${UUID.randomUUID().toString().replace("-", "").take(12)}"
+        }
+        val txIdemKey = "wd_res_$wdId"
         val walletRef = db.collection("wallets").document(uid)
         val wdRef = db.collection("withdrawals").document(wdId)
-        val txRef = db.collection("transactions").document("tx_$idempotencyKey")
+        val txRef = db.collection("transactions").document("tx_$txIdemKey")
 
         return try {
+            var allocatedFromEligible = 0L
+            var allocatedFromNonCashable = 0L
+            var eligibleSnapshot = 0L
+            var nonCashableSnapshot = 0L
+
             db.runTransaction { tx ->
+                // All reads strictly before any writes
+                val existingWdSnap = tx.get(wdRef)
+                val existingTxSnap = tx.get(txRef)
                 val walletSnap = tx.get(walletRef)
+
+                if (existingWdSnap.exists() || existingTxSnap.exists()) {
+                    throw IllegalStateException("Duplicate withdrawal request blocked.")
+                }
+
                 val eligible = walletSnap.getLong("eligibleBalance") ?: 0L
                 val nonCashable = walletSnap.getLong("nonCashableBalance") ?: 0L
                 val pending = walletSnap.getLong("pendingReserved") ?: 0L
-                val totalAvailable = eligible + nonCashable
 
-                if (totalAvailable < amountBcp) {
-                    throw IllegalStateException(
-                        "Insufficient BCP balance. Available: $totalAvailable BCP."
-                    )
-                }
+                val allocation = WithdrawalPolicy.allocateWithdrawal(
+                    eligibleBalance = eligible,
+                    nonCashableBalance = nonCashable,
+                    amountBcp = amountBcp
+                ).getOrThrow()
 
-                val fromEligible = minOf(eligible, amountBcp)
-                val fromNonCashable = amountBcp - fromEligible
-                val newEligible = eligible - fromEligible
-                val newNonCashable = nonCashable - fromNonCashable
-                val newTotal = newEligible + newNonCashable
+                allocatedFromEligible = allocation.fromEligible
+                allocatedFromNonCashable = allocation.fromNonCashable
+                eligibleSnapshot = eligible
+                nonCashableSnapshot = nonCashable
                 val newPending = pending + amountBcp
 
                 tx.update(
                     walletRef,
                     mapOf(
-                        "totalBalance" to newTotal,
-                        "eligibleBalance" to newEligible,
-                        "nonCashableBalance" to newNonCashable,
+                        "totalBalance" to allocation.newTotal,
+                        "eligibleBalance" to allocation.newEligible,
+                        "nonCashableBalance" to allocation.newNonCashable,
                         "pendingReserved" to newPending,
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
@@ -143,12 +160,16 @@ class WithdrawalRepository(
                         "amountBcp" to amountBcp,
                         "feeBcp" to feeBcp,
                         "netBcp" to netBcp,
+                        "amountFromEligible" to allocation.fromEligible,
+                        "amountFromNonCashable" to allocation.fromNonCashable,
+                        "eligibleBalanceBefore" to eligible,
+                        "nonCashableBalanceBefore" to nonCashable,
                         "exchangeRateAtRequest" to methodRule.exchangeRatePerBcp,
                         "currencyCode" to methodRule.currencyCode,
                         "estimatedPayoutAmount" to estimatedPayout,
                         "paymentDetails" to trimmedDetails,
                         "status" to WithdrawalStatus.REQUESTED.name,
-                        "idempotencyKey" to idempotencyKey,
+                        "idempotencyKey" to txIdemKey,
                         "createdAt" to FieldValue.serverTimestamp(),
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
@@ -165,8 +186,10 @@ class WithdrawalRepository(
                         "status" to TransactionStatus.PENDING.name,
                         "description" to "Reserved $amountBcp BCP for ${methodRule.displayName} withdrawal",
                         "referenceId" to wdId,
-                        "idempotencyKey" to idempotencyKey,
-                        "balanceAfter" to newTotal,
+                        "idempotencyKey" to txIdemKey,
+                        "balanceAfter" to allocation.newTotal,
+                        "amountFromEligible" to allocation.fromEligible,
+                        "amountFromNonCashable" to allocation.fromNonCashable,
                         "createdAt" to FieldValue.serverTimestamp(),
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
@@ -196,12 +219,16 @@ class WithdrawalRepository(
                     amountBcp = amountBcp,
                     feeBcp = feeBcp,
                     netBcp = netBcp,
+                    amountFromEligible = allocatedFromEligible,
+                    amountFromNonCashable = allocatedFromNonCashable,
+                    eligibleBalanceBefore = eligibleSnapshot,
+                    nonCashableBalanceBefore = nonCashableSnapshot,
                     exchangeRateAtRequest = methodRule.exchangeRatePerBcp,
                     currencyCode = methodRule.currencyCode,
                     estimatedPayoutAmount = estimatedPayout,
                     paymentDetails = trimmedDetails,
                     status = WithdrawalStatus.REQUESTED.name,
-                    idempotencyKey = idempotencyKey
+                    idempotencyKey = txIdemKey
                 )
             )
         } catch (e: CancellationException) {
@@ -223,23 +250,97 @@ class WithdrawalRepository(
         val txRef = db.collection("transactions").document("tx_$releaseKey")
 
         return try {
+            val preCheckSnap = try { wdRef.get().await() } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+            val hasStoredSplit = preCheckSnap?.getLong("amountFromEligible") != null &&
+                preCheckSnap.getLong("amountFromNonCashable") != null
+            val historicalTransactions = if (!hasStoredSplit) {
+                try {
+                    db.collection("transactions")
+                        .whereEqualTo("userId", uid)
+                        .get()
+                        .await()
+                        .toObjects(
+                            com.example.data.model.WalletTransaction::class.java,
+                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                        )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    emptyList()
+                }
+            } else {
+                emptyList()
+            }
+
             db.runTransaction { tx ->
+                // All reads strictly before writes
                 val wdSnap = tx.get(wdRef)
+                val relTxSnap = tx.get(txRef)
+                val walletSnap = tx.get(walletRef)
+
+                if (!wdSnap.exists()) {
+                    throw IllegalStateException("Withdrawal request not found.")
+                }
+                if (wdSnap.getString("userId") != uid) {
+                    throw IllegalStateException("Unauthorized cancellation.")
+                }
                 val status = wdSnap.getString("status") ?: ""
                 if (status != WithdrawalStatus.REQUESTED.name && status != WithdrawalStatus.PENDING.name) {
                     throw IllegalStateException("Only REQUESTED or PENDING withdrawals can be cancelled.")
                 }
-                if (tx.get(txRef).exists()) {
+                if (relTxSnap.exists()) {
                     throw IllegalStateException("Withdrawal funds were already released.")
                 }
-                val walletSnap = tx.get(walletRef)
+
+                val actualAmountBcp = wdSnap.getLong("amountBcp") ?: request.amountBcp
+                val explicitFromEligible = wdSnap.getLong("amountFromEligible")
+                val explicitFromNonCashable = wdSnap.getLong("amountFromNonCashable")
+                val wdCreatedAt = wdSnap.getTimestamp("createdAt") ?: request.createdAt
+                val wdIdemKey = wdSnap.getString("idempotencyKey") ?: request.idempotencyKey
+
+                val origReserveTx = historicalTransactions.firstOrNull {
+                    (wdIdemKey.isNotBlank() && it.id == "tx_$wdIdemKey") ||
+                        it.id == "tx_wd_res_${request.id}" ||
+                        (it.type == TransactionType.WITHDRAWAL_RESERVE.name && it.referenceId == request.id)
+                }
+                val reserveTxFromEligible = origReserveTx?.let {
+                    if (it.amountFromEligible + it.amountFromNonCashable == actualAmountBcp &&
+                        (it.amountFromEligible > 0L || it.amountFromNonCashable > 0L)
+                    ) {
+                        it.amountFromEligible
+                    } else null
+                }
+                val reserveTxFromNonCashable = origReserveTx?.let {
+                    if (it.amountFromEligible + it.amountFromNonCashable == actualAmountBcp &&
+                        (it.amountFromEligible > 0L || it.amountFromNonCashable > 0L)
+                    ) {
+                        it.amountFromNonCashable
+                    } else null
+                }
+
+                val refundAllocation = WithdrawalPolicy.resolveRefundAllocation(
+                    amountBcp = actualAmountBcp,
+                    explicitFromEligible = explicitFromEligible,
+                    explicitFromNonCashable = explicitFromNonCashable,
+                    reserveTxFromEligible = reserveTxFromEligible,
+                    reserveTxFromNonCashable = reserveTxFromNonCashable,
+                    withdrawalId = request.id,
+                    withdrawalIdempotencyKey = wdIdemKey,
+                    withdrawalCreatedAt = wdCreatedAt,
+                    historicalTransactions = historicalTransactions
+                )
+
                 val eligible = walletSnap.getLong("eligibleBalance") ?: 0L
                 val nonCashable = walletSnap.getLong("nonCashableBalance") ?: 0L
                 val pending = walletSnap.getLong("pendingReserved") ?: 0L
 
-                val newEligible = eligible + request.amountBcp
-                val newTotal = newEligible + nonCashable
-                val newPending = (pending - request.amountBcp).coerceAtLeast(0L)
+                val restored = WithdrawalPolicy.computeRefundBalances(
+                    currentEligible = eligible,
+                    currentNonCashable = nonCashable,
+                    currentPendingReserved = pending,
+                    fromEligible = refundAllocation.fromEligible,
+                    fromNonCashable = refundAllocation.fromNonCashable
+                )
 
                 tx.update(
                     wdRef,
@@ -251,9 +352,10 @@ class WithdrawalRepository(
                 tx.update(
                     walletRef,
                     mapOf(
-                        "totalBalance" to newTotal,
-                        "eligibleBalance" to newEligible,
-                        "pendingReserved" to newPending,
+                        "totalBalance" to restored.newTotal,
+                        "eligibleBalance" to restored.newEligible,
+                        "nonCashableBalance" to restored.newNonCashable,
+                        "pendingReserved" to restored.newPendingReserved,
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 )
@@ -263,13 +365,15 @@ class WithdrawalRepository(
                         "userId" to uid,
                         "type" to TransactionType.WITHDRAWAL_RELEASE.name,
                         "source" to TransactionSource.WITHDRAWAL.name,
-                        "amount" to request.amountBcp,
-                        "withdrawableEligible" to true,
+                        "amount" to actualAmountBcp,
+                        "withdrawableEligible" to (refundAllocation.fromEligible > 0L),
                         "status" to TransactionStatus.COMPLETED.name,
-                        "description" to "Released ${request.amountBcp} BCP from cancelled withdrawal",
+                        "description" to "Released $actualAmountBcp BCP from cancelled withdrawal",
                         "referenceId" to request.id,
                         "idempotencyKey" to releaseKey,
-                        "balanceAfter" to newTotal,
+                        "balanceAfter" to restored.newTotal,
+                        "amountFromEligible" to refundAllocation.fromEligible,
+                        "amountFromNonCashable" to refundAllocation.fromNonCashable,
                         "createdAt" to FieldValue.serverTimestamp(),
                         "updatedAt" to FieldValue.serverTimestamp()
                     )

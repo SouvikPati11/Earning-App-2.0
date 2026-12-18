@@ -1071,7 +1071,11 @@ class EarningRepository(
         val walletRef = db.collection("wallets").document(uid)
         val userRef = db.collection("users").document(uid)
         val refSettingsRef = db.collection("app_settings").document("referral")
-        val txSource = if (adNetwork == AdNetworkType.UNITY) TransactionSource.UNITY_AD_REWARD else TransactionSource.ADMOB_REWARD
+        val txSource = when (adNetwork) {
+            AdNetworkType.UNITY -> TransactionSource.UNITY_AD_REWARD
+            AdNetworkType.META -> TransactionSource.META_AD_REWARD
+            AdNetworkType.ADMOB -> TransactionSource.ADMOB_REWARD
+        }
 
         return try {
             db.runTransaction { tx ->
@@ -1172,7 +1176,7 @@ class EarningRepository(
                         amount = tierRewardBcp,
                         source = txSource,
                         requestedWithdrawable = false,
-                        description = "Watch Ad (${adNetwork.label}) bonus (+$tierRewardBcp BCP)",
+                        description = "Watch Ad Reward (+$tierRewardBcp BCP)",
                         safeKey = safeKey,
                         referenceId = adUnitId
                     )

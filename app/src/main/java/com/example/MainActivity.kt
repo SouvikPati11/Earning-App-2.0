@@ -54,10 +54,23 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         deepLinkRouteState.value = intent?.getStringExtra(BcpFirebaseMessagingService.EXTRA_DEEP_LINK_ROUTE)
 
-        val preferencesManager = PreferencesManager(applicationContext)
+        val bcpApp = application as? BcpArenaApplication
+        val preferencesManager = bcpApp?.preferencesManager ?: PreferencesManager(applicationContext)
         InstallReferrerHelper.captureIfNeededAsync(applicationContext, preferencesManager)
-        val adMobManager = AdMobManager(applicationContext)
-        val unifiedAdsManager = UnifiedAdsManager(applicationContext, adMobManager)
+        val analyticsRepo = bcpApp?.adAnalyticsRepository
+        val adMobManager = AdMobManager(applicationContext) { network, format, placement, eventType, unitId, errCode, errMsg ->
+            analyticsRepo?.logEvent(
+                network = network,
+                format = format,
+                placement = placement,
+                eventType = eventType,
+                unitId = unitId,
+                errorCode = errCode,
+                errorMessage = errMsg
+            )
+        }
+        val unifiedAdsManager = UnifiedAdsManager(applicationContext, adMobManager, analyticsRepo)
+        val appOpenAdManager = bcpApp?.appOpenAdManager
         val firestoreDbId = getString(R.string.firestore_database_id)
         val db = FirebaseFirestore.getInstance(firestoreDbId)
         val auth = Firebase.auth
@@ -160,10 +173,13 @@ class MainActivity : ComponentActivity() {
                                     auth = auth,
                                     adMobManager = adMobManager,
                                     unifiedAdsManager = unifiedAdsManager,
+                                    preferencesManager = preferencesManager,
+                                    appOpenAdManager = appOpenAdManager,
                                     mainViewModel = mainVm,
                                     initialDeepLink = deepLinkRouteState.value,
                                     onClearDeepLink = { deepLinkRouteState.value = null },
                                     onSignOut = {
+                                        appOpenAdManager?.isUserSignedIn = false
                                         showNewUserOnboarding = false
                                         CredentialManagerHelper.signOut(credentialManager, scope) {
                                             currentUserId = null

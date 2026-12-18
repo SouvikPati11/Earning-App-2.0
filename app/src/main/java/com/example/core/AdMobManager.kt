@@ -3,10 +3,15 @@ package com.example.core
 import android.app.Activity
 import android.content.Context
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import com.example.data.model.AdAnalyticsEventType
+import com.example.data.model.AdFormatType
 import com.example.data.model.AdMobAppIdValidator
+import com.example.data.model.AdNetworkType
 import com.google.android.gms.ads.AdError
 import com.google.android.gms.ads.AdRequest
 import com.google.android.gms.ads.FullScreenContentCallback
@@ -26,6 +31,17 @@ import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 
+fun Context.isNetworkAvailable(): Boolean {
+    return try {
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return true
+        val network = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(network) ?: return false
+        caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    } catch (_: Exception) {
+        true
+    }
+}
+
 sealed interface AdLoadState {
     data object Idle : AdLoadState
     data object Loading : AdLoadState
@@ -38,13 +54,25 @@ sealed interface AdLoadState {
  * Runs all AdMob SDK calls on the main thread, auto-loads & waits up to 12 seconds
  * when showing a Rewarded Ad that isn't cached yet, and recovers from stale loads.
  */
-class AdMobManager(private val context: Context) {
+class AdMobManager(
+    private val context: Context,
+    private val onAnalytics: (
+        network: AdNetworkType,
+        format: AdFormatType,
+        placement: String,
+        eventType: AdAnalyticsEventType,
+        unitId: String,
+        errorCode: String,
+        errorMessage: String
+    ) -> Unit = { _, _, _, _, _, _, _ -> }
+) {
 
     private data class PendingRewardedShow(
         val activityRef: WeakReference<Activity>,
         val userId: String,
         val configuredUnitId: String,
         val resolvedUnitId: String,
+        val placementTag: String,
         val useTestIds: Boolean,
         val onEarnedReward: (resolvedUnitId: String, claimId: String) -> Unit,
         val onDismissedWithoutReward: () -> Unit,
@@ -90,6 +118,22 @@ class AdMobManager(private val context: Context) {
         return if (useTestIds) TEST_INTERSTITIAL_ID else trimmed
     }
 
+    fun hasRewardedReady(configuredUnitId: String, useTestIds: Boolean): Boolean {
+        val unitId = resolveRewardedUnitId(configuredUnitId, useTestIds)
+        return unitId.isNotBlank() &&
+            loadedRewardedUnitId == unitId &&
+            loadedRewardedIsTestMode == useTestIds &&
+            rewardedAd != null
+    }
+
+    fun hasInterstitialReady(configuredUnitId: String, useTestIds: Boolean): Boolean {
+        val unitId = resolveInterstitialUnitId(configuredUnitId, useTestIds)
+        return unitId.isNotBlank() &&
+            loadedInterstitialUnitId == unitId &&
+            loadedInterstitialIsTestMode == useTestIds &&
+            interstitialAd != null
+    }
+
     fun clearCachedAds() {
         runOnMain {
             cancelPendingRewardedShow()
@@ -115,7 +159,8 @@ class AdMobManager(private val context: Context) {
     fun loadRewardedAd(
         configuredUnitId: String,
         forceReload: Boolean = false,
-        useTestIds: Boolean = false
+        useTestIds: Boolean = false,
+        placementTag: String = "watch_ad"
     ) {
         runOnMain {
             val unitId = resolveRewardedUnitId(configuredUnitId, useTestIds)
@@ -126,6 +171,13 @@ class AdMobManager(private val context: Context) {
                 loadedRewardedIsTestMode = null
                 val msg = "AdMob Real Rewarded Unit ID is not configured in Admin Panel."
                 _rewardedState.value = AdLoadState.Failed(msg)
+                failPendingShowIfMatching(unitId, msg)
+                return@runOnMain
+            }
+            if (!context.isNetworkAvailable()) {
+                val msg = "No internet connection available for ads."
+                _rewardedState.value = AdLoadState.Failed(msg)
+                onAnalytics(AdNetworkType.ADMOB, AdFormatType.REWARDED, placementTag, AdAnalyticsEventType.FAILURE, unitId, "NO_NET", msg)
                 failPendingShowIfMatching(unitId, msg)
                 return@runOnMain
             }
@@ -147,6 +199,7 @@ class AdMobManager(private val context: Context) {
             rewardedLoadStartedAtMs = System.currentTimeMillis()
             val gen = ++rewardedLoadGeneration
             _rewardedState.value = AdLoadState.Loading
+            onAnalytics(AdNetworkType.ADMOB, AdFormatType.REWARDED, placementTag, AdAnalyticsEventType.REQUEST, unitId, "", "")
 
             try {
                 RewardedAd.load(
@@ -162,6 +215,7 @@ class AdMobManager(private val context: Context) {
                                 ) return@runOnMain
                                 rewardedAd = ad
                                 _rewardedState.value = AdLoadState.Ready
+                                onAnalytics(AdNetworkType.ADMOB, AdFormatType.REWARDED, placementTag, AdAnalyticsEventType.LOAD, unitId, "", "")
                                 Log.d(TAG, "Rewarded ad loaded ($unitId, testMode=$useTestIds)")
                                 consumePendingShowIfMatching(unitId, useTestIds, ad)
                             }
@@ -177,6 +231,7 @@ class AdMobManager(private val context: Context) {
                                 val detail = error.message.ifBlank { "Error code ${error.code}" }
                                 Log.w(TAG, "Rewarded ad failed ($unitId, testMode=$useTestIds, code=${error.code}): $detail")
                                 _rewardedState.value = AdLoadState.Failed(detail)
+                                onAnalytics(AdNetworkType.ADMOB, AdFormatType.REWARDED, placementTag, AdAnalyticsEventType.FAILURE, unitId, error.code.toString(), detail)
                                 failPendingShowIfMatching(unitId, "Rewarded ad failed to load: $detail")
                             }
                         }
@@ -187,6 +242,7 @@ class AdMobManager(private val context: Context) {
                 val msg = e.localizedMessage ?: "AdMob rewarded load error"
                 Log.w(TAG, "Rewarded ad load exception ($unitId): $msg")
                 _rewardedState.value = AdLoadState.Failed(msg)
+                onAnalytics(AdNetworkType.ADMOB, AdFormatType.REWARDED, placementTag, AdAnalyticsEventType.FAILURE, unitId, "EXC", msg)
                 failPendingShowIfMatching(unitId, msg)
             }
         }
@@ -209,6 +265,7 @@ class AdMobManager(private val context: Context) {
             userId = pending.userId,
             configuredUnitId = pending.configuredUnitId,
             resolvedUnitId = pending.resolvedUnitId,
+            placementTag = pending.placementTag,
             useTestIds = pending.useTestIds,
             onEarnedReward = pending.onEarnedReward,
             onDismissedWithoutReward = pending.onDismissedWithoutReward,
@@ -230,6 +287,7 @@ class AdMobManager(private val context: Context) {
         userId: String,
         configuredUnitId: String,
         useTestIds: Boolean = false,
+        placementTag: String = "watch_ad",
         onEarnedReward: (resolvedUnitId: String, claimId: String) -> Unit,
         onDismissedWithoutReward: () -> Unit,
         onFailedToShow: (String) -> Unit
@@ -253,11 +311,20 @@ class AdMobManager(private val context: Context) {
                     userId = userId,
                     configuredUnitId = configuredUnitId,
                     resolvedUnitId = resolvedUnitId,
+                    placementTag = placementTag,
                     useTestIds = useTestIds,
                     onEarnedReward = onEarnedReward,
                     onDismissedWithoutReward = onDismissedWithoutReward,
                     onFailedToShow = onFailedToShow
                 )
+                return@runOnMain
+            }
+
+            if (!context.isNetworkAvailable()) {
+                val msg = "No internet connection available for ads."
+                _rewardedState.value = AdLoadState.Failed(msg)
+                onAnalytics(AdNetworkType.ADMOB, AdFormatType.REWARDED, placementTag, AdAnalyticsEventType.FAILURE, resolvedUnitId, "NO_NET", msg)
+                onFailedToShow(msg)
                 return@runOnMain
             }
 
@@ -268,6 +335,7 @@ class AdMobManager(private val context: Context) {
                 userId = userId,
                 configuredUnitId = configuredUnitId,
                 resolvedUnitId = resolvedUnitId,
+                placementTag = placementTag,
                 useTestIds = useTestIds,
                 onEarnedReward = onEarnedReward,
                 onDismissedWithoutReward = onDismissedWithoutReward,
@@ -279,6 +347,7 @@ class AdMobManager(private val context: Context) {
                     pendingShow = null
                     pendingShowTimeout = null
                     _rewardedState.value = AdLoadState.Failed("Ad request timed out. Please retry.")
+                    onAnalytics(AdNetworkType.ADMOB, AdFormatType.REWARDED, placementTag, AdAnalyticsEventType.FAILURE, resolvedUnitId, "TIMEOUT", "Rewarded timeout")
                     pending.onFailedToShow("Rewarded ad took too long to load. Please check connection and retry.")
                 }
             }
@@ -289,7 +358,7 @@ class AdMobManager(private val context: Context) {
                 loadedRewardedIsTestMode != useTestIds ||
                 _rewardedState.value !is AdLoadState.Loading ||
                 (System.currentTimeMillis() - rewardedLoadStartedAtMs) > STALE_LOAD_MS
-            loadRewardedAd(configuredUnitId, forceReload = needsForceReload, useTestIds = useTestIds)
+            loadRewardedAd(configuredUnitId, forceReload = needsForceReload, useTestIds = useTestIds, placementTag = placementTag)
         }
     }
 
@@ -299,6 +368,7 @@ class AdMobManager(private val context: Context) {
         userId: String,
         configuredUnitId: String,
         resolvedUnitId: String,
+        placementTag: String = "watch_ad",
         useTestIds: Boolean,
         onEarnedReward: (resolvedUnitId: String, claimId: String) -> Unit,
         onDismissedWithoutReward: () -> Unit,
@@ -320,11 +390,15 @@ class AdMobManager(private val context: Context) {
 
         val earnedGuard = AtomicBoolean(false)
         ad.fullScreenContentCallback = object : FullScreenContentCallback() {
+            override fun onAdShowedFullScreenContent() {
+                onAnalytics(AdNetworkType.ADMOB, AdFormatType.REWARDED, placementTag, AdAnalyticsEventType.IMPRESSION, resolvedUnitId, "", "")
+            }
+
             override fun onAdDismissedFullScreenContent() {
                 runOnMain {
                     rewardedAd = null
                     _rewardedState.value = AdLoadState.Idle
-                    loadRewardedAd(configuredUnitId, forceReload = true, useTestIds = useTestIds)
+                    loadRewardedAd(configuredUnitId, forceReload = true, useTestIds = useTestIds, placementTag = placementTag)
                     if (!earnedGuard.get()) {
                         onDismissedWithoutReward()
                     }
@@ -337,7 +411,8 @@ class AdMobManager(private val context: Context) {
                     val detail = error.message.ifBlank { "Error code ${error.code}" }
                     Log.w(TAG, "Rewarded ad failed to show ($resolvedUnitId): $detail")
                     _rewardedState.value = AdLoadState.Failed(detail)
-                    loadRewardedAd(configuredUnitId, forceReload = true, useTestIds = useTestIds)
+                    onAnalytics(AdNetworkType.ADMOB, AdFormatType.REWARDED, placementTag, AdAnalyticsEventType.FAILURE, resolvedUnitId, error.code.toString(), detail)
+                    loadRewardedAd(configuredUnitId, forceReload = true, useTestIds = useTestIds, placementTag = placementTag)
                     onFailedToShow(detail)
                 }
             }
@@ -347,19 +422,26 @@ class AdMobManager(private val context: Context) {
             ad.show(activity) { _ ->
                 runOnMain {
                     if (earnedGuard.compareAndSet(false, true)) {
+                        onAnalytics(AdNetworkType.ADMOB, AdFormatType.REWARDED, placementTag, AdAnalyticsEventType.COMPLETE, resolvedUnitId, "", "")
                         onEarnedReward(resolvedUnitId, claimId)
                     }
                 }
             }
         } catch (e: Exception) {
             rewardedAd = null
-            _rewardedState.value = AdLoadState.Failed(e.localizedMessage ?: "Failed to show ad")
-            loadRewardedAd(configuredUnitId, forceReload = true, useTestIds = useTestIds)
-            onFailedToShow(e.localizedMessage ?: "Failed to open Rewarded Ad.")
+            val msg = e.localizedMessage ?: "Failed to open Rewarded Ad."
+            _rewardedState.value = AdLoadState.Failed(msg)
+            onAnalytics(AdNetworkType.ADMOB, AdFormatType.REWARDED, placementTag, AdAnalyticsEventType.FAILURE, resolvedUnitId, "SHOW_EXC", msg)
+            loadRewardedAd(configuredUnitId, forceReload = true, useTestIds = useTestIds, placementTag = placementTag)
+            onFailedToShow(msg)
         }
     }
 
-    fun loadInterstitialAd(configuredUnitId: String, useTestIds: Boolean = false) {
+    fun loadInterstitialAd(
+        configuredUnitId: String,
+        useTestIds: Boolean = false,
+        placementTag: String = "interstitial"
+    ) {
         runOnMain {
             val unitId = resolveInterstitialUnitId(configuredUnitId, useTestIds)
             if (unitId.isBlank()) {
@@ -369,6 +451,10 @@ class AdMobManager(private val context: Context) {
                 Log.w(TAG, "AdMob Real Interstitial Unit ID is not configured in Admin Panel.")
                 return@runOnMain
             }
+            if (!context.isNetworkAvailable()) {
+                onAnalytics(AdNetworkType.ADMOB, AdFormatType.INTERSTITIAL, placementTag, AdAnalyticsEventType.FAILURE, unitId, "NO_NET", "Offline")
+                return@runOnMain
+            }
             val modeChanged = loadedInterstitialIsTestMode != null && loadedInterstitialIsTestMode != useTestIds
             if (!modeChanged && interstitialAd != null && loadedInterstitialUnitId == unitId) return@runOnMain
             if (modeChanged || loadedInterstitialUnitId != unitId) {
@@ -376,6 +462,7 @@ class AdMobManager(private val context: Context) {
             }
             loadedInterstitialUnitId = unitId
             loadedInterstitialIsTestMode = useTestIds
+            onAnalytics(AdNetworkType.ADMOB, AdFormatType.INTERSTITIAL, placementTag, AdAnalyticsEventType.REQUEST, unitId, "", "")
             try {
                 InterstitialAd.load(
                     context.applicationContext,
@@ -386,6 +473,7 @@ class AdMobManager(private val context: Context) {
                             runOnMain {
                                 if (loadedInterstitialUnitId != unitId || loadedInterstitialIsTestMode != useTestIds) return@runOnMain
                                 interstitialAd = ad
+                                onAnalytics(AdNetworkType.ADMOB, AdFormatType.INTERSTITIAL, placementTag, AdAnalyticsEventType.LOAD, unitId, "", "")
                             }
                         }
 
@@ -393,6 +481,7 @@ class AdMobManager(private val context: Context) {
                             runOnMain {
                                 if (loadedInterstitialUnitId != unitId || loadedInterstitialIsTestMode != useTestIds) return@runOnMain
                                 interstitialAd = null
+                                onAnalytics(AdNetworkType.ADMOB, AdFormatType.INTERSTITIAL, placementTag, AdAnalyticsEventType.FAILURE, unitId, error.code.toString(), error.message)
                                 Log.d(TAG, "Interstitial load skipped: ${error.message}")
                             }
                         }
@@ -400,6 +489,7 @@ class AdMobManager(private val context: Context) {
                 )
             } catch (e: Exception) {
                 interstitialAd = null
+                onAnalytics(AdNetworkType.ADMOB, AdFormatType.INTERSTITIAL, placementTag, AdAnalyticsEventType.FAILURE, unitId, "EXC", e.message.orEmpty())
                 Log.d(TAG, "Interstitial load exception: ${e.message}")
             }
         }
@@ -409,9 +499,10 @@ class AdMobManager(private val context: Context) {
         activity: Activity,
         configuredUnitId: String,
         useTestIds: Boolean = false,
+        placementTag: String = "interstitial",
         onClosed: () -> Unit = {}
     ) {
-        val closedGuard = java.util.concurrent.atomic.AtomicBoolean(false)
+        val closedGuard = AtomicBoolean(false)
         val notifyClosed: () -> Unit = {
             if (closedGuard.compareAndSet(false, true)) {
                 runOnMain { onClosed() }
@@ -431,16 +522,20 @@ class AdMobManager(private val context: Context) {
             val ad = (if (loadedInterstitialUnitId == unitId && loadedInterstitialIsTestMode == useTestIds) {
                 interstitialAd
             } else null) ?: run {
-                loadInterstitialAd(configuredUnitId, useTestIds)
+                loadInterstitialAd(configuredUnitId, useTestIds, placementTag)
                 notifyClosed()
                 return@runOnMain
             }
             interstitialAd = null
             ad.fullScreenContentCallback = object : FullScreenContentCallback() {
+                override fun onAdShowedFullScreenContent() {
+                    onAnalytics(AdNetworkType.ADMOB, AdFormatType.INTERSTITIAL, placementTag, AdAnalyticsEventType.IMPRESSION, unitId, "", "")
+                }
+
                 override fun onAdDismissedFullScreenContent() {
                     runOnMain {
                         interstitialAd = null
-                        loadInterstitialAd(configuredUnitId, useTestIds)
+                        loadInterstitialAd(configuredUnitId, useTestIds, placementTag)
                         notifyClosed()
                     }
                 }
@@ -448,15 +543,17 @@ class AdMobManager(private val context: Context) {
                 override fun onAdFailedToShowFullScreenContent(error: AdError) {
                     runOnMain {
                         interstitialAd = null
-                        loadInterstitialAd(configuredUnitId, useTestIds)
+                        onAnalytics(AdNetworkType.ADMOB, AdFormatType.INTERSTITIAL, placementTag, AdAnalyticsEventType.FAILURE, unitId, error.code.toString(), error.message)
+                        loadInterstitialAd(configuredUnitId, useTestIds, placementTag)
                         notifyClosed()
                     }
                 }
             }
             try {
                 ad.show(activity)
-            } catch (_: Exception) {
+            } catch (e: Exception) {
                 interstitialAd = null
+                onAnalytics(AdNetworkType.ADMOB, AdFormatType.INTERSTITIAL, placementTag, AdAnalyticsEventType.FAILURE, unitId, "SHOW_EXC", e.message.orEmpty())
                 notifyClosed()
             }
         }

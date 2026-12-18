@@ -362,9 +362,12 @@ function isNonWithdrawableSource(source: string): boolean {
   return (
     source === "ADMOB_REWARD" ||
     source === "UNITY_AD_REWARD" ||
+    source === "META_AD_REWARD" ||
     source === "WINNER_AD_BONUS" ||
     source === "LUDO_MATCH" ||
-    source === "GAME_POINTS_BONUS"
+    source === "GAME_POINTS_BONUS" ||
+    source === "MINI_GAME_REWARD" ||
+    source === "QUIZ_REWARD"
   );
 }
 
@@ -1366,18 +1369,35 @@ async function handleWithdrawalRequest(
     paymentDetails: string;
     idempotencyKey: string;
   };
-  if (!body.idempotencyKey || body.amountBcp <= 0 || !body.paymentDetails.trim()) {
+  if (
+    !body.idempotencyKey ||
+    !Number.isFinite(body.amountBcp) ||
+    body.amountBcp <= 0 ||
+    !body.paymentDetails.trim()
+  ) {
     throw new Error("Invalid withdrawal payload");
   }
+  const amountBcp = Math.floor(body.amountBcp);
   const wallet = await getFirestoreDoc(env, accessToken, `wallets/${user.uid}`);
   const eligible = readIntField(wallet, "eligibleBalance", 0);
-  if (eligible < body.amountBcp) {
-    return jsonResponse({ success: false, message: "Insufficient withdrawal-eligible BCP balance." }, 400);
+  const nonCashable = readIntField(wallet, "nonCashableBalance", 0);
+  const totalAvailable = eligible + nonCashable;
+  if (totalAvailable < amountBcp) {
+    return jsonResponse(
+      { success: false, message: `Insufficient BCP balance. Available: ${totalAvailable} BCP.` },
+      400
+    );
   }
+  const fromEligible = Math.min(eligible, amountBcp);
+  const fromNonCashable = amountBcp - fromEligible;
   return jsonResponse({
     success: true,
-    rewardBcp: body.amountBcp,
-    newBalance: readIntField(wallet, "totalBalance", 0),
+    rewardBcp: amountBcp,
+    newBalance: totalAvailable,
+    amountFromEligible: fromEligible,
+    amountFromNonCashable: fromNonCashable,
+    eligibleBalance: eligible,
+    nonCashableBalance: nonCashable,
     message: "Withdrawal pre-check passed.",
   });
 }

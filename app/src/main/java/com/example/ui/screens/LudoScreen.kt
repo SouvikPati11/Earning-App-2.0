@@ -126,6 +126,7 @@ fun LudoScreen(
     adsGloballyEnabled: Boolean = true,
     adMobSettings: AdMobSettingsPayload = AdMobSettingsPayload(),
     unifiedAdsManager: UnifiedAdsManager? = null,
+    userRemoveAdsUnlocked: Boolean = false,
     soundEnabled: Boolean,
     hapticsEnabled: Boolean,
     onToggleSound: (Boolean) -> Unit,
@@ -147,7 +148,7 @@ fun LudoScreen(
 
     LaunchedEffect(adsGloballyEnabled, adMobSettings) {
         if (adsGloballyEnabled && adMobSettings.adsEnabled) {
-            unifiedAdsManager?.loadRewardedAd(adMobSettings)
+            unifiedAdsManager?.loadRewardedAd(adMobSettings, placementTag = "ludo")
         }
     }
 
@@ -169,6 +170,8 @@ fun LudoScreen(
                     activity = act,
                     settings = adMobSettings,
                     placementEnabled = adsGloballyEnabled && adMobSettings.adsEnabled && rule.interstitialEnabled,
+                    placementTag = "games",
+                    userRemoveAdsUnlocked = userRemoveAdsUnlocked,
                     onClosed = { activeMiniGameKey = key }
                 )
             } else {
@@ -187,6 +190,8 @@ fun LudoScreen(
                     activity = act,
                     settings = adMobSettings,
                     placementEnabled = adsGloballyEnabled && adMobSettings.adsEnabled && game.interstitialEnabled,
+                    placementTag = "games",
+                    userRemoveAdsUnlocked = userRemoveAdsUnlocked,
                     onClosed = { activeHtmlGame = game }
                 )
             } else {
@@ -258,7 +263,12 @@ fun LudoScreen(
             if (localLudo.winnerId != null && allowInterstitial && !interstitialShownForSession) {
                 interstitialShownForSession = true
                 context.findActivity()?.let { act ->
-                    unifiedAdsManager?.showInterstitialIfReady(act, adMobSettings)
+                    unifiedAdsManager?.showInterstitialIfReady(
+                        activity = act,
+                        settings = adMobSettings,
+                        placementTag = "ludo",
+                        userRemoveAdsUnlocked = userRemoveAdsUnlocked
+                    )
                 }
             }
         }
@@ -818,7 +828,9 @@ fun LudoScreen(
                                             placementEnabled = adsGloballyEnabled &&
                                                 adMobSettings.adsEnabled &&
                                                 adMobSettings.interstitialEnabled &&
-                                                adMobSettings.ludoInterstitialEnabled
+                                                adMobSettings.ludoInterstitialEnabled,
+                                            placementTag = "ludo",
+                                            userRemoveAdsUnlocked = userRemoveAdsUnlocked
                                         )
                                     }
                                     onStartContestMatch(contest)
@@ -879,7 +891,8 @@ fun LudoScreen(
             ArenaBannerAdSlot(
                 settings = adMobSettings,
                 unifiedAdsManager = unifiedAdsManager,
-                placementTag = "game_page_bottom_banner",
+                placementTag = "games",
+                userRemoveAdsUnlocked = userRemoveAdsUnlocked,
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp, vertical = 4.dp)

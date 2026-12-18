@@ -140,7 +140,11 @@ fun OnlineLudoMatchScreen(
         if (winnerName != null && allowLudoInterstitial && !interstitialShown) {
             interstitialShown = true
             context.findActivity()?.let { activity ->
-                unifiedAdsManager?.showInterstitialIfReady(activity, adMobSettings)
+                unifiedAdsManager?.showInterstitialIfReady(
+                    activity = activity,
+                    settings = adMobSettings,
+                    placementTag = "ludo"
+                )
             }
         }
     }
@@ -349,6 +353,8 @@ fun OnlineLudoMatchScreen(
                                                 activity = act,
                                                 userId = currentUserId,
                                                 settings = adMobSettings,
+                                                placementTag = "ludo",
+                                                isCashRewardPlacement = room.winnerAdBonusBcp > 0L,
                                                 onEarnedReward = { net, _, claimId ->
                                                     onClaimWinnerAdBonus(room, net, claimId)
                                                 },

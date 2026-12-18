@@ -118,7 +118,7 @@ fun HtmlGameScreen(
 
     LaunchedEffect(adsGloballyEnabled, adMobSettings, rule.rewardedAdEnabled) {
         if (adsGloballyEnabled && adMobSettings.adsEnabled && rule.rewardedAdEnabled) {
-            unifiedAdsManager?.loadRewardedAd(adMobSettings)
+            unifiedAdsManager?.loadRewardedAd(adMobSettings, placementTag = "games")
         }
     }
 

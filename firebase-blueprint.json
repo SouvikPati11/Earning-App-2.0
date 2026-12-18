@@ -212,7 +212,7 @@
     },
     "WithdrawalRequest": {
       "title": "WithdrawalRequest",
-      "description": "Withdrawal request with locked exchange rate and fee snapshot.",
+      "description": "Withdrawal request with locked exchange rate, fee snapshot, and balance allocation split.",
       "type": "object",
       "properties": {
         "userId": { "type": "string" },
@@ -220,6 +220,10 @@
         "amountBcp": { "type": "integer" },
         "feeBcp": { "type": "integer" },
         "netBcp": { "type": "integer" },
+        "amountFromEligible": { "type": "integer" },
+        "amountFromNonCashable": { "type": "integer" },
+        "eligibleBalanceBefore": { "type": "integer" },
+        "nonCashableBalanceBefore": { "type": "integer" },
         "exchangeRateAtRequest": { "type": "number" },
         "currencyCode": { "type": "string" },
         "estimatedPayoutAmount": { "type": "number" },
@@ -228,6 +232,7 @@
         "paymentReference": { "type": "string" },
         "adminNote": { "type": "string" },
         "idempotencyKey": { "type": "string" },
+        "approvedAt": { "type": "string", "format": "date-time" },
         "paidAt": { "type": "string", "format": "date-time" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }

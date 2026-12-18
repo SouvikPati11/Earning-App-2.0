@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -16,14 +17,18 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.EmojiEvents
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -78,15 +83,47 @@ fun AdminAdsMediationSection(
     adMobSettings: AdMobSettingsPayload,
     adMobAppIdConfig: AdMobAppIdConfigPayload = AdMobAppIdConfigPayload(),
     adCooldownConfig: AdCooldownConfigPayload,
+    networkHealth: Map<AdNetworkType, String> = emptyMap(),
+    inFlightActions: Set<String> = emptySet(),
     onSaveAdMob: (AdMobSettingsPayload) -> Unit,
     onSaveAdMobAppId: (String) -> Unit = {},
     onSaveAdCooldown: (AdCooldownConfigPayload) -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         var adsEnabled by remember(adMobSettings) { mutableStateOf(adMobSettings.adsEnabled) }
+
+        var unityEnabled by remember(adMobSettings) { mutableStateOf(adMobSettings.unityEnabled) }
+        var admobEnabled by remember(adMobSettings) { mutableStateOf(adMobSettings.admobEnabled) }
+        var metaEnabled by remember(adMobSettings) { mutableStateOf(adMobSettings.metaEnabled) }
+
+        var unityTestMode by remember(adMobSettings) { mutableStateOf(adMobSettings.unityTestMode) }
+        var admobTestMode by remember(adMobSettings) { mutableStateOf(adMobSettings.admobTestMode) }
+        var metaTestMode by remember(adMobSettings) { mutableStateOf(adMobSettings.metaTestMode) }
+
+        var admobCashPolicyApproved by remember(adMobSettings) { mutableStateOf(adMobSettings.admobCashRewardPolicyApproved) }
+        var unityCashPolicyApproved by remember(adMobSettings) { mutableStateOf(adMobSettings.unityCashRewardPolicyApproved) }
+        var metaCashPolicyApproved by remember(adMobSettings) { mutableStateOf(adMobSettings.metaCashRewardPolicyApproved) }
+
+        var rewardedEnabled by remember(adMobSettings) { mutableStateOf(adMobSettings.rewardedEnabled) }
+        var bannerEnabled by remember(adMobSettings) { mutableStateOf(adMobSettings.bannerEnabled) }
         var homeBannerEnabled by remember(adMobSettings) { mutableStateOf(adMobSettings.homeBannerEnabled) }
         var earnBannerEnabled by remember(adMobSettings) { mutableStateOf(adMobSettings.earnBannerEnabled) }
+        var interstitialEnabled by remember(adMobSettings) { mutableStateOf(adMobSettings.interstitialEnabled) }
         var ludoInterstitialEnabled by remember(adMobSettings) { mutableStateOf(adMobSettings.ludoInterstitialEnabled) }
+        var appOpenEnabled by remember(adMobSettings) { mutableStateOf(adMobSettings.appOpenEnabled) }
+
+        var screenPlacements by remember(adMobSettings) {
+            mutableStateOf(AdMobSettingsPayload.defaultScreenPlacements() + adMobSettings.screenPlacements)
+        }
+        var priorityOrder by remember(adMobSettings) {
+            mutableStateOf(adMobSettings.resolvedPriorityOrder())
+        }
+        var fallbackEnabled by remember(adMobSettings) { mutableStateOf(adMobSettings.fallbackEnabled) }
+        var maxRetryAttempts by remember(adMobSettings) { mutableStateOf(adMobSettings.maxRetryAttempts.toString()) }
+        var retryBaseDelaySec by remember(adMobSettings) { mutableStateOf(adMobSettings.retryBaseDelaySeconds.toString()) }
+        var interstitialCooldownSec by remember(adMobSettings) { mutableStateOf(adMobSettings.interstitialCooldownSeconds.toString()) }
+        var appOpenCooldownSec by remember(adMobSettings) { mutableStateOf(adMobSettings.appOpenCooldownSeconds.toString()) }
+        var appOpenDailyLimit by remember(adMobSettings) { mutableStateOf(adMobSettings.appOpenDailyLimit.toString()) }
 
         var selectedMode by remember(adMobSettings) { mutableStateOf(adMobSettings.effectiveAdMode()) }
 
@@ -98,6 +135,11 @@ fun AdminAdsMediationSection(
         var rewardedUnit by remember(adMobSettings) { mutableStateOf(adMobSettings.rewardedUnitId) }
         var bannerUnit by remember(adMobSettings) { mutableStateOf(adMobSettings.bannerUnitId) }
         var interstitialUnit by remember(adMobSettings) { mutableStateOf(adMobSettings.interstitialUnitId) }
+        var appOpenUnit by remember(adMobSettings) { mutableStateOf(adMobSettings.admobAppOpenUnitId) }
+
+        var metaBannerId by remember(adMobSettings) { mutableStateOf(adMobSettings.metaPlacementBanner) }
+        var metaInterstitialId by remember(adMobSettings) { mutableStateOf(adMobSettings.metaPlacementInterstitial) }
+        var metaRewardedId by remember(adMobSettings) { mutableStateOf(adMobSettings.metaPlacementRewarded) }
 
         var adRewardBcp by remember(adMobSettings) { mutableStateOf(adMobSettings.rewardBcpPerAd.toString()) }
         var adLimit by remember(adMobSettings) { mutableStateOf(adMobSettings.dailyAdLimit.toString()) }
@@ -126,27 +168,68 @@ fun AdminAdsMediationSection(
             }
         }
 
+        val savingAdSettings = "save_admob" in inFlightActions
+        val savingAppId = "save_admob_app_id" in inFlightActions
+        val savingCooldowns = "save_ad_cooldowns" in inFlightActions
+
+        val primaryEnabledNetwork = remember(priorityOrder, unityEnabled, admobEnabled, metaEnabled) {
+            priorityOrder.firstOrNull { net ->
+                when (net) {
+                    AdNetworkType.UNITY -> unityEnabled
+                    AdNetworkType.ADMOB -> admobEnabled
+                    AdNetworkType.META -> metaEnabled
+                }
+            } ?: selectedMode.network
+        }
+
         val activeAccent = if (selectedMode.testMode) GoldAccent else EmeraldPrimary
-        val missingRealAdMobIds = selectedMode == GlobalAdMode.ADMOB_REAL &&
+        val missingRealAdMobIds = admobEnabled && !admobTestMode &&
             (rewardedUnit.isBlank() || bannerUnit.isBlank() || interstitialUnit.isBlank())
+        val missingMetaIds = metaEnabled &&
+            (metaBannerId.isBlank() && metaInterstitialId.isBlank() && metaRewardedId.isBlank())
 
         Arena3dCard(accentColor = IndigoAccent, contentPadding = PaddingValues(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Arena3dIconBadge(icon = Icons.Filled.PlayCircle, accent = IndigoAccent, contentDescription = null)
                 Spacer(Modifier.width(12.dp))
                 SectionHeader(
-                    title = "Active Ad Mode & Placements",
-                    subtitle = "One strict mode applies across all banners, interstitials & rewarded ads",
+                    title = "Multi-Network Mediation & Waterfall",
+                    subtitle = "Independent SDK toggles, priority fallback, policy gates & formats",
                     modifier = Modifier.weight(1f)
                 )
             }
+            Spacer(Modifier.height(10.dp))
+
+            // Live SDK Health Pills
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(AdNetworkType.entries) { network ->
+                    val statusText = networkHealth[network] ?: "Idle"
+                    val isEnabled = when (network) {
+                        AdNetworkType.UNITY -> unityEnabled
+                        AdNetworkType.ADMOB -> admobEnabled
+                        AdNetworkType.META -> metaEnabled
+                    }
+                    val pillColor = when {
+                        !isEnabled -> MaterialTheme.colorScheme.onSurfaceVariant
+                        statusText.contains("Fail", ignoreCase = true) || statusText.contains("Error", ignoreCase = true) -> CoralDanger
+                        statusText.contains("Ready", ignoreCase = true) || statusText.contains("Loaded", ignoreCase = true) || statusText.contains("Init", ignoreCase = true) -> EmeraldPrimary
+                        else -> IndigoAccent
+                    }
+                    StatusPill(
+                        text = "${network.name}: ${if (isEnabled) statusText else "Disabled"}",
+                        containerColor = pillColor.copy(alpha = 0.14f),
+                        contentColor = pillColor
+                    )
+                }
+            }
+
             Spacer(Modifier.height(10.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("Current Selection", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                Text("Legacy v1.0.1 Sync Mode", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
                 StatusPill(
                     text = selectedMode.label.uppercase(),
                     containerColor = activeAccent.copy(alpha = 0.16f),
@@ -161,7 +244,12 @@ fun AdminAdsMediationSection(
                         label = GlobalAdMode.UNITY_REAL.label,
                         selectedColor = EmeraldPrimary,
                         selectedSecondaryColor = EmeraldPrimary,
-                        onClick = { selectedMode = GlobalAdMode.UNITY_REAL },
+                        onClick = {
+                            selectedMode = GlobalAdMode.UNITY_REAL
+                            unityEnabled = true
+                            unityTestMode = false
+                            priorityOrder = listOf(AdNetworkType.UNITY) + priorityOrder.filterNot { it == AdNetworkType.UNITY }
+                        },
                         modifier = Modifier
                             .weight(1f)
                             .testTag("admin_ad_mode_unity_real")
@@ -171,7 +259,12 @@ fun AdminAdsMediationSection(
                         label = GlobalAdMode.UNITY_TEST.label,
                         selectedColor = GoldAccent,
                         selectedSecondaryColor = GoldAccent,
-                        onClick = { selectedMode = GlobalAdMode.UNITY_TEST },
+                        onClick = {
+                            selectedMode = GlobalAdMode.UNITY_TEST
+                            unityEnabled = true
+                            unityTestMode = true
+                            priorityOrder = listOf(AdNetworkType.UNITY) + priorityOrder.filterNot { it == AdNetworkType.UNITY }
+                        },
                         modifier = Modifier
                             .weight(1f)
                             .testTag("admin_ad_mode_unity_test")
@@ -183,7 +276,12 @@ fun AdminAdsMediationSection(
                         label = GlobalAdMode.ADMOB_REAL.label,
                         selectedColor = EmeraldPrimary,
                         selectedSecondaryColor = EmeraldPrimary,
-                        onClick = { selectedMode = GlobalAdMode.ADMOB_REAL },
+                        onClick = {
+                            selectedMode = GlobalAdMode.ADMOB_REAL
+                            admobEnabled = true
+                            admobTestMode = false
+                            priorityOrder = listOf(AdNetworkType.ADMOB) + priorityOrder.filterNot { it == AdNetworkType.ADMOB }
+                        },
                         modifier = Modifier
                             .weight(1f)
                             .testTag("admin_ad_mode_admob_real")
@@ -193,7 +291,12 @@ fun AdminAdsMediationSection(
                         label = GlobalAdMode.ADMOB_TEST.label,
                         selectedColor = GoldAccent,
                         selectedSecondaryColor = GoldAccent,
-                        onClick = { selectedMode = GlobalAdMode.ADMOB_TEST },
+                        onClick = {
+                            selectedMode = GlobalAdMode.ADMOB_TEST
+                            admobEnabled = true
+                            admobTestMode = true
+                            priorityOrder = listOf(AdNetworkType.ADMOB) + priorityOrder.filterNot { it == AdNetworkType.ADMOB }
+                        },
                         modifier = Modifier
                             .weight(1f)
                             .testTag("admin_ad_mode_admob_test")
@@ -204,47 +307,239 @@ fun AdminAdsMediationSection(
             if (missingRealAdMobIds) {
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    text = "Warning: One or more AdMob Real Unit IDs are blank. Real Mode will NOT fall back to Test Ads — fill in all Unit IDs before saving.",
+                    text = "Warning: One or more AdMob Real Unit IDs are blank. Real AdMob requests will fail over to the next enabled waterfall network if fallback is ON.",
                     style = MaterialTheme.typography.bodySmall,
                     color = CoralDanger,
                     fontWeight = FontWeight.Medium
                 )
             }
-            if (selectedMode.network == AdNetworkType.UNITY) {
-                Spacer(Modifier.height(8.dp))
+            if (missingMetaIds) {
+                Spacer(Modifier.height(6.dp))
                 Text(
-                    text = "Note: If switching Unity between Real Ads and Test Ads on an open device, restart the app so Unity Ads re-initializes in the selected mode.",
+                    text = "Warning: Meta Audience Network is enabled, but all Meta Placement IDs are blank.",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            if (selectedMode == GlobalAdMode.ADMOB_TEST) {
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    text = "Strict Test Mode: Only official Google test ads will be shown. Configured real Unit IDs are ignored.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = CoralDanger,
+                    fontWeight = FontWeight.Medium
                 )
             }
 
             Spacer(Modifier.height(12.dp))
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Arena3dToggleRow("Enable Ads Globally", adsEnabled, { adsEnabled = it }, icon = Icons.Filled.PowerSettingsNew, accentColor = IndigoAccent)
-                Arena3dToggleRow("Home Screen Banner (Max 1)", homeBannerEnabled, { homeBannerEnabled = it }, accentColor = IndigoAccent)
-                Arena3dToggleRow("Earn Screen Banner (Max 1)", earnBannerEnabled, { earnBannerEnabled = it }, accentColor = IndigoAccent)
-                Arena3dToggleRow("Game Entry / Post-Match Interstitial", ludoInterstitialEnabled, { ludoInterstitialEnabled = it }, accentColor = IndigoAccent)
+                Arena3dToggleRow("Unity Ads Enabled", unityEnabled, { unityEnabled = it }, accentColor = EmeraldPrimary)
+                if (unityEnabled) {
+                    Arena3dToggleRow("Unity Test Mode", unityTestMode, { unityTestMode = it }, accentColor = GoldAccent)
+                    Arena3dToggleRow(
+                        title = "Unity Cash-Reward Policy Approved",
+                        subtitle = "Enable only if your Unity Ads placement allows incentivized rewards",
+                        checked = unityCashPolicyApproved,
+                        onCheckedChange = { unityCashPolicyApproved = it },
+                        accentColor = GoldAccent
+                    )
+                }
+                Arena3dToggleRow("Google AdMob Enabled", admobEnabled, { admobEnabled = it }, accentColor = MaterialTheme.colorScheme.primary)
+                if (admobEnabled) {
+                    Arena3dToggleRow("AdMob Test Mode (Google Test Units)", admobTestMode, { admobTestMode = it }, accentColor = GoldAccent)
+                    Arena3dToggleRow(
+                        title = "AdMob Cash-Reward Policy Approved",
+                        subtitle = "Keep OFF unless AdMob explicitly permits cash-convertible rewarded placements",
+                        checked = admobCashPolicyApproved,
+                        onCheckedChange = { admobCashPolicyApproved = it },
+                        accentColor = CoralDanger
+                    )
+                }
+                Arena3dToggleRow("Meta Audience Network Enabled", metaEnabled, { metaEnabled = it }, accentColor = IndigoAccent)
+                if (metaEnabled) {
+                    Arena3dToggleRow("Meta Test Ads (Debug/Test Devices)", metaTestMode, { metaTestMode = it }, accentColor = GoldAccent)
+                    Arena3dToggleRow(
+                        title = "Meta Cash-Reward Policy Approved",
+                        subtitle = "Keep OFF unless Meta Audience Network explicitly approved cash-rewarded placements",
+                        checked = metaCashPolicyApproved,
+                        onCheckedChange = { metaCashPolicyApproved = it },
+                        accentColor = CoralDanger
+                    )
+                }
             }
 
             Spacer(Modifier.height(12.dp))
             Text(
-                text = if (selectedMode.network == AdNetworkType.UNITY) {
-                    "Unity Ads Configuration (ACTIVE)"
-                } else {
-                    "Unity Ads Configuration (Inactive)"
-                },
+                text = "Ad Formats & Screen Placements",
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.Bold,
-                color = if (selectedMode.network == AdNetworkType.UNITY) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Spacer(Modifier.height(6.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Arena3dToggleRow("Rewarded Video Ads", rewardedEnabled, { rewardedEnabled = it }, accentColor = IndigoAccent)
+                Arena3dToggleRow("Banner Ads (Master Toggle)", bannerEnabled, { bannerEnabled = it }, accentColor = IndigoAccent)
+                Arena3dToggleRow("Home Screen Banner (Max 1)", homeBannerEnabled, { homeBannerEnabled = it }, accentColor = IndigoAccent)
+                Arena3dToggleRow("Earn Screen Banner (Max 1)", earnBannerEnabled, { earnBannerEnabled = it }, accentColor = IndigoAccent)
+                Arena3dToggleRow("Interstitial Ads", interstitialEnabled, { interstitialEnabled = it }, accentColor = IndigoAccent)
+                Arena3dToggleRow("Game Entry / Post-Match Interstitial", ludoInterstitialEnabled, { ludoInterstitialEnabled = it }, accentColor = IndigoAccent)
+                Arena3dToggleRow("App Open Ads (Strict Daily Cap & Cooldown)", appOpenEnabled, { appOpenEnabled = it }, accentColor = IndigoAccent)
+            }
+
+            Spacer(Modifier.height(10.dp))
+            Text(
+                text = "Per-Screen Ad Gates",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold
+            )
+            Spacer(Modifier.height(6.dp))
+            val screenLabels = listOf(
+                "home" to "Home",
+                "earn" to "Earn",
+                "games" to "Mini Games",
+                "ludo" to "Ludo",
+                "quiz" to "Quiz",
+                "spin" to "Spin",
+                "scratch" to "Scratch",
+                "tasks" to "Tasks",
+                "wallet" to "Wallet"
+            )
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(screenLabels) { (key, label) ->
+                    val enabled = screenPlacements[key] ?: true
+                    Arena3dPillTab(
+                        selected = enabled,
+                        label = "$label: ${if (enabled) "ON" else "OFF"}",
+                        selectedColor = EmeraldPrimary,
+                        selectedSecondaryColor = EmeraldPrimary,
+                        onClick = {
+                            screenPlacements = screenPlacements.toMutableMap().apply { put(key, !enabled) }
+                        },
+                        modifier = Modifier.testTag("admin_ad_screen_$key")
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(12.dp))
+            Text(
+                text = "Waterfall Priority Order & Retry Policy",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold
+            )
+            Spacer(Modifier.height(6.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                priorityOrder.forEachIndexed { idx, network ->
+                    val isNetOn = when (network) {
+                        AdNetworkType.UNITY -> unityEnabled
+                        AdNetworkType.ADMOB -> admobEnabled
+                        AdNetworkType.META -> metaEnabled
+                    }
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                        shape = MaterialTheme.shapes.medium,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "#${idx + 1} ${network.name}",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = if (isNetOn) "Enabled in waterfall" else "Currently disabled",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (isNetOn) EmeraldPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                IconButton(
+                                    onClick = {
+                                        if (idx > 0) {
+                                            val updated = priorityOrder.toMutableList()
+                                            val item = updated.removeAt(idx)
+                                            updated.add(idx - 1, item)
+                                            priorityOrder = updated
+                                        }
+                                    },
+                                    enabled = idx > 0
+                                ) {
+                                    Icon(Icons.Filled.KeyboardArrowUp, contentDescription = "Move ${network.name} up")
+                                }
+                                IconButton(
+                                    onClick = {
+                                        if (idx < priorityOrder.lastIndex) {
+                                            val updated = priorityOrder.toMutableList()
+                                            val item = updated.removeAt(idx)
+                                            updated.add(idx + 1, item)
+                                            priorityOrder = updated
+                                        }
+                                    },
+                                    enabled = idx < priorityOrder.lastIndex
+                                ) {
+                                    Icon(Icons.Filled.KeyboardArrowDown, contentDescription = "Move ${network.name} down")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            Arena3dToggleRow(
+                title = "Automatic Waterfall Fallback",
+                subtitle = "Try the next enabled network automatically when the primary fails",
+                icon = Icons.Filled.Tune,
+                checked = fallbackEnabled,
+                onCheckedChange = { fallbackEnabled = it },
+                accentColor = IndigoAccent
+            )
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Arena3dTextField(
+                    value = maxRetryAttempts,
+                    onValueChange = { maxRetryAttempts = it },
+                    label = "Max Retries",
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.weight(1f)
+                )
+                Arena3dTextField(
+                    value = retryBaseDelaySec,
+                    onValueChange = { retryBaseDelaySec = it },
+                    label = "Retry Base (s)",
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Arena3dTextField(
+                    value = interstitialCooldownSec,
+                    onValueChange = { interstitialCooldownSec = it },
+                    label = "Interstitial Cool (s)",
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.weight(1f)
+                )
+                Arena3dTextField(
+                    value = appOpenCooldownSec,
+                    onValueChange = { appOpenCooldownSec = it },
+                    label = "App Open Cool (s)",
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.weight(1f)
+                )
+                Arena3dTextField(
+                    value = appOpenDailyLimit,
+                    onValueChange = { appOpenDailyLimit = it },
+                    label = "App Open / Day",
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            Spacer(Modifier.height(12.dp))
+            Text(
+                text = if (unityEnabled) "Unity Ads Configuration (ENABLED)" else "Unity Ads Configuration (Disabled)",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                color = if (unityEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
             )
             Spacer(Modifier.height(6.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -279,14 +574,10 @@ fun AdminAdsMediationSection(
 
             Spacer(Modifier.height(12.dp))
             Text(
-                text = if (selectedMode.network == AdNetworkType.ADMOB) {
-                    "Google AdMob Configuration (ACTIVE)"
-                } else {
-                    "Google AdMob Configuration (Inactive)"
-                },
+                text = if (admobEnabled) "Google AdMob Configuration (ENABLED)" else "Google AdMob Configuration (Disabled)",
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.Bold,
-                color = if (selectedMode.network == AdNetworkType.ADMOB) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                color = if (admobEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
             )
             Spacer(Modifier.height(6.dp))
             Row(
@@ -335,8 +626,9 @@ fun AdminAdsMediationSection(
             )
             Spacer(Modifier.height(6.dp))
             Arena3dCompactButton(
-                text = "Save AdMob App ID",
+                text = if (savingAppId) "Saving..." else "Save AdMob App ID",
                 icon = Icons.Filled.VerifiedUser,
+                enabled = !savingAppId,
                 onClick = { onSaveAdMobAppId(admobAppIdInput) },
                 containerColor = IndigoAccent,
                 modifier = Modifier.testTag("admin_save_admob_app_id_button")
@@ -347,6 +639,22 @@ fun AdminAdsMediationSection(
             Arena3dTextField(value = bannerUnit, onValueChange = { bannerUnit = it }, label = "AdMob Banner Unit ID")
             Spacer(Modifier.height(8.dp))
             Arena3dTextField(value = interstitialUnit, onValueChange = { interstitialUnit = it }, label = "AdMob Interstitial Unit ID")
+            Spacer(Modifier.height(8.dp))
+            Arena3dTextField(value = appOpenUnit, onValueChange = { appOpenUnit = it }, label = "AdMob App Open Unit ID")
+
+            Spacer(Modifier.height(12.dp))
+            Text(
+                text = if (metaEnabled) "Meta Audience Network Placements (ENABLED)" else "Meta Audience Network Placements (Disabled)",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                color = if (metaEnabled) IndigoAccent else MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(6.dp))
+            Arena3dTextField(value = metaBannerId, onValueChange = { metaBannerId = it }, label = "Meta Banner Placement ID")
+            Spacer(Modifier.height(8.dp))
+            Arena3dTextField(value = metaInterstitialId, onValueChange = { metaInterstitialId = it }, label = "Meta Interstitial Placement ID")
+            Spacer(Modifier.height(8.dp))
+            Arena3dTextField(value = metaRewardedId, onValueChange = { metaRewardedId = it }, label = "Meta Rewarded Video Placement ID")
 
             Spacer(Modifier.height(10.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -388,16 +696,45 @@ fun AdminAdsMediationSection(
 
             Spacer(Modifier.height(12.dp))
             Tactile3dButton(
-                text = "Save ${selectedMode.label} Config",
+                text = if (savingAdSettings) "Saving Ads Settings..." else "Save Multi-Network Ads Config",
+                enabled = !savingAdSettings,
+                isLoading = savingAdSettings,
                 onClick = {
+                    val syncedMode = when (primaryEnabledNetwork) {
+                        AdNetworkType.UNITY -> if (unityTestMode) GlobalAdMode.UNITY_TEST else GlobalAdMode.UNITY_REAL
+                        AdNetworkType.ADMOB -> if (admobTestMode) GlobalAdMode.ADMOB_TEST else GlobalAdMode.ADMOB_REAL
+                        AdNetworkType.META -> if (admobTestMode) GlobalAdMode.ADMOB_TEST else GlobalAdMode.ADMOB_REAL
+                    }
                     onSaveAdMob(
-                        adMobSettings.withGlobalAdMode(selectedMode).copy(
+                        adMobSettings.withGlobalAdMode(syncedMode).copy(
                             adsEnabled = adsEnabled,
-                            bannerEnabled = homeBannerEnabled || earnBannerEnabled,
+                            admobEnabled = admobEnabled,
+                            unityEnabled = unityEnabled,
+                            metaEnabled = metaEnabled,
+                            admobTestMode = admobTestMode,
+                            unityTestMode = unityTestMode,
+                            metaTestMode = metaTestMode,
+                            admobCashRewardPolicyApproved = admobCashPolicyApproved,
+                            unityCashRewardPolicyApproved = unityCashPolicyApproved,
+                            metaCashRewardPolicyApproved = metaCashPolicyApproved,
+                            rewardedEnabled = rewardedEnabled,
+                            bannerEnabled = bannerEnabled,
                             homeBannerEnabled = homeBannerEnabled,
                             earnBannerEnabled = earnBannerEnabled,
-                            interstitialEnabled = ludoInterstitialEnabled,
+                            interstitialEnabled = interstitialEnabled,
                             ludoInterstitialEnabled = ludoInterstitialEnabled,
+                            appOpenEnabled = appOpenEnabled,
+                            screenPlacements = screenPlacements,
+                            priorityOrder = priorityOrder.map { it.name },
+                            fallbackEnabled = fallbackEnabled,
+                            maxRetryAttempts = (maxRetryAttempts.toIntOrNull() ?: adMobSettings.maxRetryAttempts).coerceIn(0, 5),
+                            retryBaseDelaySeconds = (retryBaseDelaySec.toLongOrNull() ?: adMobSettings.retryBaseDelaySeconds).coerceIn(1L, 30L),
+                            interstitialCooldownSeconds = (interstitialCooldownSec.toLongOrNull() ?: adMobSettings.interstitialCooldownSeconds).coerceIn(5L, 600L),
+                            appOpenCooldownSeconds = (appOpenCooldownSec.toLongOrNull() ?: adMobSettings.appOpenCooldownSeconds).coerceIn(30L, 3600L),
+                            appOpenDailyLimit = (appOpenDailyLimit.toLongOrNull() ?: adMobSettings.appOpenDailyLimit).coerceIn(0L, 20L),
+                            bannerNetwork = primaryEnabledNetwork.name,
+                            interstitialNetwork = primaryEnabledNetwork.name,
+                            rewardedNetwork = primaryEnabledNetwork.name,
                             unityGameId = unityGameId.trim().ifBlank { "800500675" },
                             unityBannerPlacement = unityBannerId.trim().ifBlank { "BP_Banner_Android" },
                             unityInterstitialPlacement = unityInterstitialId.trim().ifBlank { "BP_Interstitial_Android" },
@@ -405,6 +742,10 @@ fun AdminAdsMediationSection(
                             rewardedUnitId = rewardedUnit.trim(),
                             bannerUnitId = bannerUnit.trim(),
                             interstitialUnitId = interstitialUnit.trim(),
+                            admobAppOpenUnitId = appOpenUnit.trim(),
+                            metaPlacementBanner = metaBannerId.trim(),
+                            metaPlacementInterstitial = metaInterstitialId.trim(),
+                            metaPlacementRewarded = metaRewardedId.trim(),
                             rewardBcpPerAd = (adRewardBcp.toLongOrNull() ?: adMobSettings.rewardBcpPerAd).coerceIn(1L, 500L),
                             dailyAdLimit = (adLimit.toLongOrNull() ?: adMobSettings.dailyAdLimit).coerceAtLeast(1L),
                             perUserTotalAdLimit = (adTotalLimit.toLongOrNull() ?: adMobSettings.perUserTotalAdLimit).coerceAtLeast(0L),
@@ -414,7 +755,7 @@ fun AdminAdsMediationSection(
                     )
                 },
                 containerColor = IndigoAccent,
-                contentColor = Color.White,
+                contentColor = MaterialTheme.colorScheme.onPrimary,
                 skirtColor = IndigoSkirt,
                 height = 46.dp,
                 modifier = Modifier
@@ -486,8 +827,9 @@ fun AdminAdsMediationSection(
 
             Spacer(Modifier.height(12.dp))
             Tactile3dButton(
-                text = "Save Tiered Ad Rules",
-                enabled = scratchValid.isSuccess && spinValid.isSuccess && watchValid.isSuccess,
+                text = if (savingCooldowns) "Saving Rules..." else "Save Tiered Ad Rules",
+                enabled = !savingCooldowns && scratchValid.isSuccess && spinValid.isSuccess && watchValid.isSuccess,
+                isLoading = savingCooldowns,
                 onClick = {
                     onSaveAdCooldown(
                         AdCooldownConfigPayload(

@@ -1,6 +1,9 @@
 package com.example.domain
 
 import com.example.data.model.AdCooldownTier
+import com.example.data.model.AdFormatType
+import com.example.data.model.AdMobSettingsPayload
+import com.example.data.model.AdNetworkType
 import com.example.data.model.CheckinConfigPayload
 import com.example.data.model.EarningTask
 import com.example.data.model.GameContestConfig
@@ -22,11 +25,17 @@ import com.example.data.model.TaskLifecycleStatus
 import com.example.data.model.TaskSubmission
 import com.example.data.model.TaskVerificationMode
 import com.example.data.model.TransactionSource
+import com.example.data.model.TransactionType
+import com.example.data.model.WalletTransaction
 import com.example.data.model.WithdrawalMethod
+import com.example.data.model.WithdrawalRequest
+import com.google.firebase.Timestamp
 import kotlinx.serialization.json.Json
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.ceil
+import kotlin.math.min
+import kotlin.math.pow
 
 object AdminAccessPolicy {
     const val BOOTSTRAP_ADMIN_EMAIL = "souvikpati22@gmail.com"
@@ -59,6 +68,7 @@ object WalletLedgerPolicy {
         return when (source) {
             TransactionSource.ADMOB_REWARD,
             TransactionSource.UNITY_AD_REWARD,
+            TransactionSource.META_AD_REWARD,
             TransactionSource.WINNER_AD_BONUS,
             TransactionSource.LUDO_MATCH,
             TransactionSource.GAME_POINTS_BONUS,
@@ -84,7 +94,8 @@ object WalletLedgerPolicy {
         if (isCredit && withdrawableEligible) {
             val lower = normalizedReason.lowercase()
             val forbiddenTerms = listOf(
-                "admob", "unity", "watch ad", "ad reward", "winner ad", "non-cashable",
+                "admob", "unity", "meta", "facebook", "audience network",
+                "watch ad", "ad reward", "winner ad", "non-cashable",
                 "noncashable", "convert ad", "game point", "ludo win", "ludo prize", "convert game"
             )
             if (forbiddenTerms.any { lower.contains(it) }) {
@@ -526,7 +537,258 @@ data class WithdrawalBreakdown(
     val finalPayable: Double
 )
 
+data class WithdrawalAllocation(
+    val amountBcp: Long,
+    val fromEligible: Long,
+    val fromNonCashable: Long,
+    val newEligible: Long,
+    val newNonCashable: Long,
+    val newTotal: Long,
+    val fromHistoricalInference: Boolean = false
+)
+
+data class WithdrawalRefundBalances(
+    val newEligible: Long,
+    val newNonCashable: Long,
+    val newTotal: Long,
+    val newPendingReserved: Long
+)
+
 object WithdrawalPolicy {
+    fun allocateWithdrawal(
+        eligibleBalance: Long,
+        nonCashableBalance: Long,
+        amountBcp: Long
+    ): Result<WithdrawalAllocation> {
+        if (amountBcp <= 0L) {
+            return Result.failure(IllegalArgumentException("Withdrawal amount must be positive."))
+        }
+        if (eligibleBalance < 0L || nonCashableBalance < 0L) {
+            return Result.failure(IllegalStateException("Invalid wallet balance state."))
+        }
+        val totalAvailable = eligibleBalance + nonCashableBalance
+        if (totalAvailable < amountBcp) {
+            return Result.failure(
+                IllegalStateException(
+                    "Insufficient BCP balance. Available: $totalAvailable BCP."
+                )
+            )
+        }
+        val fromEligible = minOf(eligibleBalance, amountBcp)
+        val fromNonCashable = amountBcp - fromEligible
+        val newEligible = eligibleBalance - fromEligible
+        val newNonCashable = nonCashableBalance - fromNonCashable
+        val newTotal = newEligible + newNonCashable
+        return Result.success(
+            WithdrawalAllocation(
+                amountBcp = amountBcp,
+                fromEligible = fromEligible,
+                fromNonCashable = fromNonCashable,
+                newEligible = newEligible,
+                newNonCashable = newNonCashable,
+                newTotal = newTotal
+            )
+        )
+    }
+
+    fun computeRefundBalances(
+        currentEligible: Long,
+        currentNonCashable: Long,
+        currentPendingReserved: Long,
+        fromEligible: Long,
+        fromNonCashable: Long
+    ): WithdrawalRefundBalances {
+        val safeEligible = currentEligible.coerceAtLeast(0L)
+        val safeNonCashable = currentNonCashable.coerceAtLeast(0L)
+        val safeFromEligible = fromEligible.coerceAtLeast(0L)
+        val safeFromNonCashable = fromNonCashable.coerceAtLeast(0L)
+        val totalRefund = safeFromEligible + safeFromNonCashable
+        val newEligible = safeEligible + safeFromEligible
+        val newNonCashable = safeNonCashable + safeFromNonCashable
+        val newTotal = newEligible + newNonCashable
+        val newPending = (currentPendingReserved - totalRefund).coerceAtLeast(0L)
+        return WithdrawalRefundBalances(
+            newEligible = newEligible,
+            newNonCashable = newNonCashable,
+            newTotal = newTotal,
+            newPendingReserved = newPending
+        )
+    }
+
+    /**
+     * Resolves exact refund split (`fromEligible` + `fromNonCashable`) for cancellations,
+     * admin rejections, or failed payouts:
+     * 1. Uses explicit `amountFromEligible` / `amountFromNonCashable` stored on the withdrawal document.
+     * 2. Falls back to explicit split on the original `WITHDRAWAL_RESERVE` transaction if present.
+     * 3. For legacy withdrawals without stored split fields, replays historical BCP transactions
+     *    strictly before the target withdrawal reserve event and restores proportionally without
+     *    inventing arbitrary `eligibleBalance` when no supporting history exists.
+     */
+    fun resolveRefundAllocation(
+        amountBcp: Long,
+        explicitFromEligible: Long?,
+        explicitFromNonCashable: Long?,
+        reserveTxFromEligible: Long? = null,
+        reserveTxFromNonCashable: Long? = null,
+        withdrawalId: String = "",
+        withdrawalIdempotencyKey: String = "",
+        withdrawalCreatedAt: Timestamp? = null,
+        historicalTransactions: List<WalletTransaction> = emptyList()
+    ): WithdrawalAllocation {
+        val safeAmount = amountBcp.coerceAtLeast(0L)
+        if (safeAmount == 0L) {
+            return WithdrawalAllocation(0L, 0L, 0L, 0L, 0L, 0L)
+        }
+
+        if (explicitFromEligible != null && explicitFromNonCashable != null &&
+            explicitFromEligible >= 0L && explicitFromNonCashable >= 0L &&
+            explicitFromEligible + explicitFromNonCashable == safeAmount
+        ) {
+            return WithdrawalAllocation(
+                amountBcp = safeAmount,
+                fromEligible = explicitFromEligible,
+                fromNonCashable = explicitFromNonCashable,
+                newEligible = 0L,
+                newNonCashable = 0L,
+                newTotal = 0L,
+                fromHistoricalInference = false
+            )
+        }
+
+        if (reserveTxFromEligible != null && reserveTxFromNonCashable != null &&
+            reserveTxFromEligible >= 0L && reserveTxFromNonCashable >= 0L &&
+            reserveTxFromEligible + reserveTxFromNonCashable == safeAmount
+        ) {
+            return WithdrawalAllocation(
+                amountBcp = safeAmount,
+                fromEligible = reserveTxFromEligible,
+                fromNonCashable = reserveTxFromNonCashable,
+                newEligible = 0L,
+                newNonCashable = 0L,
+                newTotal = 0L,
+                fromHistoricalInference = false
+            )
+        }
+
+        val sortedLedger = historicalTransactions
+            .filter {
+                it.currencyBucket != "GAME_POINTS" &&
+                    it.type != TransactionType.GAME_POINTS_CREDIT.name &&
+                    it.type != TransactionType.GAME_POINTS_DEBIT.name &&
+                    it.amount > 0L
+            }
+            .sortedWith(
+                compareBy<WalletTransaction>(
+                    { it.createdAt?.seconds ?: Long.MAX_VALUE },
+                    { it.createdAt?.nanoseconds ?: Int.MAX_VALUE },
+                    { it.id }
+                )
+            )
+
+        val targetTxId = if (withdrawalIdempotencyKey.isNotBlank()) "tx_$withdrawalIdempotencyKey" else ""
+        val fallbackTargetTxId = if (withdrawalId.isNotBlank()) "tx_wd_res_$withdrawalId" else ""
+        val targetIdx = sortedLedger.indexOfFirst { tx ->
+            (targetTxId.isNotEmpty() && tx.id == targetTxId) ||
+                (fallbackTargetTxId.isNotEmpty() && tx.id == fallbackTargetTxId) ||
+                (tx.type == TransactionType.WITHDRAWAL_RESERVE.name &&
+                    ((withdrawalId.isNotEmpty() && tx.referenceId == withdrawalId) ||
+                        (withdrawalIdempotencyKey.isNotEmpty() && tx.idempotencyKey == withdrawalIdempotencyKey)))
+        }
+
+        val priorTxs = when {
+            targetIdx >= 0 -> sortedLedger.subList(0, targetIdx)
+            withdrawalCreatedAt != null -> sortedLedger.filter { tx ->
+                val isSelfReserveOrRelease =
+                    (withdrawalId.isNotEmpty() && tx.referenceId == withdrawalId) ||
+                        (withdrawalIdempotencyKey.isNotEmpty() && tx.idempotencyKey == withdrawalIdempotencyKey)
+                val ts = tx.createdAt
+                !isSelfReserveOrRelease && ts != null &&
+                    (ts.seconds < withdrawalCreatedAt.seconds ||
+                        (ts.seconds == withdrawalCreatedAt.seconds && ts.nanoseconds <= withdrawalCreatedAt.nanoseconds))
+            }
+            else -> sortedLedger.filterNot { tx ->
+                (withdrawalId.isNotEmpty() && tx.referenceId == withdrawalId) ||
+                    (withdrawalIdempotencyKey.isNotEmpty() && tx.idempotencyKey == withdrawalIdempotencyKey)
+            }
+        }
+
+        var elig = 0L
+        var nonCash = 0L
+        val priorSplits = mutableMapOf<String, Pair<Long, Long>>()
+
+        priorTxs.forEach { tx ->
+            when (tx.type) {
+                TransactionType.CREDIT.name,
+                TransactionType.ADJUSTMENT.name,
+                TransactionType.LUDO_REWARD.name -> {
+                    if (tx.withdrawableEligible) elig += tx.amount else nonCash += tx.amount
+                }
+                TransactionType.DEBIT.name,
+                TransactionType.REVERSAL.name,
+                TransactionType.LUDO_ENTRY.name -> {
+                    val fromNc = minOf(nonCash, tx.amount)
+                    val fromEl = minOf(elig, tx.amount - fromNc)
+                    nonCash -= fromNc
+                    elig -= fromEl
+                }
+                TransactionType.WITHDRAWAL_RESERVE.name -> {
+                    val hasExplicit = tx.amountFromEligible >= 0L && tx.amountFromNonCashable >= 0L &&
+                        (tx.amountFromEligible + tx.amountFromNonCashable == tx.amount)
+                    val (fromEl, fromNc) = if (hasExplicit) {
+                        tx.amountFromEligible to tx.amountFromNonCashable
+                    } else {
+                        val el = minOf(elig, tx.amount)
+                        val nc = minOf(nonCash, tx.amount - el)
+                        el to nc
+                    }
+                    elig = (elig - fromEl).coerceAtLeast(0L)
+                    nonCash = (nonCash - fromNc).coerceAtLeast(0L)
+                    if (tx.referenceId.isNotBlank()) {
+                        priorSplits[tx.referenceId] = fromEl to fromNc
+                    }
+                }
+                TransactionType.WITHDRAWAL_RELEASE.name -> {
+                    val hasExplicit = tx.amountFromEligible >= 0L && tx.amountFromNonCashable >= 0L &&
+                        (tx.amountFromEligible + tx.amountFromNonCashable == tx.amount)
+                    if (hasExplicit) {
+                        elig += tx.amountFromEligible
+                        nonCash += tx.amountFromNonCashable
+                    } else {
+                        val matched = priorSplits[tx.referenceId]
+                        if (matched != null && matched.first + matched.second == tx.amount) {
+                            elig += matched.first
+                            nonCash += matched.second
+                        } else {
+                            // Never fabricate unverified eligibleBalance when prior reserve split is missing
+                            nonCash += tx.amount
+                        }
+                    }
+                }
+                else -> Unit
+            }
+        }
+
+        val totalBefore = elig + nonCash
+        val (inferredElig, inferredNonCash) = if (totalBefore > 0L) {
+            val fromEl = minOf(elig, safeAmount)
+            val fromNc = safeAmount - fromEl
+            fromEl to fromNc
+        } else {
+            // Deterministic zero-history fallback: never fabricate eligibleBalance without ledger proof
+            0L to safeAmount
+        }
+
+        return WithdrawalAllocation(
+            amountBcp = safeAmount,
+            fromEligible = inferredElig,
+            fromNonCashable = inferredNonCash,
+            newEligible = 0L,
+            newNonCashable = 0L,
+            newTotal = 0L,
+            fromHistoricalInference = true
+        )
+    }
+
     fun calculateBreakdown(
         amountBcp: Long,
         exchangeRatePerBcp: Double,
@@ -1064,4 +1326,200 @@ object QuizPolicy {
     fun attemptIdempotencyKey(questionId: String, attemptId: String): String =
         WalletLedgerPolicy.sanitizeKey("qz_${questionId}_${attemptId}")
 }
+
+data class ParsedWithdrawalDetails(
+    val holderName: String = "",
+    val upiId: String = "",
+    val bankName: String = "",
+    val accountNumber: String = "",
+    val ifscCode: String = "",
+    val giftDenomination: String = "",
+    val giftEmail: String = "",
+    val rawDestination: String = ""
+)
+
+object WithdrawalDetailsParser {
+    fun parse(method: String, paymentDetails: String): ParsedWithdrawalDetails {
+        val raw = paymentDetails.trim()
+        if (raw.isEmpty()) return ParsedWithdrawalDetails()
+        val upperMethod = method.trim().uppercase(Locale.US)
+        val parts = raw.split("|").map { it.trim() }
+
+        return when {
+            upperMethod == WithdrawalMethod.UPI.name || raw.startsWith("UPI:", ignoreCase = true) -> {
+                val first = parts.firstOrNull().orEmpty()
+                val holder = first.removePrefix("UPI:").removePrefix("upi:").trim()
+                val upi = parts.getOrNull(1).orEmpty().ifBlank {
+                    if (first.contains("@") && parts.size == 1) first else ""
+                }
+                ParsedWithdrawalDetails(
+                    holderName = if (holder == upi) "" else holder,
+                    upiId = upi,
+                    rawDestination = raw
+                )
+            }
+            upperMethod == WithdrawalMethod.IMPS.name || raw.startsWith("IMPS:", ignoreCase = true) -> {
+                val first = parts.firstOrNull().orEmpty()
+                val holder = first.removePrefix("IMPS:").removePrefix("imps:").trim()
+                val bank = parts.getOrNull(1).orEmpty()
+                val acct = parts.getOrNull(2).orEmpty()
+                val ifsc = parts.getOrNull(3).orEmpty().uppercase(Locale.US)
+                ParsedWithdrawalDetails(
+                    holderName = holder,
+                    bankName = bank,
+                    accountNumber = acct,
+                    ifscCode = ifsc,
+                    rawDestination = raw
+                )
+            }
+            upperMethod == WithdrawalMethod.GIFT_CARD.name || raw.startsWith("Gift Card", ignoreCase = true) -> {
+                val first = parts.firstOrNull().orEmpty()
+                val denom = first.substringAfter("(", "").substringBefore(")", "").trim()
+                val email = parts.getOrNull(1).orEmpty()
+                ParsedWithdrawalDetails(
+                    giftDenomination = denom,
+                    giftEmail = email,
+                    rawDestination = raw
+                )
+            }
+            else -> ParsedWithdrawalDetails(rawDestination = raw)
+        }
+    }
+
+    fun formatFullRequestSummary(
+        req: WithdrawalRequest,
+        userName: String = "",
+        userEmail: String = ""
+    ): String {
+        val parsed = parse(req.method, req.paymentDetails)
+        return buildString {
+            appendLine("Withdrawal Request ID: ${req.id}")
+            appendLine("Status: ${req.status}")
+            appendLine("User ID: ${req.userId}")
+            if (userName.isNotBlank()) appendLine("User Name: $userName")
+            if (userEmail.isNotBlank()) appendLine("User Email: $userEmail")
+            appendLine("Method: ${req.method}")
+            appendLine("Amount: ${req.amountBcp} BCP (Fee: ${req.feeBcp} BCP, Net: ${req.netBcp} BCP)")
+            appendLine("Payout: ${String.format(Locale.US, "%.2f", req.estimatedPayoutAmount)} ${req.currencyCode}")
+            if (parsed.holderName.isNotBlank()) appendLine("Account Holder: ${parsed.holderName}")
+            if (parsed.upiId.isNotBlank()) appendLine("UPI ID: ${parsed.upiId}")
+            if (parsed.bankName.isNotBlank()) appendLine("Bank: ${parsed.bankName}")
+            if (parsed.accountNumber.isNotBlank()) appendLine("Account Number: ${parsed.accountNumber}")
+            if (parsed.ifscCode.isNotBlank()) appendLine("IFSC Code: ${parsed.ifscCode}")
+            if (parsed.giftDenomination.isNotBlank()) appendLine("Voucher Value: ${parsed.giftDenomination}")
+            if (parsed.giftEmail.isNotBlank()) appendLine("Delivery Email: ${parsed.giftEmail}")
+            appendLine("Payment Details: ${req.paymentDetails}")
+            if (req.paymentReference.isNotBlank()) appendLine("Transaction Ref / UTR: ${req.paymentReference}")
+            if (req.adminNote.isNotBlank()) append("Admin Note: ${req.adminNote}")
+        }.trim()
+    }
+}
+
+object ReviewEligibilityPolicy {
+    const val MIN_INSTALL_AGE_MILLIS: Long = 2L * 24L * 60L * 60L * 1000L
+    const val COOLDOWN_MILLIS: Long = 7L * 24L * 60L * 60L * 1000L
+
+    private val SAFE_ROUTES = setOf("home")
+
+    fun isEligible(
+        firstSeenAtMillis: Long,
+        nowMillis: Long,
+        lastPromptAtMillis: Long,
+        withdrawalPendingPriority: Boolean,
+        currentRoute: String,
+        isAnyDialogOpen: Boolean,
+        isBusyLoading: Boolean
+    ): Boolean {
+        if (firstSeenAtMillis <= 0L || nowMillis <= 0L) return false
+        if (isAnyDialogOpen || isBusyLoading) return false
+        if (currentRoute.trim().lowercase(Locale.US) !in SAFE_ROUTES) return false
+
+        if (lastPromptAtMillis > 0L && (nowMillis - lastPromptAtMillis) < COOLDOWN_MILLIS) {
+            return false
+        }
+
+        if (withdrawalPendingPriority) {
+            return true
+        }
+
+        return (nowMillis - firstSeenAtMillis) >= MIN_INSTALL_AGE_MILLIS
+    }
+}
+
+object AdsWaterfallPolicy {
+    private val PASSIVE_FORMATS = setOf(AdFormatType.BANNER, AdFormatType.INTERSTITIAL, AdFormatType.APP_OPEN)
+
+    fun isUnitConfigured(
+        network: AdNetworkType,
+        format: AdFormatType,
+        settings: AdMobSettingsPayload
+    ): Boolean {
+        return when (network) {
+            AdNetworkType.ADMOB -> when (format) {
+                AdFormatType.BANNER -> settings.admobTestMode || settings.bannerUnitId.isNotBlank()
+                AdFormatType.INTERSTITIAL -> settings.admobTestMode || settings.interstitialUnitId.isNotBlank()
+                AdFormatType.REWARDED -> settings.admobTestMode || settings.rewardedUnitId.isNotBlank()
+                AdFormatType.APP_OPEN -> settings.admobTestMode || settings.admobAppOpenUnitId.isNotBlank()
+            }
+            AdNetworkType.UNITY -> {
+                if (settings.unityGameId.isBlank()) return false
+                when (format) {
+                    AdFormatType.BANNER -> settings.unityBannerPlacement.isNotBlank()
+                    AdFormatType.INTERSTITIAL -> settings.unityInterstitialPlacement.isNotBlank()
+                    AdFormatType.REWARDED -> settings.unityRewardedPlacement.isNotBlank()
+                    AdFormatType.APP_OPEN -> false // Unity Ads SDK 4.22 has no dedicated App Open placement format
+                }
+            }
+            AdNetworkType.META -> when (format) {
+                AdFormatType.BANNER -> settings.metaPlacementBanner.isNotBlank()
+                AdFormatType.INTERSTITIAL -> settings.metaPlacementInterstitial.isNotBlank()
+                AdFormatType.REWARDED -> settings.metaPlacementRewarded.isNotBlank()
+                AdFormatType.APP_OPEN -> false // Meta Audience Network supports Banner/Interstitial/Rewarded/Native
+            }
+        }
+    }
+
+    fun eligibleNetworksFor(
+        format: AdFormatType,
+        screenKey: String,
+        settings: AdMobSettingsPayload,
+        isCashRewardPlacement: Boolean = false,
+        userRemoveAdsUnlocked: Boolean = false
+    ): List<AdNetworkType> {
+        if (!settings.adsEnabled) return emptyList()
+        if (format in PASSIVE_FORMATS && userRemoveAdsUnlocked) return emptyList()
+
+        val formatEnabled = when (format) {
+            AdFormatType.REWARDED -> settings.rewardedEnabled
+            AdFormatType.INTERSTITIAL -> settings.interstitialEnabled &&
+                (screenKey.lowercase(Locale.US) != "ludo" || settings.ludoInterstitialEnabled)
+            AdFormatType.BANNER -> settings.bannerEnabled
+            AdFormatType.APP_OPEN -> settings.appOpenEnabled
+        }
+        if (!formatEnabled) return emptyList()
+
+        if (screenKey.isNotBlank() && !settings.isScreenPlacementEnabled(screenKey)) {
+            return emptyList()
+        }
+
+        val ordered = settings.resolvedPriorityOrder()
+        val eligible = ordered.filter { network ->
+            if (!settings.isNetworkEnabled(network)) return@filter false
+            if (!isUnitConfigured(network, format, settings)) return@filter false
+            if (format == AdFormatType.REWARDED && isCashRewardPlacement) {
+                settings.isCashRewardPolicyApproved(network)
+            } else {
+                true
+            }
+        }
+        return if (settings.fallbackEnabled) eligible else eligible.take(1)
+    }
+
+    fun computeBackoffDelayMs(attemptIndex: Int, baseDelaySeconds: Long): Long {
+        val safeBase = baseDelaySeconds.coerceIn(1L, 30L)
+        val factor = 2.0.pow(attemptIndex.coerceIn(0, 4).toDouble()).toLong()
+        return min(safeBase * factor * 1000L, 30_000L)
+    }
+}
+
 

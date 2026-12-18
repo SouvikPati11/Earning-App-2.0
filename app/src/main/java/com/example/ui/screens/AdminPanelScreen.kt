@@ -1,7 +1,6 @@
 package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -14,23 +13,23 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.AdminPanelSettings
+import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.AssignmentTurnedIn
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CardGiftcard
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.PlayCircle
@@ -40,11 +39,10 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material.icons.filled.SupportAgent
-import androidx.compose.material.icons.filled.Tag
-import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Web
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -53,19 +51,22 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.example.core.UnifiedAdsManager
 import com.example.data.model.AccountStatus
+import com.example.data.model.AdNetworkType
 import com.example.data.model.BcpWallet
 import com.example.data.model.EarningTask
 import com.example.data.model.RewardConfig
 import com.example.data.model.SubmissionStatus
+import com.example.data.model.TaskSubmission
 import com.example.data.model.TaskVerificationMode
 import com.example.data.model.TransactionSource
 import com.example.data.model.UserProfile
@@ -73,13 +74,15 @@ import com.example.data.model.WithdrawalSettingsPayload
 import com.example.data.model.WithdrawalStatus
 import com.example.domain.AdminDateFilter
 import com.example.domain.AdminStatsCalculator
+import com.example.domain.WithdrawalDetailsParser
+import com.example.ui.components.AdminScreenshotViewerDialog
+import com.example.ui.components.AdminTaskProofPreview
 import com.example.ui.components.Arena3dCard
 import com.example.ui.components.Arena3dCompactButton
 import com.example.ui.components.Arena3dIconBadge
 import com.example.ui.components.Arena3dPageHeroHeader
 import com.example.ui.components.Arena3dPillTab
 import com.example.ui.components.Arena3dTextField
-import com.example.ui.components.Arena3dToggleRow
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.StatusPill
@@ -96,6 +99,7 @@ import com.example.ui.theme.GamePointsTeal
 import com.example.ui.theme.GoldAccent
 import com.example.ui.theme.IndigoAccent
 import com.example.ui.viewmodel.AdminViewModel
+import kotlinx.coroutines.flow.MutableStateFlow
 
 private enum class AdminTab(val label: String, val icon: ImageVector) {
     OVERVIEW("Overview", Icons.Filled.Dashboard),
@@ -103,6 +107,7 @@ private enum class AdminTab(val label: String, val icon: ImageVector) {
     TASKS("Tasks", Icons.Filled.AssignmentTurnedIn),
     REWARDS("Rewards & Ref", Icons.Filled.CardGiftcard),
     ADS("Ads & Limits", Icons.Filled.PlayCircle),
+    AD_ANALYTICS("Ad Analytics", Icons.Filled.Analytics),
     CONTESTS("Games & Quiz", Icons.Filled.EmojiEvents),
     WITHDRAWALS("Payouts", Icons.Filled.Payments),
     CMS("App & CMS", Icons.Filled.Web),
@@ -114,10 +119,12 @@ fun AdminPanelScreen(
     adminViewModel: AdminViewModel,
     rewardConfigs: Map<String, RewardConfig>,
     withdrawalSettings: WithdrawalSettingsPayload,
+    unifiedAdsManager: UnifiedAdsManager? = null,
     onBack: () -> Unit
 ) {
     BackHandler { onBack() }
 
+    val clipboard = LocalClipboardManager.current
     var selectedTab by remember { mutableStateOf(AdminTab.OVERVIEW) }
     var selectedDateFilter by remember { mutableStateOf(AdminDateFilter.LIFETIME) }
 
@@ -148,12 +155,21 @@ fun AdminPanelScreen(
     val allReferralPayouts by adminViewModel.allReferralPayouts.collectAsState()
     val announcements by adminViewModel.announcements.collectAsState()
     val campaigns by adminViewModel.campaigns.collectAsState()
+    val inFlightActions by adminViewModel.inFlightActions.collectAsState()
+    val analyticsEvents by adminViewModel.analyticsEvents.collectAsState()
+    val revenueReports by adminViewModel.revenueReports.collectAsState()
+    val networkHealth by remember(unifiedAdsManager) {
+        unifiedAdsManager?.networkHealth ?: MutableStateFlow(emptyMap<AdNetworkType, String>())
+    }.collectAsState()
+
+    val usersById = remember(users) { users.associateBy { it.userId } }
 
     var adjustTargetUser by remember { mutableStateOf<UserProfile?>(null) }
     var inspectTargetUser by remember { mutableStateOf<UserProfile?>(null) }
     var editNameTargetUser by remember { mutableStateOf<UserProfile?>(null) }
     var editingTask by remember { mutableStateOf<EarningTask?>(null) }
     var deleteTaskConfirm by remember { mutableStateOf<EarningTask?>(null) }
+    var fullScreenProof by remember { mutableStateOf<TaskSubmission?>(null) }
     var showGlobalLedger by remember { mutableStateOf(false) }
 
     val overviewStats = remember(
@@ -824,9 +840,7 @@ fun AdminPanelScreen(
                 } else {
                     items(submissions.take(25), key = { it.id }) { sub ->
                         var reviewNote by remember(sub.id) { mutableStateOf("") }
-                        val proofBitmap = remember(sub.proofUrl) {
-                            if (sub.proofUrl.startsWith("data:image")) decodeProofImageBitmap(sub.proofUrl) else null
-                        }
+                        val reviewing = "sub_${sub.id}" in inFlightActions
                         Arena3dCard(accentColor = GoldAccent, contentPadding = PaddingValues(14.dp)) {
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 Text("${sub.taskTitle} (+${sub.rewardBcp} BCP)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
@@ -837,20 +851,12 @@ fun AdminPanelScreen(
                                 Spacer(Modifier.height(4.dp))
                                 Text("Answer: ${sub.answerText}", style = MaterialTheme.typography.bodyMedium)
                             }
-                            if (proofBitmap != null) {
+                            if (sub.proofUrl.isNotBlank()) {
                                 Spacer(Modifier.height(8.dp))
-                                Image(
-                                    bitmap = proofBitmap,
-                                    contentDescription = "Submitted screenshot proof",
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(140.dp)
-                                        .clip(RoundedCornerShape(10.dp)),
-                                    contentScale = ContentScale.Crop
+                                AdminTaskProofPreview(
+                                    proofUrl = sub.proofUrl,
+                                    onOpenFullScreen = { fullScreenProof = sub }
                                 )
-                            } else if (sub.proofUrl.isNotBlank()) {
-                                Spacer(Modifier.height(4.dp))
-                                Text("Proof: ${sub.proofUrl}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                             }
                             if (sub.status == SubmissionStatus.PENDING.name) {
                                 Spacer(Modifier.height(8.dp))
@@ -858,9 +864,10 @@ fun AdminPanelScreen(
                                 Spacer(Modifier.height(10.dp))
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Arena3dCompactButton(
-                                        text = "Approve & Credit",
+                                        text = if (reviewing) "Processing..." else "Approve & Credit",
                                         icon = Icons.Filled.CheckCircle,
                                         filled = true,
+                                        enabled = !reviewing,
                                         containerColor = EmeraldPrimary,
                                         contentColor = Color.White,
                                         onClick = { adminViewModel.reviewSubmission(sub, true, reviewNote.ifBlank { "Verified" }) },
@@ -870,6 +877,7 @@ fun AdminPanelScreen(
                                         text = "Reject",
                                         icon = Icons.Filled.Close,
                                         filled = false,
+                                        enabled = !reviewing,
                                         containerColor = CoralDanger,
                                         onClick = { adminViewModel.reviewSubmission(sub, false, reviewNote.ifBlank { "Insufficient proof" }) },
                                         modifier = Modifier.weight(1f)
@@ -904,9 +912,23 @@ fun AdminPanelScreen(
                         adMobSettings = adMobSettings,
                         adMobAppIdConfig = adMobAppIdConfig,
                         adCooldownConfig = adCooldownConfig,
+                        networkHealth = networkHealth,
+                        inFlightActions = inFlightActions,
                         onSaveAdMob = { adminViewModel.saveAdMobSettings(it) },
                         onSaveAdMobAppId = { adminViewModel.saveAdMobAppIdConfig(it) },
                         onSaveAdCooldown = { adminViewModel.saveAdCooldownConfig(it) }
+                    )
+                }
+            }
+
+            AdminTab.AD_ANALYTICS -> {
+                item {
+                    AdminAdsAnalyticsSection(
+                        analyticsEvents = analyticsEvents,
+                        revenueReports = revenueReports,
+                        inFlightActions = inFlightActions,
+                        onSaveRevenueReport = { entry, onDone -> adminViewModel.saveRevenueReport(entry, onDone) },
+                        onDeleteRevenueReport = { id -> adminViewModel.deleteRevenueReport(id) }
                     )
                 }
             }
@@ -948,13 +970,143 @@ fun AdminPanelScreen(
                     items(withdrawals.take(30), key = { it.id }) { req ->
                         var payoutRef by remember(req.id) { mutableStateOf(req.paymentReference) }
                         var adminNote by remember(req.id) { mutableStateOf(req.adminNote) }
+                        val parsed = remember(req.id, req.method, req.paymentDetails) {
+                            WithdrawalDetailsParser.parse(req.method, req.paymentDetails)
+                        }
+                        val reqUser = usersById[req.userId]
+                        val updatingWd = "wd_${req.id}" in inFlightActions
+
+                        fun copyField(label: String, value: String) {
+                            if (value.isNotBlank()) {
+                                clipboard.setText(AnnotatedString(value))
+                                adminViewModel.emitAdminEvent("$label copied")
+                            }
+                        }
+
                         Arena3dCard(accentColor = MaterialTheme.colorScheme.primary, contentPadding = PaddingValues(14.dp)) {
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 Text("${req.method.replace("_", " ")} • ${formatBcp(req.amountBcp)} BCP", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                                 StatusPill(formatStatusLabel(req.status), MaterialTheme.colorScheme.secondaryContainer, MaterialTheme.colorScheme.onSecondaryContainer)
                             }
-                            Text("Est. Payout: ${"%.2f".format(req.estimatedPayoutAmount)} ${req.currencyCode} • Dest: ${req.paymentDetails}", style = MaterialTheme.typography.bodyMedium)
-                            Text("User: ${req.userId.take(12)} • ${formatTimestamp(req.createdAt)}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(
+                                text = "Est. Payout: ${"%.2f".format(req.estimatedPayoutAmount)} ${req.currencyCode} • Fee: ${req.feeBcp} BCP • Net: ${req.netBcp} BCP",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium
+                            )
+                            if (req.amountFromEligible > 0L || req.amountFromNonCashable > 0L) {
+                                Text(
+                                    text = "Bucket Split: Eligible ${formatBcp(req.amountFromEligible)} BCP • Reward/Bonus ${formatBcp(req.amountFromNonCashable)} BCP",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            Text(
+                                text = "User: ${reqUser?.displayName?.ifBlank { reqUser.email } ?: req.userId.take(12)} • ${formatTimestamp(req.createdAt)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                if (parsed.holderName.isNotBlank()) Text("Holder: ${parsed.holderName}", style = MaterialTheme.typography.bodySmall)
+                                if (parsed.upiId.isNotBlank()) Text("UPI ID: ${parsed.upiId}", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                                if (parsed.bankName.isNotBlank()) Text("Bank: ${parsed.bankName}", style = MaterialTheme.typography.bodySmall)
+                                if (parsed.accountNumber.isNotBlank()) Text("Account #: ${parsed.accountNumber}", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                                if (parsed.ifscCode.isNotBlank()) Text("IFSC: ${parsed.ifscCode}", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                                if (parsed.giftDenomination.isNotBlank()) Text("Voucher: ${parsed.giftDenomination}", style = MaterialTheme.typography.bodySmall)
+                                if (parsed.giftEmail.isNotBlank()) Text("Delivery Email: ${parsed.giftEmail}", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                                if (parsed.upiId.isBlank() && parsed.accountNumber.isBlank() && parsed.giftEmail.isBlank()) {
+                                    Text("Destination: ${req.paymentDetails}", style = MaterialTheme.typography.bodySmall)
+                                }
+                                if (req.paymentReference.isNotBlank()) {
+                                    Text("Tx Ref / UTR: ${req.paymentReference}", style = MaterialTheme.typography.bodySmall, color = EmeraldPrimary)
+                                }
+                            }
+                            Spacer(Modifier.height(8.dp))
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (parsed.upiId.isNotBlank()) {
+                                    item {
+                                        Arena3dCompactButton(
+                                            text = "Copy UPI",
+                                            icon = Icons.Filled.ContentCopy,
+                                            filled = false,
+                                            onClick = { copyField("UPI ID", parsed.upiId) },
+                                            modifier = Modifier.minimumInteractiveComponentSize()
+                                        )
+                                    }
+                                }
+                                if (parsed.accountNumber.isNotBlank()) {
+                                    item {
+                                        Arena3dCompactButton(
+                                            text = "Copy Account",
+                                            icon = Icons.Filled.ContentCopy,
+                                            filled = false,
+                                            onClick = { copyField("Account number", parsed.accountNumber) },
+                                            modifier = Modifier.minimumInteractiveComponentSize()
+                                        )
+                                    }
+                                }
+                                if (parsed.ifscCode.isNotBlank()) {
+                                    item {
+                                        Arena3dCompactButton(
+                                            text = "Copy IFSC",
+                                            icon = Icons.Filled.ContentCopy,
+                                            filled = false,
+                                            onClick = { copyField("IFSC code", parsed.ifscCode) },
+                                            modifier = Modifier.minimumInteractiveComponentSize()
+                                        )
+                                    }
+                                }
+                                if (parsed.holderName.isNotBlank()) {
+                                    item {
+                                        Arena3dCompactButton(
+                                            text = "Copy Holder",
+                                            icon = Icons.Filled.ContentCopy,
+                                            filled = false,
+                                            onClick = { copyField("Account holder", parsed.holderName) },
+                                            modifier = Modifier.minimumInteractiveComponentSize()
+                                        )
+                                    }
+                                }
+                                if (parsed.giftEmail.isNotBlank()) {
+                                    item {
+                                        Arena3dCompactButton(
+                                            text = "Copy Email",
+                                            icon = Icons.Filled.ContentCopy,
+                                            filled = false,
+                                            onClick = { copyField("Gift email", parsed.giftEmail) },
+                                            modifier = Modifier.minimumInteractiveComponentSize()
+                                        )
+                                    }
+                                }
+                                if (req.paymentReference.isNotBlank()) {
+                                    item {
+                                        Arena3dCompactButton(
+                                            text = "Copy Tx ID",
+                                            icon = Icons.Filled.ContentCopy,
+                                            filled = false,
+                                            onClick = { copyField("Tx ID", req.paymentReference) },
+                                            modifier = Modifier.minimumInteractiveComponentSize()
+                                        )
+                                    }
+                                }
+                                item {
+                                    Arena3dCompactButton(
+                                        text = "Copy Full Request",
+                                        icon = Icons.Filled.ContentCopy,
+                                        filled = false,
+                                        containerColor = IndigoAccent,
+                                        onClick = {
+                                            val summary = WithdrawalDetailsParser.formatFullRequestSummary(
+                                                req = req,
+                                                userName = reqUser?.displayName.orEmpty(),
+                                                userEmail = reqUser?.email.orEmpty()
+                                            )
+                                            copyField("Full payout request", summary)
+                                        },
+                                        modifier = Modifier.minimumInteractiveComponentSize()
+                                    )
+                                }
+                            }
 
                             val terminal = req.status in listOf(
                                 WithdrawalStatus.PAID.name,
@@ -968,29 +1120,50 @@ fun AdminPanelScreen(
                                 Spacer(Modifier.height(8.dp))
                                 Arena3dTextField(value = adminNote, onValueChange = { adminNote = it }, label = "Admin Note")
                                 Spacer(Modifier.height(10.dp))
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Arena3dCompactButton(
-                                        text = "Review",
-                                        filled = false,
-                                        containerColor = MaterialTheme.colorScheme.primary,
-                                        onClick = { adminViewModel.advanceWithdrawal(req, WithdrawalStatus.UNDER_REVIEW, payoutRef, adminNote) }
-                                    )
-                                    Arena3dCompactButton(
-                                        text = "Mark Paid",
-                                        icon = Icons.Filled.CheckCircle,
-                                        filled = true,
-                                        containerColor = EmeraldPrimary,
-                                        contentColor = Color.White,
-                                        onClick = { adminViewModel.advanceWithdrawal(req, WithdrawalStatus.PAID, payoutRef.ifBlank { "TXN-${System.currentTimeMillis()}" }, adminNote) },
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    Arena3dCompactButton(
-                                        text = "Reject",
-                                        icon = Icons.Filled.Close,
-                                        filled = false,
-                                        containerColor = CoralDanger,
-                                        onClick = { adminViewModel.advanceWithdrawal(req, WithdrawalStatus.REJECTED, "", adminNote.ifBlank { "Rejected by admin" }) }
-                                    )
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    if (req.status != WithdrawalStatus.UNDER_REVIEW.name && req.status != WithdrawalStatus.APPROVED.name) {
+                                        item {
+                                            Arena3dCompactButton(
+                                                text = "Review",
+                                                filled = false,
+                                                enabled = !updatingWd,
+                                                containerColor = MaterialTheme.colorScheme.primary,
+                                                onClick = { adminViewModel.advanceWithdrawal(req, WithdrawalStatus.UNDER_REVIEW, payoutRef, adminNote) }
+                                            )
+                                        }
+                                    }
+                                    if (req.status != WithdrawalStatus.APPROVED.name) {
+                                        item {
+                                            Arena3dCompactButton(
+                                                text = "Approve",
+                                                filled = false,
+                                                enabled = !updatingWd,
+                                                containerColor = IndigoAccent,
+                                                onClick = { adminViewModel.advanceWithdrawal(req, WithdrawalStatus.APPROVED, payoutRef, adminNote.ifBlank { "Approved for payout" }) }
+                                            )
+                                        }
+                                    }
+                                    item {
+                                        Arena3dCompactButton(
+                                            text = if (updatingWd) "Saving..." else "Mark Paid",
+                                            icon = Icons.Filled.CheckCircle,
+                                            filled = true,
+                                            enabled = !updatingWd,
+                                            containerColor = EmeraldPrimary,
+                                            contentColor = Color.White,
+                                            onClick = { adminViewModel.advanceWithdrawal(req, WithdrawalStatus.PAID, payoutRef.ifBlank { "TXN-${System.currentTimeMillis()}" }, adminNote) }
+                                        )
+                                    }
+                                    item {
+                                        Arena3dCompactButton(
+                                            text = "Reject",
+                                            icon = Icons.Filled.Close,
+                                            filled = false,
+                                            enabled = !updatingWd,
+                                            containerColor = CoralDanger,
+                                            onClick = { adminViewModel.advanceWithdrawal(req, WithdrawalStatus.REJECTED, "", adminNote.ifBlank { "Rejected by admin" }) }
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1016,13 +1189,14 @@ fun AdminPanelScreen(
                         adminRoles = adminRoles,
                         announcements = announcements,
                         campaigns = campaigns,
-                        onPublishAnnouncement = { t, b, p -> adminViewModel.publishAnnouncement(t, b, p) },
+                        inFlightActions = inFlightActions,
+                        onPublishAnnouncement = { t, b, p, onDone -> adminViewModel.publishAnnouncement(t, b, p, onDone) },
                         onToggleAnnouncementActive = { id, active -> adminViewModel.toggleAnnouncementActive(id, active) },
                         onDeleteAnnouncement = { id -> adminViewModel.deleteAnnouncement(id) },
                         onSaveCampaign = { existingId, t, d, u, act -> adminViewModel.saveCampaign(existingId, t, d, u, act) },
                         onToggleCampaignActive = { id, active -> adminViewModel.toggleCampaignActive(id, active) },
                         onDeleteCampaign = { id -> adminViewModel.deleteCampaign(id) },
-                        onReplySupport = { id, st, reply -> adminViewModel.replySupport(id, st, reply) },
+                        onReplySupport = { id, st, reply, onDone -> adminViewModel.replySupport(id, st, reply, onDone) },
                         onGrantAdminRole = { uid, email, role -> adminViewModel.grantAdminRole(uid, email, role) },
                         onToggleAdminRoleActive = { uid, active -> adminViewModel.toggleAdminRoleActive(uid, active) }
                     )
@@ -1037,14 +1211,44 @@ fun AdminPanelScreen(
         }.collectAsState(initial = emptyList())
         val userSubs = submissions.filter { it.userId == target.userId }
         val userWithdrawals = withdrawals.filter { it.userId == target.userId }
+        val userReferrals = allReferrals.filter {
+            it.referrerUserId == target.userId || it.referredUserId == target.userId
+        }
+        val userSupport = supportRequests.filter { it.userId == target.userId }
 
-        AdminInspectUserDialog(
+        AdminUserDetailsDialog(
             target = target,
+            wallet = wallets[target.userId] ?: BcpWallet(),
             userTransactions = userTx,
-            submissionsCount = userSubs.size,
-            approvedSubmissionsCount = userSubs.count { it.status == SubmissionStatus.APPROVED.name },
-            withdrawalsCount = userWithdrawals.size,
+            userSubmissions = userSubs,
+            userWithdrawals = userWithdrawals,
+            userReferrals = userReferrals,
+            userSupportRequests = userSupport,
+            onCopyFeedback = { adminViewModel.emitAdminEvent(it) },
+            onEditName = {
+                inspectTargetUser = null
+                editNameTargetUser = target
+            },
+            onAdjustWallet = {
+                inspectTargetUser = null
+                adjustTargetUser = target
+            },
+            onToggleStatus = { nextStatus ->
+                adminViewModel.updateUserStatus(target.userId, nextStatus, "Admin quick action")
+            },
+            onToggleRemoveAds = { unlocked ->
+                adminViewModel.setUserRemoveAds(target.userId, unlocked, "Admin quick action")
+            },
             onDismiss = { inspectTargetUser = null }
+        )
+    }
+
+    fullScreenProof?.let { sub ->
+        AdminScreenshotViewerDialog(
+            proofUrl = sub.proofUrl,
+            title = "${sub.taskTitle} (${sub.userId.take(8)})",
+            onShowMessage = { adminViewModel.emitAdminEvent(it) },
+            onDismiss = { fullScreenProof = null }
         )
     }
 

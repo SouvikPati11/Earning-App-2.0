@@ -89,6 +89,9 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import com.example.core.AdMobManager
+import com.example.core.AppOpenAdManager
+import com.example.core.PlayReviewManager
+import com.example.core.PreferencesManager
 import com.example.core.UiState
 import com.example.core.UnifiedAdsManager
 import com.example.core.findActivity
@@ -133,6 +136,8 @@ fun AuthenticatedAppScaffold(
     auth: FirebaseAuth,
     adMobManager: AdMobManager,
     unifiedAdsManager: UnifiedAdsManager? = null,
+    preferencesManager: PreferencesManager? = null,
+    appOpenAdManager: AppOpenAdManager? = null,
     mainViewModel: MainViewModel,
     initialDeepLink: String?,
     onClearDeepLink: () -> Unit,
@@ -141,6 +146,9 @@ fun AuthenticatedAppScaffold(
     val context = LocalContext.current
     val activeAdsManager = unifiedAdsManager ?: remember(adMobManager, context) {
         UnifiedAdsManager(context.applicationContext, adMobManager)
+    }
+    val playReviewManager = remember(context, preferencesManager) {
+        preferencesManager?.let { PlayReviewManager(context.applicationContext, it) }
     }
     val prefs by mainViewModel.userPreferences.collectAsState()
     val motionEnabled = rememberMotionEnabled()
@@ -224,10 +232,12 @@ fun AuthenticatedAppScaffold(
         }
     }
 
-    LaunchedEffect(adMobSettings) {
+    LaunchedEffect(adMobSettings, userProfile?.removeAdsUnlocked) {
+        val removeAds = userProfile?.removeAdsUnlocked == true
         if (adMobSettings.adsEnabled) {
-            activeAdsManager.preloadConfiguredAds(adMobSettings)
+            activeAdsManager.preloadConfiguredAds(adMobSettings, userRemoveAdsUnlocked = removeAds)
         }
+        appOpenAdManager?.preloadIfEligible(adMobSettings)
     }
 
     // Maintenance Mode Gate for non-admin users
@@ -324,7 +334,9 @@ fun AuthenticatedAppScaffold(
                 activeAdsManager.showInterstitialIfReady(
                     activity = act,
                     settings = adMobSettings,
-                    placementEnabled = appConfig.adsEnabled && adMobSettings.adsEnabled && quizRule.interstitialEnabled
+                    placementEnabled = appConfig.adsEnabled && adMobSettings.adsEnabled && quizRule.interstitialEnabled,
+                    placementTag = "quiz",
+                    userRemoveAdsUnlocked = userProfile?.removeAdsUnlocked == true
                 )
             }
             navController.navigate(AppRoute.Quiz) {
@@ -375,11 +387,52 @@ fun AuthenticatedAppScaffold(
 
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = backStackEntry?.destination
+    val isAdminRoute = currentDestination?.hasRoute<AppRoute.Admin>() == true
+    val isSupportRoute = currentDestination?.hasRoute<AppRoute.Support>() == true
+    val isHomeRoute = currentDestination?.hasRoute<AppRoute.Home>() == true
+    val isWithdrawRoute = currentDestination?.hasRoute<AppRoute.Wallet>() == true && openWalletInWithdrawMode
     val isQuizRoute = currentDestination?.hasRoute<AppRoute.Quiz>() == true
     val isLegalRoute = currentDestination?.hasRoute<AppRoute.TermsOfUse>() == true ||
         currentDestination?.hasRoute<AppRoute.PrivacyPolicy>() == true
-    val showPrimaryChrome = currentDestination?.hasRoute<AppRoute.Admin>() != true && !isLegalRoute
+    val showPrimaryChrome = !isAdminRoute && !isLegalRoute
     val showNavChrome = showPrimaryChrome && !localLudo.active && !isMiniGameActive && !isQuizRoute
+
+    LaunchedEffect(
+        adMobSettings,
+        prefs,
+        userProfile?.removeAdsUnlocked,
+        isAdminRoute,
+        isSupportRoute,
+        isWithdrawRoute,
+        inFlightActions
+    ) {
+        appOpenAdManager?.apply {
+            latestSettings = adMobSettings
+            latestPreferences = prefs
+            isUserSignedIn = true
+            userRemoveAdsUnlocked = userProfile?.removeAdsUnlocked == true
+            isSuppressedContext = isAdminRoute || isSupportRoute || isWithdrawRoute || ("withdraw" in inFlightActions)
+        }
+    }
+
+    LaunchedEffect(
+        isHomeRoute,
+        prefs.firstAppSeenAtMillis,
+        prefs.lastReviewPromptAtMillis,
+        prefs.withdrawalReviewPendingPriority,
+        inFlightActions,
+        localLudo.active
+    ) {
+        if (isHomeRoute && playReviewManager != null) {
+            playReviewManager.maybeTriggerReview(
+                activity = context.findActivity(),
+                prefs = prefs,
+                currentRoute = "home",
+                isAnyDialogOpen = false,
+                isBusyLoading = inFlightActions.isNotEmpty() || localLudo.active
+            )
+        }
+    }
 
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.3f
 
@@ -657,6 +710,7 @@ fun AuthenticatedAppScaffold(
                                     spinSegments = mainViewModel.parseSpinSegments(),
                                     adVerificationState = adVerificationState,
                                     inFlightActions = inFlightActions,
+                                    userRemoveAdsUnlocked = userProfile?.removeAdsUnlocked == true,
                                     soundEnabled = prefs.soundEffectsEnabled,
                                     hapticsEnabled = prefs.hapticsEnabled,
                                     onClaimCheckin = { claimId -> mainViewModel.claimDailyCheckin(claimId) },
@@ -747,6 +801,7 @@ fun AuthenticatedAppScaffold(
                                     adsGloballyEnabled = appConfig.adsEnabled,
                                     adMobSettings = adMobSettings,
                                     unifiedAdsManager = activeAdsManager,
+                                    userRemoveAdsUnlocked = userProfile?.removeAdsUnlocked == true,
                                     soundEnabled = prefs.soundEffectsEnabled,
                                     hapticsEnabled = prefs.hapticsEnabled,
                                     onToggleSound = { mainViewModel.setSoundEffectsEnabled(it) },
@@ -775,6 +830,7 @@ fun AuthenticatedAppScaffold(
                                     adsGloballyEnabled = appConfig.adsEnabled,
                                     adMobSettings = adMobSettings,
                                     unifiedAdsManager = activeAdsManager,
+                                    userRemoveAdsUnlocked = userProfile?.removeAdsUnlocked == true,
                                     onClaimQuestionReward = { questionId, attemptId, isCorrect, claimId, cb ->
                                         mainViewModel.claimQuizQuestionReward(questionId, attemptId, isCorrect, claimId, cb)
                                     },
@@ -854,8 +910,12 @@ fun AuthenticatedAppScaffold(
                                 SupportScreen(
                                     requests = supportRequests,
                                     cmsConfig = cmsConfig,
+                                    inFlightActions = inFlightActions,
                                     onSubmitSupport = { subj, cat, msg, onDone ->
                                         mainViewModel.submitSupportRequest(subj, cat, msg, onDone)
+                                    },
+                                    onSendTicketReply = { req, reply, onDone ->
+                                        mainViewModel.sendSupportReply(req, reply, onDone)
                                     }
                                 )
                             }
@@ -906,6 +966,7 @@ fun AuthenticatedAppScaffold(
                                         adminViewModel = adminVm,
                                         rewardConfigs = rewardConfigs,
                                         withdrawalSettings = withdrawalSettings,
+                                        unifiedAdsManager = activeAdsManager,
                                         onBack = { navController.popBackStack() }
                                     )
                                 } else {

@@ -192,6 +192,7 @@ fun EarnScreen(
     spinSegments: List<SpinSegment>,
     adVerificationState: AdRewardVerificationState,
     inFlightActions: Set<String>,
+    userRemoveAdsUnlocked: Boolean = false,
     soundEnabled: Boolean,
     hapticsEnabled: Boolean,
     onClaimCheckin: (verifiedAdClaimId: String?) -> Unit,
@@ -221,7 +222,7 @@ fun EarnScreen(
         selectedTab
     ) {
         if (adMobSettings.adsEnabled || anyAdRequired) {
-            unifiedAdsManager.loadRewardedAd(adMobSettings)
+            unifiedAdsManager.loadRewardedAd(adMobSettings, placementTag = selectedTab.name.lowercase())
         }
     }
 
@@ -255,9 +256,11 @@ fun EarnScreen(
 
     val runWithOptionalAdGate: (
         requireAd: Boolean,
+        placementKey: String,
+        cashRewardPlacement: Boolean,
         onAbortedOrFailed: () -> Unit,
         onUnlocked: (String?) -> Unit
-    ) -> Unit = { requireAd, onAbortedOrFailed, onUnlocked ->
+    ) -> Unit = { requireAd, placementKey, cashRewardPlacement, onAbortedOrFailed, onUnlocked ->
         if (!requireAd) {
             onUnlocked(null)
         } else if (activity == null) {
@@ -268,6 +271,8 @@ fun EarnScreen(
                 activity = activity,
                 userId = currentUserId,
                 settings = adMobSettings,
+                placementTag = placementKey,
+                isCashRewardPlacement = cashRewardPlacement,
                 onEarnedReward = { _, _, claimId ->
                     onUnlocked(claimId)
                 },
@@ -321,7 +326,8 @@ fun EarnScreen(
                 ArenaBannerAdSlot(
                     settings = adMobSettings,
                     unifiedAdsManager = unifiedAdsManager,
-                    placementTag = "earn_banner",
+                    placementTag = "earn",
+                    userRemoveAdsUnlocked = userRemoveAdsUnlocked,
                     modifier = Modifier.testTag("earn_banner_ad")
                 )
             }
@@ -340,13 +346,13 @@ fun EarnScreen(
                     config = cfg,
                     checkinConfig = checkinConfig,
                     checkins = checkins,
-                    onReloadAd = { unifiedAdsManager.loadRewardedAd(adMobSettings, forceReload = true) },
+                    onReloadAd = { unifiedAdsManager.loadRewardedAd(adMobSettings, forceReload = true, placementTag = "checkin") },
                     onClaimCheckin = {
                         if (requireAd && adState !is AdLoadState.Ready) {
-                            unifiedAdsManager.loadRewardedAd(adMobSettings, forceReload = true)
+                            unifiedAdsManager.loadRewardedAd(adMobSettings, forceReload = true, placementTag = "checkin")
                             onShowMessage("Loading rewarded ad...")
                         } else {
-                            runWithOptionalAdGate(requireAd, {}) { claimId ->
+                            runWithOptionalAdGate(requireAd, "checkin", true, {}) { claimId ->
                                 ArenaFeedback.playTone(context, soundEnabled, ArenaFeedback.CueType.REWARD)
                                 ArenaFeedback.vibrate(context, hapticsEnabled)
                                 onClaimCheckin(claimId)
@@ -370,7 +376,7 @@ fun EarnScreen(
                     config = cfg,
                     sessions = scratchSessions,
                     onPreviewRewardBcp = onPreviewScratchReward,
-                    onReloadAd = { unifiedAdsManager.loadRewardedAd(adMobSettings, forceReload = true) },
+                    onReloadAd = { unifiedAdsManager.loadRewardedAd(adMobSettings, forceReload = true, placementTag = "scratch") },
                     onShowMessage = onShowMessage,
                     onVerifyAndClaimScratch = { roundId, fixedBcp, onAdAborted, cb ->
                         if (scratchCooldownSec > 0L) {
@@ -382,12 +388,14 @@ fun EarnScreen(
                             onShowMessage(msg)
                             onAdAborted(msg)
                         } else if (adState !is AdLoadState.Ready) {
-                            unifiedAdsManager.loadRewardedAd(adMobSettings, forceReload = true)
+                            unifiedAdsManager.loadRewardedAd(adMobSettings, forceReload = true, placementTag = "scratch")
                             val msg = "Loading rewarded ad... Tap again in a moment."
                             onShowMessage(msg)
                             onAdAborted(msg)
                         } else {
                             runWithOptionalAdGate(
+                                true,
+                                "scratch",
                                 true,
                                 { onAdAborted("Ad skipped or failed — 0 BCP awarded. Watch full ad to claim.") }
                             ) { claimId ->
@@ -419,7 +427,7 @@ fun EarnScreen(
                     segments = spinSegments,
                     sessions = spinSessions,
                     onPreviewSpinOutcome = onPreviewSpinOutcome,
-                    onReloadAd = { unifiedAdsManager.loadRewardedAd(adMobSettings, forceReload = true) },
+                    onReloadAd = { unifiedAdsManager.loadRewardedAd(adMobSettings, forceReload = true, placementTag = "spin") },
                     onShowMessage = onShowMessage,
                     onSpinCompletedVerifyAndCredit = { chosenSegIndex, roundId, fixedBcp, onAdAborted, cb ->
                         if (spinCooldownSec > 0L) {
@@ -431,12 +439,14 @@ fun EarnScreen(
                             onShowMessage(msg)
                             onAdAborted(msg)
                         } else if (adState !is AdLoadState.Ready) {
-                            unifiedAdsManager.loadRewardedAd(adMobSettings, forceReload = true)
+                            unifiedAdsManager.loadRewardedAd(adMobSettings, forceReload = true, placementTag = "spin")
                             val msg = "Loading rewarded ad... Tap again in a moment."
                             onShowMessage(msg)
                             onAdAborted(msg)
                         } else {
                             runWithOptionalAdGate(
+                                true,
+                                "spin",
                                 true,
                                 { onAdAborted("Ad skipped or failed — 0 BCP awarded. Watch full ad to claim.") }
                             ) { claimId ->
@@ -468,7 +478,7 @@ fun EarnScreen(
                     onLoadAd = {
                         onResetAdVerification()
                         unifiedAdsManager.resetAdShowPhase()
-                        unifiedAdsManager.loadRewardedAd(adMobSettings, forceReload = true)
+                        unifiedAdsManager.loadRewardedAd(adMobSettings, forceReload = true, placementTag = "earn")
                     },
                     onWatchAd = {
                         if (watchCooldownSec > 0L) {
@@ -481,6 +491,8 @@ fun EarnScreen(
                                 activity = activity,
                                 userId = currentUserId,
                                 settings = adMobSettings,
+                                placementTag = "earn",
+                                isCashRewardPlacement = true,
                                 onEarnedReward = { network, resolvedUnit, claimId ->
                                     ArenaFeedback.playTone(context, soundEnabled, ArenaFeedback.CueType.REWARD)
                                     onAdRewardEarned(network, resolvedUnit, claimId)
@@ -1781,7 +1793,7 @@ private fun WatchAdModule(
                     modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text("${rec.dateKey} • ${rec.adNetwork}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("${rec.dateKey} • Ad Reward", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text("+${rec.rewardBcp} BCP", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
                 }
             }

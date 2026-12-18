@@ -256,7 +256,7 @@ fun GameCompletionRewardPopup(
 
     LaunchedEffect(sessionId, adsReady, rule.rewardedAdEnabled) {
         if (adsReady && rule.rewardedAdEnabled) {
-            unifiedAdsManager?.loadRewardedAd(adMobSettings)
+            unifiedAdsManager?.loadRewardedAd(adMobSettings, placementTag = "games")
         }
     }
     DisposableEffect(sessionId) {
@@ -352,6 +352,8 @@ fun GameCompletionRewardPopup(
                         activity = act,
                         userId = currentUserId,
                         settings = adMobSettings,
+                        placementTag = "games",
+                        isCashRewardPlacement = true,
                         onEarnedReward = { network, _, claimId ->
                             isShowingAd = false
                             isClaiming = true

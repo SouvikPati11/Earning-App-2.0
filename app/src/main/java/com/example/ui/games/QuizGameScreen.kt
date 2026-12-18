@@ -97,6 +97,7 @@ fun QuizGameScreen(
     adsGloballyEnabled: Boolean,
     adMobSettings: AdMobSettingsPayload,
     unifiedAdsManager: UnifiedAdsManager?,
+    userRemoveAdsUnlocked: Boolean = false,
     onClaimQuestionReward: (questionId: String, attemptId: String, isCorrect: Boolean, verifiedAdClaimId: String?, onDone: (Result<Long>) -> Unit) -> Unit,
     onExit: () -> Unit
 ) {
@@ -117,7 +118,7 @@ fun QuizGameScreen(
 
     LaunchedEffect(adsReady, rule.rewardedAdEnabled, adMobSettings) {
         if (adsReady && rule.rewardedAdEnabled) {
-            unifiedAdsManager?.loadRewardedAd(adMobSettings)
+            unifiedAdsManager?.loadRewardedAd(adMobSettings, placementTag = "quiz")
         }
     }
 
@@ -530,7 +531,8 @@ fun QuizGameScreen(
             ArenaBannerAdSlot(
                 settings = adMobSettings,
                 unifiedAdsManager = unifiedAdsManager,
-                placementTag = "quiz_bottom_banner",
+                placementTag = "quiz",
+                userRemoveAdsUnlocked = userRemoveAdsUnlocked,
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp, vertical = 4.dp)
@@ -549,7 +551,7 @@ fun QuizGameScreen(
 
         LaunchedEffect(st.attemptId, adsReady, rule.rewardedAdEnabled) {
             if (adsReady && rule.rewardedAdEnabled) {
-                unifiedAdsManager?.loadRewardedAd(adMobSettings)
+                unifiedAdsManager?.loadRewardedAd(adMobSettings, placementTag = "quiz")
             }
         }
         DisposableEffect(st.attemptId) {
@@ -653,6 +655,8 @@ fun QuizGameScreen(
                             activity = act,
                             userId = currentUserId,
                             settings = adMobSettings,
+                            placementTag = "quiz",
+                            isCashRewardPlacement = true,
                             onEarnedReward = { _, _, claimId ->
                                 isShowingAd = false
                                 isClaiming = true
