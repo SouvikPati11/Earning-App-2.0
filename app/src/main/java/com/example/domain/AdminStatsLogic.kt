@@ -20,11 +20,13 @@ import java.util.Locale
 import java.util.TimeZone
 
 enum class AdminDateFilter(val label: String, val subtitle: String) {
-    ONE_DAY("1 Day", "Today"),
-    SEVEN_DAYS("7 Days", "Last 7 days"),
+    ONE_DAY("Today", "Today"),
+    YESTERDAY("Yesterday", "Previous day"),
+    SEVEN_DAYS("Last 7 Days", "Last 7 days"),
     CURRENT_MONTH("Current Month", "This calendar month"),
-    ONE_MONTH("1 Month", "Last 30 days"),
+    ONE_MONTH("Last 30 Days", "Last 30 days"),
     LAST_MONTH("Last Month", "Previous calendar month"),
+    CUSTOM("Custom", "Custom date range"),
     LIFETIME("Lifetime", "All time")
 }
 
@@ -81,6 +83,7 @@ object AdminStatsCalculator {
     )
 
     private val OPEN_SUPPORT_STATUSES = setOf(
+        SupportStatus.PENDING.name,
         SupportStatus.OPEN.name,
         SupportStatus.IN_PROGRESS.name
     )
@@ -88,7 +91,8 @@ object AdminStatsCalculator {
     fun dateRangeFor(
         filter: AdminDateFilter,
         nowMillis: Long = System.currentTimeMillis(),
-        timeZone: TimeZone = TimeZone.getDefault()
+        timeZone: TimeZone = TimeZone.getDefault(),
+        customRange: DateRangeMillis? = null
     ): DateRangeMillis {
         fun startOfDay(cal: Calendar): Calendar = cal.apply {
             set(Calendar.HOUR_OF_DAY, 0)
@@ -109,6 +113,19 @@ object AdminStatsCalculator {
                 val cal = Calendar.getInstance(timeZone).apply { timeInMillis = nowMillis }
                 startOfDay(cal)
                 DateRangeMillis(startInclusive = cal.timeInMillis, endInclusive = nowMillis)
+            }
+
+            AdminDateFilter.YESTERDAY -> {
+                val startCal = Calendar.getInstance(timeZone).apply {
+                    timeInMillis = nowMillis
+                    add(Calendar.DAY_OF_YEAR, -1)
+                }
+                startOfDay(startCal)
+                val endCal = Calendar.getInstance(timeZone).apply {
+                    timeInMillis = startCal.timeInMillis
+                }
+                endOfDay(endCal)
+                DateRangeMillis(startInclusive = startCal.timeInMillis, endInclusive = endCal.timeInMillis)
             }
 
             AdminDateFilter.SEVEN_DAYS -> {
@@ -147,6 +164,20 @@ object AdminStatsCalculator {
                 DateRangeMillis(startInclusive = startCal.timeInMillis, endInclusive = endCal.timeInMillis)
             }
 
+            AdminDateFilter.CUSTOM -> {
+                if (customRange?.startInclusive != null && customRange.endInclusive != null) {
+                    val rawStart = minOf(customRange.startInclusive, customRange.endInclusive)
+                    val rawEnd = maxOf(customRange.startInclusive, customRange.endInclusive)
+                    val startCal = Calendar.getInstance(timeZone).apply { timeInMillis = rawStart }
+                    startOfDay(startCal)
+                    val endCal = Calendar.getInstance(timeZone).apply { timeInMillis = rawEnd }
+                    endOfDay(endCal)
+                    DateRangeMillis(startInclusive = startCal.timeInMillis, endInclusive = endCal.timeInMillis)
+                } else {
+                    customRange ?: DateRangeMillis(startInclusive = null, endInclusive = null)
+                }
+            }
+
             AdminDateFilter.LIFETIME -> DateRangeMillis(startInclusive = null, endInclusive = null)
         }
     }
@@ -161,9 +192,10 @@ object AdminStatsCalculator {
         supportRequests: List<SupportRequest> = emptyList(),
         submissions: List<TaskSubmission> = emptyList(),
         nowMillis: Long = System.currentTimeMillis(),
-        timeZone: TimeZone = TimeZone.getDefault()
+        timeZone: TimeZone = TimeZone.getDefault(),
+        customRange: DateRangeMillis? = null
     ): AdminOverviewStats {
-        val range = dateRangeFor(filter, nowMillis, timeZone)
+        val range = dateRangeFor(filter, nowMillis, timeZone, customRange)
 
         val filteredUsers = if (filter == AdminDateFilter.LIFETIME) {
             users
@@ -299,9 +331,10 @@ object AdAnalyticsCalculator {
         filter: AdminDateFilter,
         events: List<AdAnalyticsEvent>,
         nowMillis: Long = System.currentTimeMillis(),
-        timeZone: TimeZone = TimeZone.getDefault()
+        timeZone: TimeZone = TimeZone.getDefault(),
+        customRange: DateRangeMillis? = null
     ): AdAnalyticsSummary {
-        val range = AdminStatsCalculator.dateRangeFor(filter, nowMillis, timeZone)
+        val range = AdminStatsCalculator.dateRangeFor(filter, nowMillis, timeZone, customRange)
         val filtered = if (filter == AdminDateFilter.LIFETIME) {
             events
         } else {

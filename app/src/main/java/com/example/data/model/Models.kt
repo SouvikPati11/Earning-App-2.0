@@ -96,7 +96,7 @@ enum class TransactionSource {
 }
 
 enum class TransactionStatus { PENDING, COMPLETED, REVERSED, FAILED }
-enum class SubmissionStatus { PENDING, APPROVED, REJECTED }
+enum class SubmissionStatus { PENDING, APPROVED, CLAIMED, REJECTED }
 enum class TaskVerificationMode { MANUAL, AUTOMATIC }
 enum class TaskLifecycleStatus { AVAILABLE, PENDING, APPROVED, REJECTED, COMPLETED }
 enum class WithdrawalMethod { UPI, IMPS, BINANCE, USDT, GIFT_CARD }
@@ -110,9 +110,11 @@ enum class WithdrawalStatus {
 }
 
 enum class NotificationCategory {
-    TASK_APPROVED, TASK_REJECTED, REWARD_CREDITED,
-    WITHDRAWAL_SUBMITTED, WITHDRAWAL_APPROVED, WITHDRAWAL_REJECTED, WITHDRAWAL_PAID,
-    DAILY_REMINDER, NEW_TASK, ANNOUNCEMENT, LUDO_INVITE, MATCH_UPDATE, ADMIN_ANNOUNCEMENT
+    TASK_APPROVED, TASK_REJECTED, TASK_CLAIM_AVAILABLE, TASK_CLAIMED, REWARD_CREDITED,
+    WITHDRAWAL_SUBMITTED, WITHDRAWAL_PENDING, WITHDRAWAL_APPROVED, WITHDRAWAL_REJECTED, WITHDRAWAL_PAID, WITHDRAWAL_CANCELLED,
+    SUPPORT_REPLY, SUPPORT_UPDATE,
+    REFERRAL_REGISTERED, REFERRAL_REWARD,
+    DAILY_REMINDER, NEW_TASK, ANNOUNCEMENT, LUDO_INVITE, MATCH_UPDATE, ADMIN_ANNOUNCEMENT, MAINTENANCE
 }
 
 enum class LudoMode(val playerCount: Int, val label: String) {
@@ -123,7 +125,7 @@ enum class LudoMode(val playerCount: Int, val label: String) {
 
 enum class LudoVisibility { PUBLIC, PRIVATE }
 enum class LudoRoomStatus { WAITING, ACTIVE, FINISHED, CANCELLED }
-enum class SupportStatus { OPEN, IN_PROGRESS, RESOLVED, CLOSED }
+enum class SupportStatus { PENDING, OPEN, REPLIED, IN_PROGRESS, RESOLVED, CLOSED }
 
 @Keep
 @IgnoreExtraProperties
@@ -242,6 +244,10 @@ data class TaskSubmission(
     val status: String = SubmissionStatus.PENDING.name,
     val reviewNote: String = "",
     val reviewedBy: String = "",
+    val claimTransactionId: String = "",
+    val claimAdNetwork: String = "",
+    val verifiedAdClaimId: String = "",
+    val claimedAt: Timestamp? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
@@ -589,7 +595,10 @@ data class PaymentMethodRule(
     val feePercent: Double,
     val minBcp: Long,
     val maxBcp: Long,
-    val hint: String
+    val hint: String,
+    val fixedFeeBcp: Long = 0L,
+    val dailyLimitCount: Int = 0,
+    val dailyLimitBcp: Long = 0L
 )
 
 @Serializable
@@ -604,7 +613,10 @@ data class WithdrawalSettingsPayload(
     val withdrawalStatus: String = WithdrawalSystemStatus.ACTIVE.name,
     val processingTime: String = "24–48 hours",
     val bcpToInrRate: Double = 0.10,
-    val bcpToUsdRate: Double = 0.0012,
+    val bcpToUsdRate: Double = 0.0001,
+    val dailyWithdrawalLimitCount: Int = 1,
+    val dailyWithdrawalLimitBcp: Long = 0L,
+    val dailyWithdrawalEligibilityEnabled: Boolean = true,
     val giftVouchers: List<GiftVoucherOption> = defaultGiftVouchers(),
     val giftCardDenominations: List<Long> = listOf(10L, 20L, 50L, 100L, 1000L),
     val methods: List<PaymentMethodRule> = defaultMethods()
@@ -635,11 +647,68 @@ data class WithdrawalSettingsPayload(
         )
 
         fun defaultMethods(): List<PaymentMethodRule> = listOf(
-            PaymentMethodRule("UPI", "UPI Instant", true, "Verified INR UPI payout rail", "INR", 0.10, 2.0, 500, 50000, "Enter UPI ID (e.g., name@upi)"),
-            PaymentMethodRule("IMPS", "IMPS / Bank Transfer", true, "Verified INR IMPS bank transfer", "INR", 0.10, 3.0, 1000, 100000, "Account No + IFSC"),
-            PaymentMethodRule("BINANCE", "Binance Pay", false, "Disabled pending regional crypto compliance check", "USD", 0.0012, 1.5, 1000, 100000, "Binance Pay ID"),
-            PaymentMethodRule("USDT", "USDT (TRC20/BEP20)", false, "Disabled pending regulatory compliance review", "USD", 0.0012, 2.0, 2000, 100000, "USDT Wallet Address"),
-            PaymentMethodRule("GIFT_CARD", "Digital Gift Voucher", true, "Verified digital voucher redemption", "INR", 0.10, 0.0, 100, 50000, "Delivery Email")
+            PaymentMethodRule(
+                method = "UPI",
+                displayName = "UPI Instant",
+                enabled = true,
+                complianceNote = "Verified INR UPI payout rail",
+                currencyCode = "INR",
+                exchangeRatePerBcp = 0.10,
+                feePercent = 0.0,
+                minBcp = 10L,
+                maxBcp = 1000L,
+                hint = "Enter UPI ID (e.g., name@upi)",
+                fixedFeeBcp = 1L
+            ),
+            PaymentMethodRule(
+                method = "IMPS",
+                displayName = "IMPS / Bank Transfer",
+                enabled = true,
+                complianceNote = "Verified INR IMPS bank transfer",
+                currencyCode = "INR",
+                exchangeRatePerBcp = 0.10,
+                feePercent = 3.0,
+                minBcp = 1000L,
+                maxBcp = 100000L,
+                hint = "Account No + IFSC"
+            ),
+            PaymentMethodRule(
+                method = "BINANCE",
+                displayName = "Binance Pay",
+                enabled = true,
+                complianceNote = "10,000 Points = $1 USD",
+                currencyCode = "USD",
+                exchangeRatePerBcp = 0.0001,
+                feePercent = 0.0,
+                minBcp = 10000L,
+                maxBcp = 500000L,
+                hint = "Binance Pay ID / Email",
+                fixedFeeBcp = 500L
+            ),
+            PaymentMethodRule(
+                method = "USDT",
+                displayName = "USDT (TRC20/BEP20)",
+                enabled = false,
+                complianceNote = "Disabled pending regulatory compliance review",
+                currencyCode = "USD",
+                exchangeRatePerBcp = 0.0001,
+                feePercent = 2.0,
+                minBcp = 10000L,
+                maxBcp = 500000L,
+                hint = "USDT Wallet Address"
+            ),
+            PaymentMethodRule(
+                method = "GIFT_CARD",
+                displayName = "Digital Gift Voucher",
+                enabled = true,
+                complianceNote = "Verified digital voucher redemption",
+                currencyCode = "INR",
+                exchangeRatePerBcp = 0.10,
+                feePercent = 0.0,
+                minBcp = 100L,
+                maxBcp = 50000L,
+                hint = "Delivery Email"
+            )
         )
     }
 }

@@ -1,5 +1,7 @@
 package com.example.data.repository
 
+import android.util.Log
+import com.example.core.AnalyticsManager
 import com.example.core.OperationType
 import com.example.core.handleFirestoreError
 import com.example.data.model.AccountStatus
@@ -142,8 +144,16 @@ class AdminRepository(
 
     fun observeAllWithdrawals(): Flow<List<WithdrawalRequest>> =
         db.collection("withdrawals").snapshots().map { snap ->
-            snap.toObjects(WithdrawalRequest::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            val list = snap.toObjects(WithdrawalRequest::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                 .sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+            val activeCount = list.count {
+                it.status == WithdrawalStatus.REQUESTED.name ||
+                    it.status == WithdrawalStatus.PENDING.name ||
+                    it.status == WithdrawalStatus.UNDER_REVIEW.name ||
+                    it.status == WithdrawalStatus.APPROVED.name
+            }
+            Log.d("AdminWithdrawals", "Snapshot received: total=${list.size}, active=$activeCount")
+            list
         }
 
     fun observeAllLudoRooms(): Flow<List<LudoRoom>> =
@@ -680,32 +690,26 @@ class AdminRepository(
     ): Result<Unit> {
         val (adminUid, adminEmail) = try { requireAdminActor() } catch (e: Exception) { return Result.failure(e) }
         val subRef = db.collection("task_submissions").document(submission.id)
-        val walletRef = db.collection("wallets").document(submission.userId)
-        val userRef = db.collection("users").document(submission.userId)
-        val txId = "tx_task_${submission.id}"
-        val txRef = db.collection("transactions").document(txId)
-        val refSettingsRef = db.collection("app_settings").document("referral")
-        val notifTitle = if (approve) "Task Approved (+${submission.rewardBcp} BCP)" else "Task Rejected"
-        val notifBody = if (approve) "${submission.taskTitle} verified and credited to your BCP Wallet."
-        else "${submission.taskTitle}: ${reviewNote.ifBlank { "Submission did not meet instructions." }}"
-        val notifCat = if (approve) "TASK_APPROVED" else "TASK_REJECTED"
+        val notifTitle = if (approve) "Task Approved — Claim Available" else "Task Update"
+        val notifBody = if (approve) {
+            "Your task submission was approved. Open Tasks to watch a rewarded ad and claim your points."
+        } else {
+            "Your task submission was not approved. Open Tasks for details."
+        }
+        val notifCat = if (approve) "TASK_CLAIM_AVAILABLE" else "TASK_REJECTED"
 
         return try {
             db.runTransaction { tx ->
-                // Execute ALL reads before ANY writes
                 val subSnap = tx.get(subRef)
-                val existingTx = if (approve) tx.get(txRef) else null
-                val walletSnap = if (approve) tx.get(walletRef) else null
-                val userSnap = if (approve) tx.get(userRef) else null
-                val refSettingsSnap = if (approve) tx.get(refSettingsRef) else null
-
+                if (!subSnap.exists()) {
+                    throw IllegalStateException("Submission not found.")
+                }
                 if (subSnap.getString("status") != SubmissionStatus.PENDING.name) {
                     throw IllegalStateException("Submission already reviewed.")
                 }
-                if (approve && existingTx?.exists() == true) {
-                    throw IllegalStateException("Reward already credited.")
-                }
 
+                // Approval strictly separates review from reward crediting.
+                // Points are credited ONLY when the user watches a verified rewarded ad and claims.
                 val newStatus = if (approve) SubmissionStatus.APPROVED.name else SubmissionStatus.REJECTED.name
                 val subUpdate = mutableMapOf<String, Any>(
                     "status" to newStatus,
@@ -715,132 +719,22 @@ class AdminRepository(
                 if (reviewNote.isNotBlank()) subUpdate["reviewNote"] = reviewNote.trim().take(300)
                 tx.update(subRef, subUpdate)
 
-                if (approve && walletSnap != null) {
-                    val eligible = walletSnap.getLong("eligibleBalance") ?: 0L
-                    val nonCashable = walletSnap.getLong("nonCashableBalance") ?: 0L
-                    val lifetimeEarned = walletSnap.getLong("lifetimeEarned") ?: 0L
-                    val pending = walletSnap.getLong("pendingReserved") ?: 0L
-                    val lifetimeWithdrawn = walletSnap.getLong("lifetimeWithdrawn") ?: 0L
-
-                    val newEligible = if (submission.withdrawableEligible) eligible + submission.rewardBcp else eligible
-                    val newNonCashable = if (!submission.withdrawableEligible) nonCashable + submission.rewardBcp else nonCashable
-                    val newTotal = newEligible + newNonCashable
-
-                    if (!walletSnap.exists()) {
-                        tx.set(
-                            walletRef,
-                            mapOf(
-                                "userId" to submission.userId,
-                                "totalBalance" to newTotal,
-                                "eligibleBalance" to newEligible,
-                                "nonCashableBalance" to newNonCashable,
-                                "pendingReserved" to pending,
-                                "lifetimeEarned" to lifetimeEarned + submission.rewardBcp,
-                                "lifetimeWithdrawn" to lifetimeWithdrawn,
-                                "updatedAt" to FieldValue.serverTimestamp()
-                            )
-                        )
-                    } else {
-                        tx.update(
-                            walletRef,
-                            mapOf(
-                                "totalBalance" to newTotal,
-                                "eligibleBalance" to newEligible,
-                                "nonCashableBalance" to newNonCashable,
-                                "lifetimeEarned" to lifetimeEarned + submission.rewardBcp,
-                                "updatedAt" to FieldValue.serverTimestamp()
-                            )
-                        )
-                    }
-
-                    if (userSnap != null && userSnap.exists()) {
-                        val prevEarned = userSnap.getLong("totalBcpEarned") ?: 0L
-                        tx.update(
-                            userRef,
-                            mapOf(
-                                "totalBcpEarned" to prevEarned + submission.rewardBcp,
-                                "updatedAt" to FieldValue.serverTimestamp()
-                            )
-                        )
-                    }
-
-                    tx.set(
-                        txRef,
-                        mapOf(
-                            "userId" to submission.userId,
-                            "type" to TransactionType.CREDIT.name,
-                            "source" to TransactionSource.TASK_REWARD.name,
-                            "amount" to submission.rewardBcp,
-                            "withdrawableEligible" to submission.withdrawableEligible,
-                            "status" to TransactionStatus.COMPLETED.name,
-                            "description" to "Task approved: ${submission.taskTitle}".take(240),
-                            "referenceId" to submission.id,
-                            "idempotencyKey" to "task_${submission.id}",
-                            "balanceAfter" to newTotal,
-                            "createdAt" to FieldValue.serverTimestamp(),
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
-                    )
-
-                    if (userSnap != null && userSnap.exists() && submission.rewardBcp > 0L) {
-                        val chain = (userSnap.get("referralChain") as? List<*>)
-                            ?.mapNotNull { it as? String }
-                            .orEmpty()
-                        if (chain.isNotEmpty()) {
-                            val rawRefJson = refSettingsSnap?.getString("payloadJson")
-                            val refSettings = if (!rawRefJson.isNullOrBlank()) {
-                                runCatching { json.decodeFromString<ReferralSettingsPayload>(rawRefJson) }
-                                    .getOrDefault(ReferralSettingsPayload())
-                            } else {
-                                ReferralSettingsPayload()
-                            }
-                            val commPayouts = com.example.domain.ReferralPolicy.resolveCommissionPayouts(
-                                submission.userId,
-                                chain,
-                                submission.rewardBcp,
-                                refSettings
-                            )
-                            val referredName = (userSnap.getString("displayName") ?: "Student").ifBlank { "Student" }.take(80)
-                            val refCode = (userSnap.getString("referredByCode") ?: userSnap.getString("referralCode") ?: "COMM")
-                                .ifBlank { "COMM" }
-                                .take(32)
-                                .let { if (it.length < 4) "COMM" else it }
-                            val baseKey = com.example.domain.WalletLedgerPolicy.sanitizeKey("task_${submission.id}")
-                            commPayouts.forEach { (level, pair) ->
-                                val (ancestorUid, commBcp) = pair
-                                val docId = com.example.domain.WalletLedgerPolicy
-                                    .sanitizeKey("comm_${baseKey}_L$level")
-                                    .take(128)
-                                tx.set(
-                                    db.collection("referral_payouts").document(docId),
-                                    mapOf(
-                                        "referrerUserId" to ancestorUid,
-                                        "referredUserId" to submission.userId,
-                                        "referredUserName" to referredName,
-                                        "referralCode" to refCode,
-                                        "level" to level.toLong(),
-                                        "referrerRewardBcp" to commBcp,
-                                        "refereeRewardBcp" to 0L,
-                                        "withdrawableEligible" to refSettings.rewardWithdrawableEligible,
-                                        "status" to "PENDING_REFERRER_CLAIM",
-                                        "createdAt" to FieldValue.serverTimestamp()
-                                    )
-                                )
-                            }
-                        }
-                    }
-                }
                 tx.appendUserNotification(submission.userId, notifTitle, notifBody, notifCat, "tasks")
                 tx.appendAuditLog(
                     adminUid,
                     adminEmail,
-                    if (approve) "TASK_APPROVE" else "TASK_REJECT",
+                    if (approve) "TASK_APPROVE_AWAITING_CLAIM" else "TASK_REJECT",
                     "TASK_SUBMISSION",
                     submission.id,
-                    reviewNote.ifBlank { if (approve) "Approved" else "Rejected" }
+                    reviewNote.ifBlank { if (approve) "Approved (awaiting user ad claim)" else "Rejected" }
                 )
             }.await()
 
+            AnalyticsManager.logTaskEvent(
+                eventName = if (approve) AnalyticsManager.EVENT_TASK_APPROVED else AnalyticsManager.EVENT_TASK_REJECTED,
+                verificationMode = submission.verificationMode,
+                result = if (approve) "approved_awaiting_claim" else "rejected"
+            )
             dispatchAdminPush(submission.userId, notifTitle, notifBody, notifCat, "tasks")
             Result.success(Unit)
         } catch (e: CancellationException) { throw e } catch (e: Exception) {
@@ -865,18 +759,30 @@ class AdminRepository(
         val relKey = "wd_rel_${request.id}"
         val relTxRef = db.collection("transactions").document("tx_$relKey")
         val notifCat = when (targetStatus) {
+            WithdrawalStatus.PENDING, WithdrawalStatus.UNDER_REVIEW -> "WITHDRAWAL_PENDING"
             WithdrawalStatus.APPROVED -> "WITHDRAWAL_APPROVED"
             WithdrawalStatus.PAID -> "WITHDRAWAL_PAID"
             WithdrawalStatus.REJECTED, WithdrawalStatus.FAILED -> "WITHDRAWAL_REJECTED"
+            WithdrawalStatus.CANCELLED -> "WITHDRAWAL_CANCELLED"
             else -> "WITHDRAWAL_SUBMITTED"
         }
-        val notifTitle = "Withdrawal ${targetStatus.name}"
+        val notifTitle = when (targetStatus) {
+            WithdrawalStatus.APPROVED -> "Withdrawal Approved"
+            WithdrawalStatus.PAID -> "Withdrawal Paid"
+            WithdrawalStatus.REJECTED -> "Withdrawal Rejected"
+            WithdrawalStatus.FAILED -> "Withdrawal Failed"
+            WithdrawalStatus.CANCELLED -> "Withdrawal Cancelled"
+            WithdrawalStatus.UNDER_REVIEW -> "Withdrawal Under Review"
+            else -> "Withdrawal Update"
+        }
+        // Privacy-safe message: never expose balances, payout IDs, UPI handles, or wallet addresses in push copy.
         val notifBody = when (targetStatus) {
-            WithdrawalStatus.APPROVED -> "Your ${request.amountBcp} BCP withdrawal has been approved and queued for payout."
-            WithdrawalStatus.PAID -> "Your ${request.amountBcp} BCP withdrawal is PAID (Ref: $paymentReference)."
+            WithdrawalStatus.APPROVED -> "Your withdrawal request has been approved and is queued for payout."
+            WithdrawalStatus.PAID -> "Your withdrawal has been completed. Open Wallet to view payout details."
             WithdrawalStatus.REJECTED, WithdrawalStatus.FAILED ->
-                "Withdrawal ${targetStatus.name.lowercase()}; ${request.amountBcp} BCP returned to wallet. $adminNote".trim()
-            else -> "Status updated to ${targetStatus.name}."
+                "Your withdrawal could not be processed. Open Wallet for status and refund details."
+            WithdrawalStatus.CANCELLED -> "Your withdrawal request has been cancelled."
+            else -> "Your withdrawal status has been updated. Open Wallet to check progress."
         }
 
         return try {
@@ -1081,6 +987,20 @@ class AdminRepository(
             }.await()
 
             dispatchAdminPush(request.userId, notifTitle, notifBody, notifCat, "withdraw")
+            val wdEvent = when (targetStatus) {
+                WithdrawalStatus.PAID -> AnalyticsManager.EVENT_WITHDRAWAL_PAID
+                WithdrawalStatus.APPROVED -> AnalyticsManager.EVENT_WITHDRAWAL_APPROVED
+                WithdrawalStatus.REJECTED -> AnalyticsManager.EVENT_WITHDRAWAL_REJECTED
+                WithdrawalStatus.CANCELLED -> AnalyticsManager.EVENT_WITHDRAWAL_CANCELLED
+                else -> AnalyticsManager.EVENT_WITHDRAWAL_REQUEST_SUBMITTED
+            }
+            if (targetStatus != WithdrawalStatus.REQUESTED) {
+                AnalyticsManager.logWithdrawalEvent(
+                    eventName = wdEvent,
+                    method = request.method,
+                    status = targetStatus.name
+                )
+            }
             Result.success(Unit)
         } catch (e: CancellationException) { throw e } catch (e: Exception) {
             handleFirestoreError(e, OperationType.UPDATE, wdRef.path)
@@ -1308,6 +1228,12 @@ class AdminRepository(
             }
             rule.copy(exchangeRatePerBcp = syncedRate)
         }
+        if (settings.dailyWithdrawalLimitCount < 0 || settings.dailyWithdrawalLimitCount > 100) {
+            return Result.failure(IllegalArgumentException("Daily withdrawal count limit must be between 0 (unlimited) and 100."))
+        }
+        if (settings.dailyWithdrawalLimitBcp < 0L) {
+            return Result.failure(IllegalArgumentException("Daily withdrawal points limit cannot be negative."))
+        }
         syncedMethods.forEach { rule ->
             if (rule.exchangeRatePerBcp <= 0.0) {
                 return Result.failure(IllegalArgumentException("${rule.method}: exchange rate must be greater than 0."))
@@ -1315,8 +1241,14 @@ class AdminRepository(
             if (rule.feePercent < 0.0 || rule.feePercent > 50.0) {
                 return Result.failure(IllegalArgumentException("${rule.method}: fee % must be between 0 and 50."))
             }
+            if (rule.fixedFeeBcp < 0L) {
+                return Result.failure(IllegalArgumentException("${rule.method}: fixed fee cannot be negative."))
+            }
             if (rule.minBcp < 10L || rule.maxBcp < rule.minBcp) {
-                return Result.failure(IllegalArgumentException("${rule.method}: min BCP must be >= 10 and <= max BCP."))
+                return Result.failure(IllegalArgumentException("${rule.method}: min points must be >= 10 and <= max points."))
+            }
+            if (rule.dailyLimitCount < 0 || rule.dailyLimitBcp < 0L) {
+                return Result.failure(IllegalArgumentException("${rule.method}: daily limits cannot be negative."))
             }
         }
         val normalized = settings.copy(
@@ -1828,16 +1760,19 @@ class AdminRepository(
                 tx.update(ref, update)
 
                 if (targetUserId.isNotBlank()) {
-                    val notifBody = if (cleanReply.isNotEmpty()) {
-                        cleanReply.take(180)
+                    val isReply = cleanReply.isNotEmpty()
+                    val notifCat = if (isReply) "SUPPORT_REPLY" else "SUPPORT_UPDATE"
+                    val notifTitle = if (isReply) "New Support Reply" else "Support Ticket Update"
+                    val notifBody = if (isReply) {
+                        "Support has replied to your ticket. Open Support to view the message."
                     } else {
-                        "Ticket \"${ticketSubject.ifBlank { "Support" }}\" moved to ${status.name}."
+                        "Your support ticket status has been updated to ${status.name}."
                     }
                     tx.appendUserNotification(
                         userId = targetUserId,
-                        title = "Support Update (${status.name})",
+                        title = notifTitle,
                         body = notifBody,
-                        category = "ANNOUNCEMENT",
+                        category = notifCat,
                         deepLinkRoute = "support"
                     )
                 }
@@ -1852,9 +1787,22 @@ class AdminRepository(
             }.await()
 
             if (targetUserId.isNotBlank()) {
-                val pushBody = if (cleanReply.isNotEmpty()) cleanReply.take(160) else "Ticket status: ${status.name}"
-                dispatchAdminPush(targetUserId, "Support Reply (${status.name})", pushBody, "ANNOUNCEMENT", "support")
+                val isReply = cleanReply.isNotEmpty()
+                val pushCat = if (isReply) "SUPPORT_REPLY" else "SUPPORT_UPDATE"
+                val pushTitle = if (isReply) "New Support Reply" else "Support Ticket Update"
+                val pushBody = if (isReply) {
+                    "You have a new reply from Support. Tap to open."
+                } else {
+                    "Your ticket status was updated to ${status.name}."
+                }
+                dispatchAdminPush(targetUserId, pushTitle, pushBody, pushCat, "support")
             }
+            val event = if (status == SupportStatus.CLOSED || status == SupportStatus.RESOLVED) {
+                AnalyticsManager.EVENT_SUPPORT_TICKET_CLOSED
+            } else {
+                AnalyticsManager.EVENT_SUPPORT_TICKET_REPLIED
+            }
+            AnalyticsManager.logSupportEvent(event, status.name)
             Result.success(Unit)
         } catch (e: CancellationException) { throw e } catch (e: Exception) {
             handleFirestoreError(e, OperationType.UPDATE, ref.path)

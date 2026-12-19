@@ -8,10 +8,14 @@ import android.os.Build
 import android.os.Bundle
 import android.util.Log
 import com.example.core.AdMobConfigHelper
+import com.example.core.AnalyticsManager
 import com.example.core.AppOpenAdManager
 import com.example.core.PreferencesManager
+import com.example.data.model.AdAnalyticsEventType
 import com.example.data.model.AdMobAppIdValidator
 import com.example.data.repository.AdAnalyticsRepository
+import com.example.notifications.NotificationPolicy
+import com.facebook.ads.AdSettings
 import com.facebook.ads.AudienceNetworkAds
 import com.google.android.gms.ads.MobileAds
 import com.google.firebase.FirebaseApp
@@ -43,6 +47,9 @@ class BcpArenaApplication : Application(), Application.ActivityLifecycleCallback
     override fun onCreate() {
         super.onCreate()
         initFirebaseAndAppCheck()
+        AnalyticsManager.init(this)
+        AnalyticsManager.logAppOpen()
+        logDailyActiveUserIfNeeded()
         preferencesManager = PreferencesManager(this)
         val db = FirebaseFirestore.getInstance(getString(R.string.firestore_database_id))
         adAnalyticsRepository = AdAnalyticsRepository(db, com.google.firebase.Firebase.auth)
@@ -56,11 +63,38 @@ class BcpArenaApplication : Application(), Application.ActivityLifecycleCallback
                 errorCode = errCode,
                 errorMessage = errMsg
             )
+            val analyticsEvent = when (eventType) {
+                AdAnalyticsEventType.REQUEST -> AnalyticsManager.EVENT_AD_REQUEST
+                AdAnalyticsEventType.LOAD -> AnalyticsManager.EVENT_AD_LOADED
+                AdAnalyticsEventType.IMPRESSION -> AnalyticsManager.EVENT_AD_IMPRESSION
+                AdAnalyticsEventType.COMPLETE -> AnalyticsManager.EVENT_AD_COMPLETED
+                AdAnalyticsEventType.FAILURE -> AnalyticsManager.EVENT_AD_FAILED
+            }
+            AnalyticsManager.logAdEvent(
+                eventName = analyticsEvent,
+                network = network.name,
+                format = format.name,
+                placementKey = placement,
+                failureReason = errMsg,
+                isTestMode = BuildConfig.DEBUG
+            )
         }
         registerActivityLifecycleCallbacks(this)
         initMobileAds()
         initMetaAudienceNetwork()
         createNotificationChannels()
+    }
+
+    private fun logDailyActiveUserIfNeeded() {
+        try {
+            val today = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
+            val prefs = getSharedPreferences("bcp_analytics_meta", MODE_PRIVATE)
+            if (prefs.getString("last_dau_date", null) != today) {
+                prefs.edit().putString("last_dau_date", today).apply()
+                AnalyticsManager.logDailyActiveUser()
+            }
+        } catch (_: Exception) {
+        }
     }
 
     private fun initFirebaseAndAppCheck() {
@@ -101,10 +135,13 @@ class BcpArenaApplication : Application(), Application.ActivityLifecycleCallback
     private fun initMetaAudienceNetwork() {
         appScope.launch {
             try {
+                if (BuildConfig.DEBUG) {
+                    AdSettings.setTestMode(true)
+                }
                 if (!AudienceNetworkAds.isInitialized(this@BcpArenaApplication)) {
                     AudienceNetworkAds.buildInitSettings(this@BcpArenaApplication)
                         .withInitListener { result ->
-                            Log.d(TAG, "Meta FAN init: ${result.isSuccess} (${result.message})")
+                            Log.d(TAG, "Meta FAN init (debugTest=${BuildConfig.DEBUG}): ${result.isSuccess} (${result.message})")
                         }
                         .initialize()
                 }
@@ -116,17 +153,59 @@ class BcpArenaApplication : Application(), Application.ActivityLifecycleCallback
 
     private fun createNotificationChannels() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channelId = getString(R.string.default_notification_channel_id)
-            val channelName = getString(R.string.default_notification_channel_name)
-            val channel = NotificationChannel(
-                channelId,
-                channelName,
-                NotificationManager.IMPORTANCE_DEFAULT
-            ).apply {
-                description = "Rewards, withdrawals, task updates, and Ludo match alerts"
-            }
-            val manager = getSystemService(NotificationManager::class.java)
-            manager?.createNotificationChannel(channel)
+            val manager = getSystemService(NotificationManager::class.java) ?: return
+            val channels = listOf(
+                NotificationChannel(
+                    getString(R.string.default_notification_channel_id),
+                    getString(R.string.default_notification_channel_name),
+                    NotificationManager.IMPORTANCE_DEFAULT
+                ).apply {
+                    description = "General BCP Reward alerts and updates"
+                },
+                NotificationChannel(
+                    NotificationPolicy.CHANNEL_WITHDRAWALS,
+                    "Withdrawals",
+                    NotificationManager.IMPORTANCE_HIGH
+                ).apply {
+                    description = "Withdrawal submission, approval, payout, and status updates"
+                },
+                NotificationChannel(
+                    NotificationPolicy.CHANNEL_TASKS,
+                    "Tasks & Claims",
+                    NotificationManager.IMPORTANCE_DEFAULT
+                ).apply {
+                    description = "Task approval, rejection, and reward claim notifications"
+                },
+                NotificationChannel(
+                    NotificationPolicy.CHANNEL_SUPPORT,
+                    "Support Replies",
+                    NotificationManager.IMPORTANCE_HIGH
+                ).apply {
+                    description = "Support ticket replies and status changes"
+                },
+                NotificationChannel(
+                    NotificationPolicy.CHANNEL_REFERRALS,
+                    "Referrals",
+                    NotificationManager.IMPORTANCE_DEFAULT
+                ).apply {
+                    description = "Referral registrations and reward updates"
+                },
+                NotificationChannel(
+                    NotificationPolicy.CHANNEL_WALLET,
+                    "Wallet & Rewards",
+                    NotificationManager.IMPORTANCE_DEFAULT
+                ).apply {
+                    description = "Points credits and reward transaction updates"
+                },
+                NotificationChannel(
+                    NotificationPolicy.CHANNEL_ANNOUNCEMENTS,
+                    "Announcements",
+                    NotificationManager.IMPORTANCE_DEFAULT
+                ).apply {
+                    description = "App announcements, updates, and maintenance notices"
+                }
+            )
+            manager.createNotificationChannels(channels)
         }
     }
 

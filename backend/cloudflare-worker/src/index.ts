@@ -1377,6 +1377,7 @@ async function handleWithdrawalRequest(
   ) {
     throw new Error("Invalid withdrawal payload");
   }
+  const methodKey = (body.method || "UPI").trim().toUpperCase();
   const amountBcp = Math.floor(body.amountBcp);
   const wallet = await getFirestoreDoc(env, accessToken, `wallets/${user.uid}`);
   const eligible = readIntField(wallet, "eligibleBalance", 0);
@@ -1388,18 +1389,134 @@ async function handleWithdrawalRequest(
       400
     );
   }
+
+  // Enforce withdrawal method rules, flat fee, and daily UTC limits from app_settings/withdrawal.
+  const wdSettingsDoc = await getFirestoreDoc(env, accessToken, "app_settings/withdrawal");
+  let feePercent = 0;
+  let fixedFeeBcp = 0;
+  let dailyEligibilityEnabled = true;
+  let globalDailyCountLimit = 0;
+  let globalDailyBcpLimit = 0;
+  let methodDailyCountLimit = 0;
+  let methodDailyBcpLimit = 0;
+  const rawPayload = readStringField(wdSettingsDoc, "payloadJson", "");
+  if (rawPayload) {
+    try {
+      const parsed = JSON.parse(rawPayload) as {
+        dailyWithdrawalEligibilityEnabled?: boolean;
+        dailyWithdrawalLimitCount?: number;
+        dailyWithdrawalLimitBcp?: number;
+        rules?: Record<string, {
+          enabled?: boolean;
+          minBcp?: number;
+          maxBcp?: number;
+          feePercent?: number;
+          fixedFeeBcp?: number;
+          dailyLimitCount?: number;
+          dailyLimitBcp?: number;
+        }>;
+      };
+      if (typeof parsed.dailyWithdrawalEligibilityEnabled === "boolean") {
+        dailyEligibilityEnabled = parsed.dailyWithdrawalEligibilityEnabled;
+      }
+      if (typeof parsed.dailyWithdrawalLimitCount === "number") {
+        globalDailyCountLimit = Math.max(0, Math.floor(parsed.dailyWithdrawalLimitCount));
+      }
+      if (typeof parsed.dailyWithdrawalLimitBcp === "number") {
+        globalDailyBcpLimit = Math.max(0, Math.floor(parsed.dailyWithdrawalLimitBcp));
+      }
+      const rule = parsed.rules?.[methodKey];
+      if (rule) {
+        if (rule.enabled === false) {
+          return jsonResponse({ success: false, message: `${methodKey} withdrawals are currently disabled.` }, 400);
+        }
+        if (typeof rule.minBcp === "number" && amountBcp < rule.minBcp) {
+          return jsonResponse({ success: false, message: `Minimum withdrawal for ${methodKey} is ${rule.minBcp} BCP.` }, 400);
+        }
+        if (typeof rule.maxBcp === "number" && rule.maxBcp > 0 && amountBcp > rule.maxBcp) {
+          return jsonResponse({ success: false, message: `Maximum withdrawal for ${methodKey} is ${rule.maxBcp} BCP.` }, 400);
+        }
+        feePercent = typeof rule.feePercent === "number" ? Math.max(0, rule.feePercent) : 0;
+        fixedFeeBcp = typeof rule.fixedFeeBcp === "number" ? Math.max(0, Math.floor(rule.fixedFeeBcp)) : 0;
+        methodDailyCountLimit = typeof rule.dailyLimitCount === "number" ? Math.max(0, Math.floor(rule.dailyLimitCount)) : 0;
+        methodDailyBcpLimit = typeof rule.dailyLimitBcp === "number" ? Math.max(0, Math.floor(rule.dailyLimitBcp)) : 0;
+      }
+    } catch {
+      // Preserve compatibility if legacy payloadJson is malformed.
+    }
+  }
+
+  const feeBcp = Math.round(amountBcp * (feePercent / 100)) + fixedFeeBcp;
+  const netBcp = amountBcp - feeBcp;
+  if (netBcp <= 0) {
+    return jsonResponse({ success: false, message: "Withdrawal amount must exceed applicable fee." }, 400);
+  }
+
+  const dateKey = new Date().toISOString().slice(0, 10);
+  const dailyDoc = await getFirestoreDoc(env, accessToken, `users/${user.uid}/withdrawal_daily/${dateKey}`);
+  const dailyCountUsed = readIntField(dailyDoc, "count", 0);
+  const dailyBcpUsed = readIntField(dailyDoc, "totalBcp", 0);
+  const dailyFields = (dailyDoc?.fields as Record<string, { mapValue?: { fields?: Record<string, { integerValue?: string }> } }> | undefined) ?? {};
+  const methodCountUsed = Number(dailyFields.methodCounts?.mapValue?.fields?.[methodKey]?.integerValue ?? "0");
+  const methodBcpUsed = Number(dailyFields.methodBcp?.mapValue?.fields?.[methodKey]?.integerValue ?? "0");
+
+  if (!dailyEligibilityEnabled) {
+    return jsonResponse({ success: false, message: "Daily withdrawals are temporarily paused by admin." }, 403);
+  }
+  if (globalDailyCountLimit > 0 && dailyCountUsed + 1 > globalDailyCountLimit) {
+    return jsonResponse({ success: false, message: `Daily withdrawal count limit (${globalDailyCountLimit}) reached.` }, 429);
+  }
+  if (globalDailyBcpLimit > 0 && dailyBcpUsed + amountBcp > globalDailyBcpLimit) {
+    return jsonResponse({ success: false, message: `Daily withdrawal BCP limit (${globalDailyBcpLimit}) exceeded.` }, 429);
+  }
+  if (methodDailyCountLimit > 0 && methodCountUsed + 1 > methodDailyCountLimit) {
+    return jsonResponse({ success: false, message: `Daily ${methodKey} withdrawal count limit (${methodDailyCountLimit}) reached.` }, 429);
+  }
+  if (methodDailyBcpLimit > 0 && methodBcpUsed + amountBcp > methodDailyBcpLimit) {
+    return jsonResponse({ success: false, message: `Daily ${methodKey} withdrawal BCP limit (${methodDailyBcpLimit}) exceeded.` }, 429);
+  }
+
   const fromEligible = Math.min(eligible, amountBcp);
   const fromNonCashable = amountBcp - fromEligible;
   return jsonResponse({
     success: true,
     rewardBcp: amountBcp,
+    feeBcp,
+    netBcp,
+    fixedFeeBcp,
+    feePercent,
     newBalance: totalAvailable,
     amountFromEligible: fromEligible,
     amountFromNonCashable: fromNonCashable,
     eligibleBalance: eligible,
     nonCashableBalance: nonCashable,
+    dailyCountUsed,
+    dailyBcpUsed,
     message: "Withdrawal pre-check passed.",
   });
+}
+
+function resolveNotificationChannelId(category: string, deepLink: string): string {
+  const cat = category.trim().toUpperCase();
+  const route = deepLink.trim().toLowerCase();
+  if (cat.startsWith("WITHDRAWAL") || route === "withdraw") return "bcp_withdrawals";
+  if (cat.startsWith("TASK") || cat === "NEW_TASK" || route === "tasks") return "bcp_tasks";
+  if (cat.startsWith("SUPPORT") || route === "support") return "bcp_support";
+  if (cat.startsWith("REFERRAL") || route === "referral") return "bcp_referrals";
+  if (cat.startsWith("REWARD") || cat.startsWith("WALLET") || route === "wallet") return "bcp_wallet";
+  return "bcp_announcements";
+}
+
+function sanitizeNotificationCopy(raw: string, fallback: string): string {
+  const trimmed = (raw || "").trim();
+  if (!trimmed) return fallback;
+  const emailRegex = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/;
+  const longDigitsRegex = /\b\d{10,}\b/;
+  const cryptoRegex = /\b(0x[a-fA-F0-9]{16,}|T[A-Za-z1-9]{25,})\b/;
+  if (emailRegex.test(trimmed) || longDigitsRegex.test(trimmed) || cryptoRegex.test(trimmed)) {
+    return fallback;
+  }
+  return trimmed.slice(0, 220);
 }
 
 async function handleAdminNotify(
@@ -1422,12 +1539,20 @@ async function handleAdminNotify(
     body: string;
     category: string;
     deepLinkRoute?: string;
+    eventId?: string;
   };
 
   const targetUser = await getFirestoreDoc(env, accessToken, `users/${body.targetUserId}`);
   const fcmToken = readStringField(targetUser, "fcmToken", "");
   if (fcmToken) {
-    await fetch(`https://fcm.googleapis.com/v1/projects/${env.FIREBASE_PROJECT_ID}/messages:send`, {
+    const deepLink = body.deepLinkRoute || "notifications";
+    const category = body.category || "SYSTEM";
+    const channelId = resolveNotificationChannelId(category, deepLink);
+    const safeTitle = sanitizeNotificationCopy(body.title, "BCP Reward").slice(0, 80);
+    const safeBody = sanitizeNotificationCopy(body.body, "Open BCP Reward to view this update.");
+    const eventId = sanitizeKey(body.eventId || `evt_${Date.now()}_${body.targetUserId.slice(0, 8)}`);
+
+    const fcmRes = await fetch(`https://fcm.googleapis.com/v1/projects/${env.FIREBASE_PROJECT_ID}/messages:send`, {
       method: "POST",
       headers: {
         Authorization: `Bearer ${accessToken}`,
@@ -1436,11 +1561,50 @@ async function handleAdminNotify(
       body: JSON.stringify({
         message: {
           token: fcmToken,
-          notification: { title: body.title, body: body.body },
-          data: { deep_link_route: body.deepLinkRoute || "notifications", category: body.category },
+          notification: { title: safeTitle, body: safeBody },
+          android: {
+            notification: {
+              channel_id: channelId,
+            },
+          },
+          data: {
+            event_id: eventId,
+            deep_link_route: deepLink,
+            category,
+          },
         },
       }),
     });
+
+    if (!fcmRes.ok) {
+      const errText = await fcmRes.text().catch(() => "");
+      if (fcmRes.status === 404 || errText.includes("UNREGISTERED")) {
+        const prefix = docPrefix(env);
+        await fetch(`https://firestore.googleapis.com/v1/${prefix}:commit`, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            writes: [
+              {
+                updateMask: { fieldPaths: ["fcmToken", "updatedAt"] },
+                update: {
+                  name: `${prefix}/users/${body.targetUserId}`,
+                  fields: {
+                    fcmToken: { stringValue: "" },
+                    updatedAt: { timestampValue: new Date().toISOString() },
+                  },
+                },
+              },
+            ],
+          }),
+        }).catch(() => {});
+        return jsonResponse({ success: false, message: "Stale FCM token cleared", clearedToken: true }, 410);
+      }
+      return jsonResponse({ success: false, message: `FCM dispatch failed (${fcmRes.status})` }, 502);
+    }
   }
 
   return jsonResponse({ success: true, message: fcmToken ? "FCM dispatched" : "Saved in-app notification" });

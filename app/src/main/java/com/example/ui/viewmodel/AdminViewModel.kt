@@ -50,9 +50,18 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+
+sealed interface AdminWithdrawalsState {
+    data object Loading : AdminWithdrawalsState
+    data class Success(val items: List<WithdrawalRequest>, val refreshedAtMillis: Long = System.currentTimeMillis()) : AdminWithdrawalsState
+    data class Error(val message: String) : AdminWithdrawalsState
+}
 
 /**
  * Dedicated ViewModel composed ONLY when the signed-in user is verified Admin.
@@ -123,9 +132,37 @@ class AdminViewModel(
         .catch { unwrapFirestoreError(it); emit(emptyList()) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
-    val withdrawals: StateFlow<List<WithdrawalRequest>> = repo.observeAllWithdrawals()
-        .catch { unwrapFirestoreError(it); emit(emptyList()) }
+    private val _withdrawalsRetryTrigger = MutableStateFlow(0)
+    private val _lastKnownWithdrawals = MutableStateFlow<List<WithdrawalRequest>>(emptyList())
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    val withdrawalsState: StateFlow<AdminWithdrawalsState> = _withdrawalsRetryTrigger
+        .flatMapLatest {
+            repo.observeAllWithdrawals()
+                .map<List<WithdrawalRequest>, AdminWithdrawalsState> { list ->
+                    _lastKnownWithdrawals.value = list
+                    AdminWithdrawalsState.Success(list, System.currentTimeMillis())
+                }
+                .onStart { emit(AdminWithdrawalsState.Loading) }
+                .catch { err ->
+                    val msg = unwrapFirestoreError(err).localizedMessage.orEmpty()
+                    emit(AdminWithdrawalsState.Error(msg.ifBlank { "Unable to load withdrawal requests." }))
+                }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), AdminWithdrawalsState.Loading)
+
+    val withdrawals: StateFlow<List<WithdrawalRequest>> = withdrawalsState
+        .map { state ->
+            when (state) {
+                is AdminWithdrawalsState.Success -> state.items
+                else -> _lastKnownWithdrawals.value
+            }
+        }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    fun retryWithdrawals() {
+        _withdrawalsRetryTrigger.update { it + 1 }
+    }
 
     val ludoRooms: StateFlow<List<LudoRoom>> = repo.observeAllLudoRooms()
         .catch { unwrapFirestoreError(it); emit(emptyList()) }
@@ -289,7 +326,12 @@ class AdminViewModel(
     fun reviewSubmission(sub: TaskSubmission, approve: Boolean, note: String) =
         runLockedAction("sub_${sub.id}") {
             repo.reviewTaskSubmission(sub, approve, note)
-                .onSuccess { _adminEvents.tryEmit(if (approve) "Submission approved & BCP credited." else "Submission rejected.") }
+                .onSuccess {
+                    _adminEvents.tryEmit(
+                        if (approve) "Submission approved. User can now claim reward after rewarded ad."
+                        else "Submission rejected."
+                    )
+                }
                 .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Review failed.") }
         }
 

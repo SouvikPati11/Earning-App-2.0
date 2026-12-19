@@ -3,6 +3,7 @@ package com.example.ui.viewmodel
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.core.AnalyticsManager
 import com.example.core.PreferencesManager
 import com.example.core.ThemePreference
 import com.example.core.UiState
@@ -430,6 +431,10 @@ class MainViewModel(
                         .onSuccess { rec ->
                             preferencesManager.markPendingReferralProcessed()
                             walletRepo.fetchWalletSnapshot(currentUserId)
+                            AnalyticsManager.logReferralEvent(AnalyticsManager.EVENT_REFERRAL_REGISTERED, "install_referrer")
+                            if (rec.refereeRewardBcp > 0L) {
+                                AnalyticsManager.logReferralEvent(AnalyticsManager.EVENT_REFERRAL_REWARD_CREDITED, "referee_bonus")
+                            }
                             emitMessage("Invite code applied! +${rec.refereeRewardBcp} BCP Points credited.")
                         }
                         .onFailure { err ->
@@ -456,6 +461,7 @@ class MainViewModel(
                                 .onSuccess { credited ->
                                     if (credited > 0L) {
                                         walletRepo.fetchWalletSnapshot(currentUserId)
+                                        AnalyticsManager.logReferralEvent(AnalyticsManager.EVENT_REFERRAL_REWARD_CREDITED, "referrer_bonus")
                                         emitMessage("Invite reward settled! +$credited BCP Points credited.")
                                     }
                                 }
@@ -578,6 +584,10 @@ class MainViewModel(
             authRepo.redeemReferralCode(currentUserId, rawCode, name, referralSettings.value)
                 .onSuccess { rec ->
                     walletRepo.fetchWalletSnapshot(currentUserId)
+                    AnalyticsManager.logReferralEvent(AnalyticsManager.EVENT_REFERRAL_REGISTERED, "manual_code")
+                    if (rec.refereeRewardBcp > 0L) {
+                        AnalyticsManager.logReferralEvent(AnalyticsManager.EVENT_REFERRAL_REWARD_CREDITED, "referee_bonus")
+                    }
                     emitMessage("Invite code applied! +${rec.refereeRewardBcp} BCP Points credited.")
                     onDone()
                 }
@@ -908,6 +918,32 @@ class MainViewModel(
         }
     }
 
+    fun claimApprovedTaskReward(
+        submission: TaskSubmission,
+        adNetwork: String,
+        verifiedAdClaimId: String,
+        onDone: () -> Unit = {}
+    ) = viewModelScope.launch {
+        val lockKey = "task_claim_${submission.id}"
+        if (!acquireActionLock(lockKey)) return@launch
+        try {
+            earningRepo.claimApprovedTaskReward(
+                userId = currentUserId,
+                submission = submission,
+                verifiedAdClaimId = verifiedAdClaimId,
+                adNetwork = adNetwork
+            ).onSuccess { credited ->
+                walletRepo.fetchWalletSnapshot(currentUserId)
+                emitMessage("Reward claimed! +$credited BCP Points credited.")
+                onDone()
+            }.onFailure { err ->
+                emitMessage(err.localizedMessage ?: "Could not claim task reward. Please retry.")
+            }
+        } finally {
+            releaseActionLock(lockKey)
+        }
+    }
+
     // --- WITHDRAWALS ---
     fun requestWithdrawal(
         methodRule: PaymentMethodRule,
@@ -1151,6 +1187,7 @@ class MainViewModel(
             tokens = LudoEngine.createInitialTokens(ids),
             statusLog = "${contest.title} (${mode.label}) started! Your turn — roll the dice."
         )
+        AnalyticsManager.logGameEvent(AnalyticsManager.EVENT_GAME_STARTED, contest.id.ifBlank { "ludo_contest" }, "started")
     }
 
     fun startLocalPractice(mode: LudoMode) {
@@ -1351,6 +1388,13 @@ class MainViewModel(
             statusLog = msg
         )
         _localLudo.value = updated
+        if (outcome.playerWon) {
+            AnalyticsManager.logGameEvent(
+                AnalyticsManager.EVENT_GAME_COMPLETED,
+                st.contestId.ifBlank { if (st.isPassAndPlay) "ludo_pass_play" else "ludo_practice" },
+                if (currentId == "YOU") "win" else "loss"
+            )
+        }
         if (outcome.playerWon && currentId == "YOU" && st.rewardBcp > 0L) {
             viewModelScope.launch {
                 ludoRepo.recordLocalBotWin(

@@ -36,6 +36,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.BuildConfig
 import com.example.data.model.AdAnalyticsEventType
 import com.example.data.model.AdFormatType
 import com.example.data.model.AdMobSettingsPayload
@@ -89,7 +90,8 @@ fun ArenaCompactAdSlot(
             settings = settings,
             formatOverride = null,
             isCashRewardPlacement = false,
-            userRemoveAdsUnlocked = userRemoveAdsUnlocked
+            userRemoveAdsUnlocked = userRemoveAdsUnlocked,
+            forceTestMode = BuildConfig.DEBUG
         ).filter { it.format in AdsWaterfallPolicy.COMPACT_PAGE_FORMATS }
     }
     if (candidates.isEmpty()) return

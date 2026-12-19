@@ -88,6 +88,9 @@ fun AdminPaymentRailsEditor(
     }
     var inrRateText by remember(settings) { mutableStateOf(settings.bcpToInrRate.toString()) }
     var usdRateText by remember(settings) { mutableStateOf(settings.bcpToUsdRate.toString()) }
+    var dailyEligibilityEnabled by remember(settings) { mutableStateOf(settings.dailyWithdrawalEligibilityEnabled) }
+    var globalDailyCountText by remember(settings) { mutableStateOf(settings.dailyWithdrawalLimitCount.toString()) }
+    var globalDailyBcpText by remember(settings) { mutableStateOf(settings.dailyWithdrawalLimitBcp.toString()) }
     var giftVouchers by remember(settings) {
         mutableStateOf(settings.resolvedGiftVouchers())
     }
@@ -101,6 +104,8 @@ fun AdminPaymentRailsEditor(
 
     val parsedInrRate = inrRateText.toDoubleOrNull() ?: 0.0
     val parsedUsdRate = usdRateText.toDoubleOrNull() ?: 0.0
+    val parsedGlobalDailyCount = globalDailyCountText.toIntOrNull() ?: -1
+    val parsedGlobalDailyBcp = globalDailyBcpText.toLongOrNull() ?: -1L
     val parsedVoucherBcp = voucherBcpText.toLongOrNull() ?: 0L
     val parsedVoucherInr = voucherInrText.toLongOrNull() ?: 0L
     val voucherDraftValid = parsedVoucherBcp in 1L..1_000_000L && parsedVoucherInr in 1L..100_000L
@@ -164,6 +169,41 @@ fun AdminPaymentRailsEditor(
                 onValueChange = { usdRateText = it },
                 label = "USD / 1 BCP ($)",
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                modifier = Modifier.weight(1f)
+            )
+        }
+        if (parsedUsdRate > 0.0) {
+            val ptsPerDollar = (1.0 / parsedUsdRate).toLong()
+            Text(
+                text = "Binance/USD Rate: $ptsPerDollar Points = $1.00",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary
+            )
+        }
+
+        Spacer(Modifier.height(10.dp))
+        Arena3dToggleRow(
+            title = "Daily Withdrawal Eligibility",
+            subtitle = "Allow users to submit withdrawals every day (UTC reset)",
+            icon = Icons.Filled.EventAvailable,
+            accentColor = if (dailyEligibilityEnabled) EmeraldPrimary else GoldAccent,
+            checked = dailyEligibilityEnabled,
+            onCheckedChange = { dailyEligibilityEnabled = it }
+        )
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Arena3dTextField(
+                value = globalDailyCountText,
+                onValueChange = { if (it.all(Char::isDigit)) globalDailyCountText = it },
+                label = "Daily Count Limit (0=∞)",
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                modifier = Modifier.weight(1f)
+            )
+            Arena3dTextField(
+                value = globalDailyBcpText,
+                onValueChange = { if (it.all(Char::isDigit)) globalDailyBcpText = it },
+                label = "Daily Points Limit (0=∞)",
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 modifier = Modifier.weight(1f)
             )
         }
@@ -296,12 +336,18 @@ fun AdminPaymentRailsEditor(
             var displayNameText by remember(selectedIdx, current) { mutableStateOf(current.displayName) }
             var noteText by remember(selectedIdx, current) { mutableStateOf(current.complianceNote) }
             var feeText by remember(selectedIdx, current) { mutableStateOf(current.feePercent.toString()) }
+            var fixedFeeText by remember(selectedIdx, current) { mutableStateOf(current.fixedFeeBcp.toString()) }
             var minText by remember(selectedIdx, current) { mutableStateOf(current.minBcp.toString()) }
             var maxText by remember(selectedIdx, current) { mutableStateOf(current.maxBcp.toString()) }
+            var methodDailyCountText by remember(selectedIdx, current) { mutableStateOf(current.dailyLimitCount.toString()) }
+            var methodDailyBcpText by remember(selectedIdx, current) { mutableStateOf(current.dailyLimitBcp.toString()) }
 
             val parsedFee = feeText.toDoubleOrNull() ?: -1.0
+            val parsedFixedFee = fixedFeeText.toLongOrNull() ?: -1L
             val parsedMin = minText.toLongOrNull() ?: 0L
             val parsedMax = maxText.toLongOrNull() ?: 0L
+            val parsedMethodDailyCount = methodDailyCountText.toIntOrNull() ?: -1
+            val parsedMethodDailyBcp = methodDailyBcpText.toLongOrNull() ?: -1L
             val effectiveRate = if (current.currencyCode.equals("USD", true) || current.currencyCode.equals("USDT", true)) {
                 parsedUsdRate
             } else {
@@ -311,10 +357,15 @@ fun AdminPaymentRailsEditor(
                 processingTimeText.trim().isNotBlank() &&
                 parsedInrRate > 0.0 &&
                 parsedUsdRate > 0.0 &&
+                parsedGlobalDailyCount in 0..100 &&
+                parsedGlobalDailyBcp >= 0L &&
                 giftVouchers.isNotEmpty() &&
                 parsedFee in 0.0..50.0 &&
+                parsedFixedFee >= 0L &&
                 parsedMin >= 10L &&
-                parsedMax >= parsedMin
+                parsedMax >= parsedMin &&
+                parsedMethodDailyCount >= 0 &&
+                parsedMethodDailyBcp >= 0L
 
             Spacer(Modifier.height(10.dp))
             Arena3dToggleRow(
@@ -348,16 +399,43 @@ fun AdminPaymentRailsEditor(
                     modifier = Modifier.weight(1f)
                 )
                 Arena3dTextField(
+                    value = fixedFeeText,
+                    onValueChange = { if (it.all(Char::isDigit)) fixedFeeText = it },
+                    label = "Flat Fee (pts)",
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Arena3dTextField(
                     value = minText,
-                    onValueChange = { minText = it },
+                    onValueChange = { if (it.all(Char::isDigit)) minText = it },
                     label = "Min BCP (>=10)",
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     modifier = Modifier.weight(1f)
                 )
                 Arena3dTextField(
                     value = maxText,
-                    onValueChange = { maxText = it },
+                    onValueChange = { if (it.all(Char::isDigit)) maxText = it },
                     label = "Max BCP",
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Arena3dTextField(
+                    value = methodDailyCountText,
+                    onValueChange = { if (it.all(Char::isDigit)) methodDailyCountText = it },
+                    label = "Method Daily Count (0=Global)",
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.weight(1f)
+                )
+                Arena3dTextField(
+                    value = methodDailyBcpText,
+                    onValueChange = { if (it.all(Char::isDigit)) methodDailyBcpText = it },
+                    label = "Method Daily Pts (0=Global)",
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     modifier = Modifier.weight(1f)
                 )
@@ -380,8 +458,11 @@ fun AdminPaymentRailsEditor(
                                 complianceNote = noteText.trim(),
                                 exchangeRatePerBcp = effectiveRate,
                                 feePercent = parsedFee,
+                                fixedFeeBcp = parsedFixedFee,
                                 minBcp = parsedMin,
-                                maxBcp = parsedMax
+                                maxBcp = parsedMax,
+                                dailyLimitCount = parsedMethodDailyCount,
+                                dailyLimitBcp = parsedMethodDailyBcp
                             )
                         } else {
                             r.copy(exchangeRatePerBcp = syncedRate)
@@ -395,6 +476,9 @@ fun AdminPaymentRailsEditor(
                             processingTime = processingTimeText.trim().ifBlank { "24–48 hours" },
                             bcpToInrRate = parsedInrRate,
                             bcpToUsdRate = parsedUsdRate,
+                            dailyWithdrawalLimitCount = parsedGlobalDailyCount,
+                            dailyWithdrawalLimitBcp = parsedGlobalDailyBcp,
+                            dailyWithdrawalEligibilityEnabled = dailyEligibilityEnabled,
                             giftVouchers = sortedVouchers,
                             giftCardDenominations = sortedVouchers.map { it.inrAmount }.distinct().sorted(),
                             methods = updated

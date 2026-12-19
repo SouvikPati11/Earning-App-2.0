@@ -110,8 +110,12 @@ class RewardSystemAndPolicyTest {
         assertTrue(TaskFilterLogic.canSubmitTask(task, pending).isFailure)
 
         val approved = listOf(TaskSubmission(id = "sub2", taskId = "task_1", status = SubmissionStatus.APPROVED.name))
-        assertEquals(TaskLifecycleStatus.COMPLETED, TaskFilterLogic.classifyTaskStatus("task_1", approved))
+        assertEquals(TaskLifecycleStatus.APPROVED, TaskFilterLogic.classifyTaskStatus("task_1", approved))
         assertTrue(TaskFilterLogic.canSubmitTask(task, approved).isFailure)
+
+        val claimed = listOf(TaskSubmission(id = "sub2c", taskId = "task_1", status = SubmissionStatus.CLAIMED.name))
+        assertEquals(TaskLifecycleStatus.COMPLETED, TaskFilterLogic.classifyTaskStatus("task_1", claimed))
+        assertTrue(TaskFilterLogic.canSubmitTask(task, claimed).isFailure)
 
         val rejected = listOf(TaskSubmission(id = "sub3", taskId = "task_1", status = SubmissionStatus.REJECTED.name))
         assertEquals(TaskLifecycleStatus.REJECTED, TaskFilterLogic.classifyTaskStatus("task_1", rejected))

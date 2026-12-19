@@ -1,5 +1,6 @@
 package com.example.data.repository
 
+import com.example.core.AnalyticsManager
 import com.example.core.OperationType
 import com.example.core.handleFirestoreError
 import com.example.data.model.AppSetting
@@ -23,6 +24,10 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
 import kotlinx.serialization.json.Json
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
 import java.util.UUID
 
 class WithdrawalRepository(
@@ -92,11 +97,16 @@ class WithdrawalRepository(
             amountBcp = amountBcp,
             exchangeRatePerBcp = methodRule.exchangeRatePerBcp,
             feePercent = methodRule.feePercent,
-            currencyCode = methodRule.currencyCode
+            currencyCode = methodRule.currencyCode,
+            fixedFeeBcp = methodRule.fixedFeeBcp
         )
         val feeBcp = breakdown.feeBcp
         val netBcp = breakdown.netBcp
         val estimatedPayout = breakdown.finalPayable.coerceAtLeast(0.01)
+
+        val dateKey = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
+            timeZone = TimeZone.getTimeZone("UTC")
+        }.format(Date())
 
         val cleanCallerKey = idempotencyKey?.trim()?.replace(Regex("[^a-zA-Z0-9_\\-]"), "_")?.take(40).orEmpty()
         val wdId = if (cleanCallerKey.isNotEmpty()) {
@@ -108,6 +118,7 @@ class WithdrawalRepository(
         val walletRef = db.collection("wallets").document(uid)
         val wdRef = db.collection("withdrawals").document(wdId)
         val txRef = db.collection("transactions").document("tx_$txIdemKey")
+        val dailyRef = db.collection("users").document(uid).collection("withdrawal_daily").document(dateKey)
 
         return try {
             var allocatedFromEligible = 0L
@@ -120,10 +131,24 @@ class WithdrawalRepository(
                 val existingWdSnap = tx.get(wdRef)
                 val existingTxSnap = tx.get(txRef)
                 val walletSnap = tx.get(walletRef)
+                val dailySnap = tx.get(dailyRef)
 
                 if (existingWdSnap.exists() || existingTxSnap.exists()) {
                     throw IllegalStateException("Duplicate withdrawal request blocked.")
                 }
+
+                val usedCountToday = (dailySnap.getLong("count") ?: 0L).toInt().coerceAtLeast(0)
+                val usedBcpToday = (dailySnap.getLong("totalBcp") ?: 0L).coerceAtLeast(0L)
+                WithdrawalPolicy.checkDailyWithdrawalLimit(
+                    amountBcp = amountBcp,
+                    usedCountToday = usedCountToday,
+                    usedBcpToday = usedBcpToday,
+                    dailyEligibilityEnabled = settings.dailyWithdrawalEligibilityEnabled,
+                    globalDailyLimitCount = settings.dailyWithdrawalLimitCount,
+                    globalDailyLimitBcp = settings.dailyWithdrawalLimitBcp,
+                    methodDailyLimitCount = methodRule.dailyLimitCount,
+                    methodDailyLimitBcp = methodRule.dailyLimitBcp
+                ).getOrThrow()
 
                 val eligible = walletSnap.getLong("eligibleBalance") ?: 0L
                 val nonCashable = walletSnap.getLong("nonCashableBalance") ?: 0L
@@ -140,6 +165,17 @@ class WithdrawalRepository(
                 eligibleSnapshot = eligible
                 nonCashableSnapshot = nonCashable
                 val newPending = pending + amountBcp
+
+                tx.set(
+                    dailyRef,
+                    mapOf(
+                        "userId" to uid,
+                        "dateKey" to dateKey,
+                        "count" to (usedCountToday + 1).toLong(),
+                        "totalBcp" to (usedBcpToday + amountBcp),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
 
                 tx.update(
                     walletRef,
@@ -196,13 +232,13 @@ class WithdrawalRepository(
                 )
             }.await()
 
-            // Create in-app notification for submitted withdrawal
+            // Create privacy-safe in-app notification for submitted withdrawal
             db.collection("users").document(uid).collection("notifications").document("notif_$wdId")
                 .set(
                     mapOf(
                         "userId" to uid,
                         "title" to "Withdrawal Requested",
-                        "body" to "Your $amountBcp BCP (${methodRule.displayName}) request is queued for review.",
+                        "body" to "Your ${methodRule.displayName} withdrawal request has been submitted for review.",
                         "category" to "WITHDRAWAL_SUBMITTED",
                         "deepLinkRoute" to "withdraw",
                         "read" to false,
@@ -210,6 +246,12 @@ class WithdrawalRepository(
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 )
+
+            AnalyticsManager.logWithdrawalEvent(
+                eventName = AnalyticsManager.EVENT_WITHDRAWAL_REQUEST_SUBMITTED,
+                method = methodRule.method,
+                status = WithdrawalStatus.REQUESTED.name
+            )
 
             Result.success(
                 WithdrawalRequest(
@@ -379,6 +421,11 @@ class WithdrawalRepository(
                     )
                 )
             }.await()
+            AnalyticsManager.logWithdrawalEvent(
+                eventName = AnalyticsManager.EVENT_WITHDRAWAL_CANCELLED,
+                method = request.method,
+                status = WithdrawalStatus.CANCELLED.name
+            )
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

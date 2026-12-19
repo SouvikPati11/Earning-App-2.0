@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -17,8 +18,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -310,105 +314,135 @@ fun AdminOpsSection(
             }
         }
 
-        SectionHeader(title = "Support Tickets (${supportRequests.size})", subtitle = "Multi-turn student help desk conversation")
-        if (supportRequests.isEmpty()) {
+        val pendingTickets = remember(supportRequests) {
+            supportRequests.filter {
+                it.status == SupportStatus.PENDING.name || it.status == SupportStatus.OPEN.name
+            }
+        }
+        val repliedTickets = remember(supportRequests) {
+            supportRequests.filter {
+                it.status == SupportStatus.REPLIED.name || it.status == SupportStatus.IN_PROGRESS.name
+            }
+        }
+        val closedTickets = remember(supportRequests) {
+            supportRequests.filter {
+                it.status == SupportStatus.RESOLVED.name || it.status == SupportStatus.CLOSED.name
+            }
+        }
+        var showRepliedSection by remember { mutableStateOf(false) }
+        var showClosedSection by remember { mutableStateOf(false) }
+
+        SectionHeader(
+            title = "Pending Support Tickets (${pendingTickets.size})",
+            subtitle = "Awaiting admin reply — replying moves tickets to Replied Tickets"
+        )
+        if (pendingTickets.isEmpty()) {
             EmptyStateCard(
-                title = "No Support Tickets",
-                message = "Student help desk requests will appear here as soon as they are submitted."
+                title = "No Pending Tickets",
+                message = "All new student support tickets have been answered."
             )
         } else {
-            supportRequests.take(20).forEach { req ->
-                val thread = remember(req.id, req.messages, req.message, req.adminReply, req.lastRepliedAtMillis) {
-                    req.resolvedMessages()
-                }
-                var replyText by remember(req.id) { mutableStateOf("") }
-                val isReplying = "support_${req.id}" in inFlightActions
-                Arena3dCard(accentColor = MaterialTheme.colorScheme.secondary, contentPadding = PaddingValues(14.dp)) {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(req.subject, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                        Spacer(Modifier.width(8.dp))
-                        StatusPill(req.status, MaterialTheme.colorScheme.secondaryContainer, MaterialTheme.colorScheme.onSecondaryContainer)
-                    }
-                    Text("${req.category} • User: ${req.userId.take(10)} • ${formatTimestamp(req.createdAt)}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Spacer(Modifier.height(8.dp))
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        thread.forEach { msg ->
-                            val isAdminMsg = msg.senderRole.equals("ADMIN", ignoreCase = true)
-                            val bubbleBg = if (isAdminMsg) {
-                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f)
-                            } else {
-                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
-                            }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = if (isAdminMsg) Arrangement.End else Arrangement.Start
-                            ) {
-                                Surface(
-                                    color = bubbleBg,
-                                    shape = RoundedCornerShape(14.dp),
-                                    modifier = Modifier.widthIn(max = 310.dp)
-                                ) {
-                                    Column(modifier = Modifier.padding(10.dp)) {
-                                        Text(
-                                            text = if (isAdminMsg) "Admin" else "Student",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.Bold,
-                                            color = if (isAdminMsg) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                        Spacer(Modifier.height(2.dp))
-                                        Text(
-                                            text = msg.text,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = MaterialTheme.colorScheme.onSurface
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    Arena3dTextField(
-                        value = replyText,
-                        onValueChange = { replyText = it },
-                        label = "Write Admin Reply",
-                        singleLine = false,
-                        minLines = 2
+            pendingTickets.forEach { req ->
+                AdminSupportTicketCard(
+                    req = req,
+                    isReplying = "support_${req.id}" in inFlightActions,
+                    onReplySupport = onReplySupport
+                )
+            }
+        }
+
+        // Compact collapsible Replied Tickets section
+        Arena3dCard(
+            accentColor = IndigoAccent,
+            elevation = 2.dp,
+            cornerRadius = 16.dp,
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+            onClick = { showRepliedSection = !showRepliedSection },
+            modifier = Modifier.testTag("admin_replied_tickets_toggle")
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Replied Tickets",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
                     )
-                    Spacer(Modifier.height(10.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Arena3dCompactButton(
-                            text = "In Progress",
-                            filled = false,
-                            enabled = !isReplying,
-                            containerColor = IndigoAccent,
-                            onClick = {
-                                onReplySupport(req.id, SupportStatus.IN_PROGRESS, replyText) {
-                                    replyText = ""
-                                }
-                            }
+                    StatusPill(
+                        text = "${repliedTickets.size}",
+                        containerColor = IndigoAccent.copy(alpha = 0.16f),
+                        contentColor = IndigoAccent
+                    )
+                }
+                Icon(
+                    imageVector = if (showRepliedSection) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                    contentDescription = if (showRepliedSection) "Collapse Replied Tickets" else "Expand Replied Tickets",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+        AnimatedVisibility(visible = showRepliedSection) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (repliedTickets.isEmpty()) {
+                    EmptyStateCard(
+                        title = "No Replied Tickets",
+                        message = "Tickets answered by Admin appear here with their full conversation history."
+                    )
+                } else {
+                    repliedTickets.forEach { req ->
+                        AdminSupportTicketCard(
+                            req = req,
+                            isReplying = "support_${req.id}" in inFlightActions,
+                            onReplySupport = onReplySupport
                         )
-                        Tactile3dButton(
-                            text = if (isReplying) "Sending..." else "Resolve & Reply",
-                            enabled = !isReplying,
-                            isLoading = isReplying,
-                            onClick = {
-                                onReplySupport(req.id, SupportStatus.RESOLVED, replyText) {
-                                    replyText = ""
-                                }
-                            },
-                            height = 44.dp,
-                            modifier = Modifier.weight(1f)
+                    }
+                }
+            }
+        }
+
+        if (closedTickets.isNotEmpty()) {
+            Arena3dCard(
+                accentColor = MaterialTheme.colorScheme.outline,
+                elevation = 1.dp,
+                cornerRadius = 16.dp,
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                onClick = { showClosedSection = !showClosedSection },
+                modifier = Modifier.testTag("admin_closed_tickets_toggle")
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "Resolved & Closed",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold
                         )
-                        Arena3dCompactButton(
-                            text = "Close",
-                            filled = false,
-                            enabled = !isReplying,
-                            containerColor = CoralDanger,
-                            onClick = {
-                                onReplySupport(req.id, SupportStatus.CLOSED, replyText) {
-                                    replyText = ""
-                                }
-                            }
+                        StatusPill(
+                            text = "${closedTickets.size}",
+                            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                            contentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Icon(
+                        imageVector = if (showClosedSection) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                        contentDescription = if (showClosedSection) "Collapse Closed Tickets" else "Expand Closed Tickets",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            AnimatedVisibility(visible = showClosedSection) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    closedTickets.take(30).forEach { req ->
+                        AdminSupportTicketCard(
+                            req = req,
+                            isReplying = "support_${req.id}" in inFlightActions,
+                            onReplySupport = onReplySupport
                         )
                     }
                 }
@@ -498,6 +532,121 @@ fun AdminOpsSection(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AdminSupportTicketCard(
+    req: SupportRequest,
+    isReplying: Boolean,
+    onReplySupport: (String, SupportStatus, String, () -> Unit) -> Unit
+) {
+    val thread = remember(req.id, req.messages, req.message, req.adminReply, req.lastRepliedAtMillis) {
+        req.resolvedMessages()
+    }
+    var replyText by remember(req.id) { mutableStateOf("") }
+    val statusAccent = when (req.status) {
+        SupportStatus.REPLIED.name, SupportStatus.IN_PROGRESS.name -> IndigoAccent
+        SupportStatus.RESOLVED.name -> EmeraldPrimary
+        SupportStatus.CLOSED.name -> MaterialTheme.colorScheme.outline
+        else -> GoldAccent
+    }
+
+    Arena3dCard(accentColor = statusAccent, contentPadding = PaddingValues(14.dp)) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(req.subject, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+            Spacer(Modifier.width(8.dp))
+            StatusPill(req.status, statusAccent.copy(alpha = 0.16f), statusAccent)
+        }
+        Text("${req.category} • User: ${req.userId.take(10)} • ${formatTimestamp(req.createdAt)}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.height(8.dp))
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            thread.forEach { msg ->
+                val isAdminMsg = msg.senderRole.equals("ADMIN", ignoreCase = true)
+                val bubbleBg = if (isAdminMsg) {
+                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f)
+                } else {
+                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = if (isAdminMsg) Arrangement.End else Arrangement.Start
+                ) {
+                    Surface(
+                        color = bubbleBg,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.widthIn(max = 310.dp)
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp)) {
+                            Text(
+                                text = if (isAdminMsg) "Admin" else "Student",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = if (isAdminMsg) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = msg.text,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Arena3dTextField(
+            value = replyText,
+            onValueChange = { replyText = it },
+            label = "Write Admin Reply",
+            singleLine = false,
+            minLines = 2,
+            modifier = Modifier.testTag("admin_support_reply_input_${req.id}")
+        )
+        Spacer(Modifier.height(10.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Tactile3dButton(
+                text = if (isReplying) "Sending..." else "Send Reply",
+                enabled = !isReplying && replyText.trim().length >= 2,
+                isLoading = isReplying,
+                onClick = {
+                    onReplySupport(req.id, SupportStatus.REPLIED, replyText) {
+                        replyText = ""
+                    }
+                },
+                height = 44.dp,
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("admin_support_send_reply_${req.id}")
+            )
+            if (req.status != SupportStatus.RESOLVED.name && req.status != SupportStatus.CLOSED.name) {
+                Arena3dCompactButton(
+                    text = "Resolve",
+                    filled = false,
+                    enabled = !isReplying,
+                    containerColor = EmeraldPrimary,
+                    onClick = {
+                        onReplySupport(req.id, SupportStatus.RESOLVED, replyText) {
+                            replyText = ""
+                        }
+                    }
+                )
+            }
+            if (req.status != SupportStatus.CLOSED.name) {
+                Arena3dCompactButton(
+                    text = "Close",
+                    filled = false,
+                    enabled = !isReplying,
+                    containerColor = CoralDanger,
+                    onClick = {
+                        onReplySupport(req.id, SupportStatus.CLOSED, replyText) {
+                            replyText = ""
+                        }
+                    }
+                )
             }
         }
     }

@@ -24,6 +24,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.example.BuildConfig
 import com.example.data.model.AdAnalyticsEventType
 import com.example.data.model.AdFormatType
 import com.example.data.model.AdMobSettingsPayload
@@ -184,6 +185,34 @@ class UnifiedAdsManager(
             errorCode = errorCode,
             errorMessage = errorMessage
         )
+        val eventName = when (eventType) {
+            AdAnalyticsEventType.REQUEST -> AnalyticsManager.EVENT_AD_REQUEST
+            AdAnalyticsEventType.LOAD -> AnalyticsManager.EVENT_AD_LOADED
+            AdAnalyticsEventType.IMPRESSION -> AnalyticsManager.EVENT_AD_IMPRESSION
+            AdAnalyticsEventType.COMPLETE -> AnalyticsManager.EVENT_AD_COMPLETED
+            AdAnalyticsEventType.FAILURE -> AnalyticsManager.EVENT_AD_FAILED
+        }
+        AnalyticsManager.logAdEvent(
+            eventName = eventName,
+            network = network.name,
+            format = format.name,
+            placementKey = placement,
+            placementName = placement,
+            result = eventType.name.lowercase(),
+            failureReason = errorMessage,
+            isTestMode = BuildConfig.DEBUG
+        )
+        if (eventType == AdAnalyticsEventType.COMPLETE && format == AdFormatType.REWARDED) {
+            AnalyticsManager.logAdEvent(
+                eventName = AnalyticsManager.EVENT_REWARDED_AD_REWARDED,
+                network = network.name,
+                format = format.name,
+                placementKey = placement,
+                placementName = placement,
+                result = "rewarded",
+                isTestMode = BuildConfig.DEBUG
+            )
+        }
     }
 
     private fun runOnMain(block: () -> Unit) {
@@ -368,8 +397,9 @@ class UnifiedAdsManager(
         val order = settings.resolvedPriorityOrder()
         activeRewardedNetwork = order.firstOrNull { settings.isNetworkEnabled(it) } ?: settings.effectiveAdMode().network
 
+        val forceDebugTest = BuildConfig.DEBUG
         if (settings.unityEnabled) {
-            val unityTest = settings.isNetworkTestMode(AdNetworkType.UNITY)
+            val unityTest = forceDebugTest || settings.isNetworkTestMode(AdNetworkType.UNITY)
             if (hasUnityModeConflict(settings.unityGameId, unityTest)) {
                 clearUnityPendingAndReady()
                 setNetworkHealth(AdNetworkType.UNITY, "Mode Conflict")
@@ -399,7 +429,7 @@ class UnifiedAdsManager(
         }
 
         if (settings.admobEnabled) {
-            val admobTest = settings.isNetworkTestMode(AdNetworkType.ADMOB)
+            val admobTest = forceDebugTest || settings.isNetworkTestMode(AdNetworkType.ADMOB)
             if (settings.rewardedEnabled && settings.isCashRewardPolicyApproved(AdNetworkType.ADMOB)) {
                 adMobManager.loadRewardedAd(
                     configuredUnitId = settings.rewardedUnitId,
@@ -421,7 +451,7 @@ class UnifiedAdsManager(
         }
 
         if (settings.metaEnabled) {
-            val metaTest = settings.isNetworkTestMode(AdNetworkType.META)
+            val metaTest = forceDebugTest || settings.isNetworkTestMode(AdNetworkType.META)
             if (settings.rewardedEnabled &&
                 settings.isCashRewardPolicyApproved(AdNetworkType.META) &&
                 settings.metaPlacementRewarded.isNotBlank()
@@ -461,7 +491,8 @@ class UnifiedAdsManager(
             settings = settings,
             formatOverride = AdFormatType.REWARDED,
             isCashRewardPlacement = isCashRewardPlacement,
-            userRemoveAdsUnlocked = false
+            userRemoveAdsUnlocked = false,
+            forceTestMode = BuildConfig.DEBUG
         )
         if (candidates.isEmpty()) {
             _rewardedState.value = AdLoadState.Failed("No ad network enabled, configured, or approved for this placement.")
@@ -683,7 +714,8 @@ class UnifiedAdsManager(
             settings = settings,
             formatOverride = AdFormatType.REWARDED,
             isCashRewardPlacement = isCashRewardPlacement,
-            userRemoveAdsUnlocked = false
+            userRemoveAdsUnlocked = false,
+            forceTestMode = BuildConfig.DEBUG
         )
         if (candidates.isEmpty()) {
             val msg = if (!settings.adsEnabled) {
@@ -925,7 +957,15 @@ class UnifiedAdsManager(
                     }
                 }
 
-                override fun onUnityAdsShowClick(id: String?) {}
+                override fun onUnityAdsShowClick(id: String?) {
+                    AnalyticsManager.logAdEvent(
+                        eventName = AnalyticsManager.EVENT_AD_CLICKED,
+                        network = AdNetworkType.UNITY.name,
+                        format = AdFormatType.REWARDED.name,
+                        placementKey = placementTag,
+                        isTestMode = BuildConfig.DEBUG
+                    )
+                }
 
                 override fun onUnityAdsShowComplete(
                     id: String?,
@@ -961,7 +1001,8 @@ class UnifiedAdsManager(
             settings = settings,
             formatOverride = AdFormatType.INTERSTITIAL,
             isCashRewardPlacement = false,
-            userRemoveAdsUnlocked = userRemoveAdsUnlocked
+            userRemoveAdsUnlocked = userRemoveAdsUnlocked,
+            forceTestMode = BuildConfig.DEBUG
         )
         candidates.forEach { candidate ->
             when (candidate.network) {
@@ -1054,7 +1095,8 @@ class UnifiedAdsManager(
             settings = settings,
             formatOverride = AdFormatType.INTERSTITIAL,
             isCashRewardPlacement = false,
-            userRemoveAdsUnlocked = userRemoveAdsUnlocked
+            userRemoveAdsUnlocked = userRemoveAdsUnlocked,
+            forceTestMode = BuildConfig.DEBUG
         )
         if (candidates.isEmpty()) {
             finish(false)
@@ -1282,7 +1324,8 @@ class UnifiedAdsManager(
             settings = settings,
             formatOverride = AdFormatType.INTERSTITIAL,
             isCashRewardPlacement = false,
-            userRemoveAdsUnlocked = userRemoveAdsUnlocked
+            userRemoveAdsUnlocked = userRemoveAdsUnlocked,
+            forceTestMode = BuildConfig.DEBUG
         )
         if (candidates.isEmpty()) {
             notifyClosed()
@@ -1412,7 +1455,8 @@ fun ArenaBannerAdSlot(
             screenKey = placementTag,
             settings = settings,
             isCashRewardPlacement = false,
-            userRemoveAdsUnlocked = userRemoveAdsUnlocked
+            userRemoveAdsUnlocked = userRemoveAdsUnlocked,
+            forceTestMode = BuildConfig.DEBUG
         )
     }
     if (eligibleNetworks.isEmpty()) return
@@ -1450,18 +1494,18 @@ fun ArenaBannerAdSlot(
         val admobBannerSize = remember(widthDp) {
             AdSize.getCurrentOrientationAnchoredAdaptiveBannerAdSize(context, widthDp)
         }
-        val admobTest = settings.isNetworkTestMode(AdNetworkType.ADMOB)
+        val admobTest = BuildConfig.DEBUG || settings.isNetworkTestMode(AdNetworkType.ADMOB)
         val admobUnit = remember(settings.bannerUnitId, admobTest) {
             unifiedAdsManager.adMobManager.resolveBannerUnitId(settings.bannerUnitId, admobTest)
         }
-        val unityTest = settings.isNetworkTestMode(AdNetworkType.UNITY)
+        val unityTest = BuildConfig.DEBUG || settings.isNetworkTestMode(AdNetworkType.UNITY)
         val unityPlacement = remember(settings.unityBannerPlacement) {
             settings.unityBannerPlacement.trim().ifBlank { UnifiedAdsManager.DEFAULT_UNITY_BANNER_PLACEMENT }
         }
         val unityGameId = remember(settings.unityGameId) {
             settings.unityGameId.trim().ifBlank { UnifiedAdsManager.DEFAULT_UNITY_GAME_ID }
         }
-        val metaTest = settings.isNetworkTestMode(AdNetworkType.META)
+        val metaTest = BuildConfig.DEBUG || settings.isNetworkTestMode(AdNetworkType.META)
         val metaUnit = remember(settings.metaPlacementBanner) { settings.metaPlacementBanner.trim() }
 
         val hostContainer = remember(placementTag, activeNetwork, admobUnit, unityPlacement, metaUnit, widthDp) {

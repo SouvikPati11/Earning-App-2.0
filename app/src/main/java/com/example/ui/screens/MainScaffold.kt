@@ -1,6 +1,12 @@
 package com.example.ui.screens
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -89,6 +95,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import com.example.core.AdMobManager
+import com.example.core.AnalyticsManager
 import com.example.core.AppOpenAdManager
 import com.example.core.PlayReviewManager
 import com.example.core.PreferencesManager
@@ -229,6 +236,24 @@ fun AuthenticatedAppScaffold(
     LaunchedEffect(Unit) {
         mainViewModel.toastEvents.collect { msg ->
             snackbarHostState.showSnackbar(msg)
+        }
+    }
+
+    val notifPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        AnalyticsManager.logFeatureUsage("notifications_permission", if (granted) "granted" else "denied")
+    }
+
+    LaunchedEffect(Unit) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
         }
     }
 
@@ -396,6 +421,16 @@ fun AuthenticatedAppScaffold(
         currentDestination?.hasRoute<AppRoute.PrivacyPolicy>() == true
     val showPrimaryChrome = !isAdminRoute && !isLegalRoute
     val showNavChrome = showPrimaryChrome && !localLudo.active && !isMiniGameActive && !isQuizRoute
+
+    LaunchedEffect(currentDestination?.route) {
+        val route = currentDestination?.route.orEmpty()
+        if (route.isNotBlank()) {
+            val screenLabel = route.substringAfterLast(".").substringBefore("/").substringBefore("?")
+            if (screenLabel.isNotBlank()) {
+                AnalyticsManager.logScreenView(screenLabel)
+            }
+        }
+    }
 
     LaunchedEffect(
         adMobSettings,
@@ -735,14 +770,62 @@ fun AuthenticatedAppScaffold(
 
                             composable<AppRoute.Tasks> {
                                 BackHandler { navController.popBackStack() }
+                                var claimingSubmissionId by remember { mutableStateOf<String?>(null) }
                                 TasksScreen(
                                     tasksState = activeTasksState,
                                     submissions = mySubmissions,
                                     cmsPage = cmsConfig.pages["tasks"] ?: CmsPageConfig(),
                                     tasksEnabled = appConfig.tasksEnabled,
                                     inFlightActions = inFlightActions,
+                                    claimingSubmissionId = claimingSubmissionId,
                                     onSubmitTask = { task, ans, ref, url, onDone ->
                                         mainViewModel.submitTask(task, ans, ref, url, onDone)
+                                    },
+                                    onClaimApprovedTask = { sub, onDone ->
+                                        val act = context.findActivity()
+                                        if (act == null) {
+                                            mainViewModel.emitMessage("Unable to open ad screen. Please retry.")
+                                        } else {
+                                            claimingSubmissionId = sub.id
+                                            activeAdsManager.showRewardedAd(
+                                                activity = act,
+                                                userId = currentUserId,
+                                                settings = adMobSettings,
+                                                placementTag = "task_claim",
+                                                isCashRewardPlacement = true,
+                                                onEarnedReward = { network, _, claimId ->
+                                                    mainViewModel.claimApprovedTaskReward(
+                                                        submission = sub,
+                                                        adNetwork = network.name,
+                                                        verifiedAdClaimId = claimId,
+                                                        onDone = {
+                                                            claimingSubmissionId = null
+                                                            onDone()
+                                                        }
+                                                    )
+                                                },
+                                                onDismissedWithoutReward = {
+                                                    claimingSubmissionId = null
+                                                    AnalyticsManager.logTaskEvent(
+                                                        eventName = AnalyticsManager.EVENT_TASK_CLAIM_FAILED,
+                                                        verificationMode = sub.verificationMode,
+                                                        result = "ad_incomplete",
+                                                        failureReason = "dismissed_early"
+                                                    )
+                                                    mainViewModel.emitMessage("Watch the full rewarded ad to claim points. Your task remains ready to retry.")
+                                                },
+                                                onFailedToShow = { msg ->
+                                                    claimingSubmissionId = null
+                                                    AnalyticsManager.logTaskEvent(
+                                                        eventName = AnalyticsManager.EVENT_TASK_CLAIM_FAILED,
+                                                        verificationMode = sub.verificationMode,
+                                                        result = "ad_failed",
+                                                        failureReason = msg
+                                                    )
+                                                    mainViewModel.emitMessage("$msg Your approved task stays ready to claim.")
+                                                }
+                                            )
+                                        }
                                     }
                                 )
                             }

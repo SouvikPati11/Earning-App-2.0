@@ -1,5 +1,6 @@
 package com.example.data.repository
 
+import com.example.core.AnalyticsManager
 import com.example.core.OperationType
 import com.example.core.handleFirestoreError
 import com.example.data.model.AdCooldownConfigPayload
@@ -1306,11 +1307,143 @@ class EarningRepository(
             ).filterValues { it != null } as Map<String, Any>
 
             subRef.set(payload).await()
+            AnalyticsManager.logTaskEvent(
+                eventName = AnalyticsManager.EVENT_TASK_SUBMITTED,
+                verificationMode = TaskVerificationMode.MANUAL.name,
+                result = SubmissionStatus.PENDING.name
+            )
             Result.success(SubmissionStatus.PENDING)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.CREATE, subRef.path)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Atomically and idempotently claims an Admin-APPROVED task submission AFTER
+     * a verified rewarded video ad completes. If the ad fails or is skipped, callers
+     * never invoke this method and the submission remains APPROVED for retry.
+     */
+    suspend fun claimApprovedTaskReward(
+        userId: String,
+        submission: TaskSubmission,
+        verifiedAdClaimId: String,
+        adNetwork: String
+    ): Result<Long> {
+        val cleanClaimId = verifiedAdClaimId.trim().take(100)
+        if (cleanClaimId.isEmpty()) {
+            return Result.failure(IllegalStateException("Rewarded ad must be completed before claiming."))
+        }
+        val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
+        if (uid != userId || submission.userId != uid) {
+            return Result.failure(IllegalStateException("Unauthorized task reward claim."))
+        }
+        if (submission.status != SubmissionStatus.APPROVED.name) {
+            return Result.failure(IllegalStateException("Only approved tasks can be claimed."))
+        }
+        val rewardAmount = submission.rewardBcp.coerceAtLeast(0L)
+        val safeKey = WalletLedgerPolicy.sanitizeKey("task_claim_${uid}_${submission.id}")
+        val txDocId = WalletLedgerPolicy.txDocId(safeKey)
+        val subRef = db.collection("task_submissions").document(submission.id)
+        val txRef = db.collection("transactions").document(txDocId)
+        val walletRef = db.collection("wallets").document(uid)
+        val userRef = db.collection("users").document(uid)
+        val refSettingsRef = db.collection("app_settings").document("referral")
+
+        return try {
+            db.runTransaction { tx ->
+                // Execute ALL reads strictly before ANY writes
+                val subSnap = tx.get(subRef)
+                val txSnap = tx.get(txRef)
+                val walletSnap = tx.get(walletRef)
+                val userSnap = tx.get(userRef)
+                val refSettingsSnap = tx.get(refSettingsRef)
+
+                if (!subSnap.exists()) {
+                    throw IllegalStateException("Task submission not found.")
+                }
+                if (subSnap.getString("userId") != uid) {
+                    throw IllegalStateException("Unauthorized task reward claim.")
+                }
+                val currentStatus = subSnap.getString("status").orEmpty()
+                if (currentStatus == SubmissionStatus.CLAIMED.name || txSnap.exists()) {
+                    throw IllegalStateException("Task reward has already been claimed.")
+                }
+                if (currentStatus != SubmissionStatus.APPROVED.name) {
+                    throw IllegalStateException("Task is not approved for reward claiming.")
+                }
+
+                val actualReward = (subSnap.getLong("rewardBcp") ?: rewardAmount).coerceAtLeast(0L)
+                val actualWithdrawable = subSnap.getBoolean("withdrawableEligible") ?: submission.withdrawableEligible
+                val actualTitle = subSnap.getString("taskTitle") ?: submission.taskTitle
+
+                tx.update(
+                    subRef,
+                    mapOf(
+                        "status" to SubmissionStatus.CLAIMED.name,
+                        "claimTransactionId" to txDocId,
+                        "claimAdNetwork" to adNetwork.trim().take(24),
+                        "verifiedAdClaimId" to cleanClaimId,
+                        "claimedAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+
+                if (actualReward > 0L) {
+                    applyWalletAndUserCreditInTx(
+                        tx = tx,
+                        userId = uid,
+                        walletSnap = walletSnap,
+                        userSnap = userSnap,
+                        walletRef = walletRef,
+                        userRef = userRef,
+                        txRef = txRef,
+                        amount = actualReward,
+                        source = TransactionSource.TASK_REWARD,
+                        requestedWithdrawable = actualWithdrawable,
+                        description = "Task reward claimed: $actualTitle",
+                        safeKey = safeKey,
+                        referenceId = submission.id
+                    )
+                    queueUplineCommissionsInTx(tx, uid, userSnap, refSettingsSnap, actualReward, safeKey)
+                }
+
+                val notifRef = db.collection("users").document(uid)
+                    .collection("notifications")
+                    .document("notif_task_claim_${submission.id}".take(120))
+                tx.set(
+                    notifRef,
+                    mapOf(
+                        "userId" to uid,
+                        "title" to "Task Reward Claimed",
+                        "body" to "Your approved task reward has been added to your wallet.",
+                        "category" to "TASK_CLAIMED",
+                        "deepLinkRoute" to "tasks",
+                        "read" to false,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }.await()
+
+            AnalyticsManager.logTaskEvent(
+                eventName = AnalyticsManager.EVENT_TASK_REWARD_CLAIMED,
+                verificationMode = submission.verificationMode,
+                result = "claimed"
+            )
+            Result.success(rewardAmount)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            AnalyticsManager.logTaskEvent(
+                eventName = AnalyticsManager.EVENT_TASK_CLAIM_FAILED,
+                verificationMode = submission.verificationMode,
+                result = "failed",
+                failureReason = e.message.orEmpty().take(80)
+            )
+            handleFirestoreError(e, OperationType.UPDATE, subRef.path)
             Result.failure(e)
         }
     }

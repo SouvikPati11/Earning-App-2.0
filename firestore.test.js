@@ -2162,5 +2162,138 @@ test("21. Admin approval/payout/rejection/failed transitions, terminal locks, an
   );
 });
 
+test("22. v1.1.0 withdrawal_daily counters, tx_task_claim pre-read, APPROVED->CLAIMED transition, and PENDING/REPLIED support statuses", async () => {
+  const alice = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bob = testEnv.authenticatedContext(BOB_UID).firestore();
+  const admin = testEnv.authenticatedContext(ADMIN_UID, {
+    email: ADMIN_EMAIL,
+    email_verified: true,
+  }).firestore();
+  const ts = pastDate(10000);
+  const dateKey = "2026-12-18";
 
+  // 1) withdrawal_daily owner write & isolation
+  await assertSucceeds(
+    alice.collection("users").doc(ALICE_UID).collection("withdrawal_daily").doc(dateKey).set({
+      userId: ALICE_UID,
+      dateKey,
+      count: 1,
+      totalBcp: 500,
+      methodCounts: { UPI: 1 },
+      methodBcp: { UPI: 500 },
+      updatedAt: ts,
+    })
+  );
+  await assertFails(
+    bob.collection("users").doc(ALICE_UID).collection("withdrawal_daily").doc(dateKey).get()
+  );
+  await assertFails(
+    bob.collection("users").doc(ALICE_UID).collection("withdrawal_daily").doc(dateKey).set({
+      userId: ALICE_UID,
+      dateKey,
+      count: 2,
+      totalBcp: 900,
+      updatedAt: ts,
+    })
+  );
+  await assertSucceeds(
+    admin.collection("users").doc(ALICE_UID).collection("withdrawal_daily").doc(dateKey).get()
+  );
 
+  // 2) tx_task_claim_<uid>_<submissionId> caller-scoped pre-read
+  const aliceClaimTx = `tx_task_claim_${ALICE_UID}_sub_1`;
+  await assertSucceeds(alice.collection("transactions").doc(aliceClaimTx).get());
+  await assertFails(bob.collection("transactions").doc(aliceClaimTx).get());
+
+  // 3) task_submissions APPROVED -> CLAIMED owner-only transition (no reward tampering)
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("task_submissions").doc("sub_claim_1").set({
+      userId: ALICE_UID,
+      taskId: "task_1",
+      taskTitle: "Verify Profile",
+      rewardBcp: 50,
+      withdrawableEligible: true,
+      answerText: "Done",
+      status: "APPROVED",
+      createdAt: ts,
+      updatedAt: ts,
+    });
+  });
+  // Bob cannot claim Alice's submission
+  await assertFails(
+    bob.collection("task_submissions").doc("sub_claim_1").update({
+      status: "CLAIMED",
+      claimTransactionId: `tx_task_claim_${BOB_UID}_sub_claim_1`,
+      updatedAt: pastDate(1000),
+    })
+  );
+  // Alice cannot tamper with rewardBcp while claiming
+  await assertFails(
+    alice.collection("task_submissions").doc("sub_claim_1").update({
+      status: "CLAIMED",
+      rewardBcp: 500,
+      claimTransactionId: `tx_task_claim_${ALICE_UID}_sub_claim_1`,
+      updatedAt: pastDate(1000),
+    })
+  );
+  // Alice cleanly transitions APPROVED -> CLAIMED
+  await assertSucceeds(
+    alice.collection("task_submissions").doc("sub_claim_1").update({
+      status: "CLAIMED",
+      claimTransactionId: `tx_task_claim_${ALICE_UID}_sub_claim_1`,
+      claimAdNetwork: "ADMOB",
+      verifiedAdClaimId: "ad_claim_123",
+      claimedAt: pastDate(1000),
+      updatedAt: pastDate(1000),
+    })
+  );
+  // Cannot re-claim once CLAIMED
+  await assertFails(
+    alice.collection("task_submissions").doc("sub_claim_1").update({
+      status: "CLAIMED",
+      claimTransactionId: "tx_replay",
+      updatedAt: pastDate(500),
+    })
+  );
+
+  // 4) support_requests PENDING creation & Admin REPLIED transition
+  await assertSucceeds(
+    alice.collection("support_requests").doc("sup_v110").set({
+      userId: ALICE_UID,
+      subject: "Need help with task",
+      category: "TASK",
+      message: "My task screenshot is clear, please check.",
+      status: "PENDING",
+      adminReply: "",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertSucceeds(
+    admin.collection("support_requests").doc("sup_v110").update({
+      status: "REPLIED",
+      adminReply: "Reviewed — please claim your reward in Tasks.",
+      lastRepliedBy: ADMIN_UID,
+      lastRepliedAtMillis: Date.now() - 1000,
+      updatedAt: pastDate(1000),
+    })
+  );
+  await assertSucceeds(
+    alice.collection("support_requests").doc("sup_v110").update({
+      status: "REPLIED",
+      messages: [
+        {
+          id: "m_user_followup",
+          senderRole: "USER",
+          senderId: ALICE_UID,
+          senderName: "Alice",
+          text: "Thanks, I see the claim button now!",
+          createdAtMillis: Date.now() - 500,
+        },
+      ],
+      lastRepliedBy: ALICE_UID,
+      lastRepliedAtMillis: Date.now() - 500,
+      updatedAt: pastDate(500),
+    })
+  );
+});

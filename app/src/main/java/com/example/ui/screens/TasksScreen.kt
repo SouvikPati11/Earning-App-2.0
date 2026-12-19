@@ -144,7 +144,9 @@ fun TasksScreen(
     cmsPage: CmsPageConfig = CmsPageConfig(),
     tasksEnabled: Boolean = true,
     inFlightActions: Set<String> = emptySet(),
-    onSubmitTask: (EarningTask, String, String, String, () -> Unit) -> Unit
+    claimingSubmissionId: String? = null,
+    onSubmitTask: (EarningTask, String, String, String, () -> Unit) -> Unit,
+    onClaimApprovedTask: (TaskSubmission, () -> Unit) -> Unit = { _, _ -> }
 ) {
     var selectedFilter by remember { mutableStateOf(TaskFilter.AVAILABLE) }
     var activeTask by remember { mutableStateOf<EarningTask?>(null) }
@@ -160,17 +162,15 @@ fun TasksScreen(
             status == TaskLifecycleStatus.AVAILABLE || status == TaskLifecycleStatus.REJECTED
         }
     }
-    val completedTasks = remember(allTasks, submissions) {
-        allTasks.filter { task ->
-            TaskFilterLogic.classifyTaskStatus(task.id, submissions) == TaskLifecycleStatus.COMPLETED
-        }
-    }
 
     val pendingSubmissions = remember(submissions) {
         submissions.filter { it.status == SubmissionStatus.PENDING.name }
     }
     val approvedSubmissions = remember(submissions) {
         submissions.filter { it.status == SubmissionStatus.APPROVED.name }
+    }
+    val claimedSubmissions = remember(submissions) {
+        submissions.filter { it.status == SubmissionStatus.CLAIMED.name }
     }
     val rejectedSubmissions = remember(submissions) {
         submissions.filter { it.status == SubmissionStatus.REJECTED.name }
@@ -213,7 +213,7 @@ fun TasksScreen(
                         TaskFilter.PENDING -> pendingSubmissions.size
                         TaskFilter.APPROVED -> approvedSubmissions.size
                         TaskFilter.REJECTED -> rejectedSubmissions.size
-                        TaskFilter.COMPLETED -> completedTasks.size.coerceAtLeast(approvedSubmissions.size)
+                        TaskFilter.COMPLETED -> claimedSubmissions.size
                     }
                     Arena3dPillTab(
                         selected = selectedFilter == filter,
@@ -233,7 +233,7 @@ fun TasksScreen(
                     item {
                         EmptyStateCard(
                             title = "No Open Tasks",
-                            message = "Check back soon for new tasks, or check Pending and Completed tabs."
+                            message = "Check back soon for new tasks, or check Pending, Approved, and Completed tabs."
                         )
                     }
                 } else {
@@ -315,15 +315,15 @@ fun TasksScreen(
             }
 
             TaskFilter.COMPLETED -> {
-                if (approvedSubmissions.isEmpty()) {
+                if (claimedSubmissions.isEmpty()) {
                     item {
                         EmptyStateCard(
                             title = "No Completed Tasks Yet",
-                            message = "Completed and credited tasks appear here."
+                            message = "Claimed and credited tasks appear here."
                         )
                     }
                 } else {
-                    items(approvedSubmissions, key = { it.id }) { sub ->
+                    items(claimedSubmissions, key = { it.id }) { sub ->
                         SubmissionCard(sub = sub, completedBanner = true)
                     }
                 }
@@ -340,15 +340,33 @@ fun TasksScreen(
                     item {
                         EmptyStateCard(
                             title = "No ${selectedFilter.label} Submissions",
-                            message = "Track your task review updates here."
+                            message = if (selectedFilter == TaskFilter.APPROVED) {
+                                "Approved tasks ready to claim via rewarded ad appear here."
+                            } else {
+                                "Track your task review updates here."
+                            }
                         )
                     }
                 } else {
                     items(filteredSubmissions, key = { it.id }) { sub ->
                         val matchingTask = allTasks.firstOrNull { it.id == sub.taskId }
+                        val isClaiming = claimingSubmissionId == sub.id || "task_claim_${sub.id}" in inFlightActions
                         SubmissionCard(
                             sub = sub,
-                            completedBanner = sub.status == SubmissionStatus.APPROVED.name,
+                            completedBanner = sub.status == SubmissionStatus.CLAIMED.name,
+                            isClaiming = isClaiming,
+                            onClaimReward = if (sub.status == SubmissionStatus.APPROVED.name) {
+                                {
+                                    com.example.core.AnalyticsManager.logTaskEvent(
+                                        eventName = com.example.core.AnalyticsManager.EVENT_TASK_CLAIM_STARTED,
+                                        verificationMode = sub.verificationMode,
+                                        result = sub.status.lowercase()
+                                    )
+                                    onClaimApprovedTask(sub) {
+                                        selectedFilter = TaskFilter.COMPLETED
+                                    }
+                                }
+                            } else null,
                             onRetryRejected = if (sub.status == SubmissionStatus.REJECTED.name && matchingTask != null && TaskFilterLogic.canSubmitTask(matchingTask, submissions).isSuccess && tasksEnabled) {
                                 { activeTask = matchingTask }
                             } else null
@@ -517,9 +535,12 @@ fun TasksScreen(
 private fun SubmissionCard(
     sub: TaskSubmission,
     completedBanner: Boolean,
+    isClaiming: Boolean = false,
+    onClaimReward: (() -> Unit)? = null,
     onRetryRejected: (() -> Unit)? = null
 ) {
     val (bg, fg) = when (sub.status) {
+        SubmissionStatus.CLAIMED.name -> EmeraldPrimary.copy(alpha = 0.14f) to EmeraldPrimary
         SubmissionStatus.APPROVED.name -> MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.onPrimaryContainer
         SubmissionStatus.REJECTED.name -> MaterialTheme.colorScheme.errorContainer to MaterialTheme.colorScheme.onErrorContainer
         else -> MaterialTheme.colorScheme.secondaryContainer to MaterialTheme.colorScheme.onSecondaryContainer
@@ -529,16 +550,29 @@ private fun SubmissionCard(
     Arena3dCard(
         cornerRadius = 18.dp,
         elevation = 4.dp,
+        accentColor = when (sub.status) {
+            SubmissionStatus.APPROVED.name, SubmissionStatus.CLAIMED.name -> EmeraldPrimary
+            SubmissionStatus.REJECTED.name -> MaterialTheme.colorScheme.error
+            else -> MaterialTheme.colorScheme.primary
+        },
         contentPadding = PaddingValues(14.dp)
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(sub.taskTitle, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                StatusPill(text = sub.status, containerColor = bg, contentColor = fg)
+                StatusPill(
+                    text = when (sub.status) {
+                        SubmissionStatus.APPROVED.name -> "READY TO CLAIM"
+                        SubmissionStatus.CLAIMED.name -> "CLAIMED"
+                        else -> sub.status
+                    },
+                    containerColor = bg,
+                    contentColor = fg
+                )
             }
             if (completedBanner) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -551,6 +585,13 @@ private fun SubmissionCard(
                         fontWeight = FontWeight.Bold
                     )
                 }
+            } else if (sub.status == SubmissionStatus.APPROVED.name) {
+                Text(
+                    text = "Approved! Watch a short rewarded ad to unlock +${sub.rewardBcp} BCP Points.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = EmeraldPrimary,
+                    fontWeight = FontWeight.Medium
+                )
             }
             if (sub.answerText.isNotBlank()) {
                 Text("Answer: ${sub.answerText}", style = MaterialTheme.typography.bodyMedium)
@@ -602,6 +643,21 @@ private fun SubmissionCard(
                         )
                     }
                 }
+            }
+            if (onClaimReward != null) {
+                Tactile3dButton(
+                    text = if (isClaiming) "Claiming..." else "Claim Reward (+${sub.rewardBcp} BCP)",
+                    onClick = onClaimReward,
+                    enabled = !isClaiming,
+                    isLoading = isClaiming,
+                    containerColor = EmeraldPrimary,
+                    skirtColor = EmeraldSkirt,
+                    height = 46.dp,
+                    cornerRadius = 12.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("claim_task_reward_${sub.id}")
+                )
             }
             Row(
                 modifier = Modifier.fillMaxWidth(),

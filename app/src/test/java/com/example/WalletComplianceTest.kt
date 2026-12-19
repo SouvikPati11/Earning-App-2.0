@@ -19,12 +19,12 @@ class WalletComplianceTest {
     }
 
     @Test
-    fun `default withdrawal rails enable upi imps gift card and keep crypto rails disabled`() {
+    fun `default withdrawal rails configure upi and binance defaults with flat fees`() {
         val settings = WithdrawalSettingsPayload()
         assertEquals(WithdrawalSystemStatus.ACTIVE, settings.systemStatusEnum())
         assertEquals("24–48 hours", settings.processingTime)
         assertEquals(0.10, settings.bcpToInrRate, 0.0001)
-        assertEquals(0.0012, settings.bcpToUsdRate, 0.0001)
+        assertEquals(0.0001, settings.bcpToUsdRate, 0.000001)
         assertTrue(settings.giftCardDenominations.containsAll(listOf(10L, 20L, 50L, 100L, 1000L)))
         assertEquals(100L, settings.resolvedGiftVouchers().first().bcpAmount)
         assertEquals(10L, settings.resolvedGiftVouchers().first().inrAmount)
@@ -39,10 +39,19 @@ class WalletComplianceTest {
         assertEquals(listOf(200L, 500L), resolvedFallback.map { it.bcpAmount })
 
         val defaults = settings.methods.associateBy { it.method }
-        assertTrue(defaults.getValue("UPI").enabled)
+        val upi = defaults.getValue("UPI")
+        assertTrue(upi.enabled)
+        assertEquals(10L, upi.minBcp)
+        assertEquals(1_000L, upi.maxBcp)
+        assertEquals(1L, upi.fixedFeeBcp)
+
         assertTrue(defaults.getValue("IMPS").enabled)
         assertTrue(defaults.getValue("GIFT_CARD").enabled)
-        assertFalse(defaults.getValue("BINANCE").enabled)
+
+        val binance = defaults.getValue("BINANCE")
+        assertTrue(binance.enabled)
+        assertEquals(10_000L, binance.minBcp)
+        assertEquals(500L, binance.fixedFeeBcp)
         assertFalse(defaults.getValue("USDT").enabled)
     }
 

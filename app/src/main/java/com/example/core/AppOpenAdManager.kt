@@ -3,6 +3,7 @@ package com.example.core
 import android.app.Activity
 import android.content.Context
 import android.util.Log
+import com.example.BuildConfig
 import com.example.data.model.AdAnalyticsEventType
 import com.example.data.model.AdFormatType
 import com.example.data.model.AdMobSettingsPayload
@@ -61,8 +62,11 @@ class AppOpenAdManager(
     @Volatile
     var isSuppressedContext: Boolean = true
 
+    private fun effectiveTestMode(settings: AdMobSettingsPayload): Boolean =
+        BuildConfig.DEBUG || settings.admobTestMode
+
     fun resolveUnitId(settings: AdMobSettingsPayload): String {
-        return if (settings.admobTestMode) TEST_APP_OPEN_ID else settings.admobAppOpenUnitId.trim()
+        return if (effectiveTestMode(settings)) TEST_APP_OPEN_ID else settings.admobAppOpenUnitId.trim()
     }
 
     fun preloadIfEligible(settings: AdMobSettingsPayload) {
@@ -71,7 +75,7 @@ class AppOpenAdManager(
         if (userRemoveAdsUnlocked || !isUserSignedIn) return
         val unitId = resolveUnitId(settings)
         if (unitId.isBlank()) return
-        loadAd(unitId, settings.admobTestMode)
+        loadAd(unitId, effectiveTestMode(settings))
     }
 
     private fun isAdAvailable(unitId: String, testMode: Boolean): Boolean {
@@ -140,10 +144,11 @@ class AppOpenAdManager(
         if (prefs.lastAppOpenAtMillis > 0L && (now - prefs.lastAppOpenAtMillis) < cooldownMs) return
 
         val unitId = resolveUnitId(settings)
+        val useTest = effectiveTestMode(settings)
         if (unitId.isBlank()) return
         val ad = appOpenAd
-        if (!isAdAvailable(unitId, settings.admobTestMode) || ad == null) {
-            loadAd(unitId, settings.admobTestMode)
+        if (!isAdAvailable(unitId, useTest) || ad == null) {
+            loadAd(unitId, useTest)
             return
         }
 
@@ -157,7 +162,7 @@ class AppOpenAdManager(
 
             override fun onAdDismissedFullScreenContent() {
                 isShowing.set(false)
-                loadAd(unitId, settings.admobTestMode)
+                loadAd(unitId, useTest)
             }
 
             override fun onAdFailedToShowFullScreenContent(error: AdError) {
@@ -171,7 +176,7 @@ class AppOpenAdManager(
                     error.code.toString(),
                     error.message
                 )
-                loadAd(unitId, settings.admobTestMode)
+                loadAd(unitId, useTest)
             }
         }
         try {

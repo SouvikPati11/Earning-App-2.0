@@ -795,12 +795,16 @@ object WithdrawalPolicy {
         amountBcp: Long,
         exchangeRatePerBcp: Double,
         feePercent: Double,
-        currencyCode: String
+        currencyCode: String,
+        fixedFeeBcp: Long = 0L
     ): WithdrawalBreakdown {
         val safeBcp = amountBcp.coerceAtLeast(0L)
         val safeRate = exchangeRatePerBcp.coerceAtLeast(0.0)
         val safeFeePct = feePercent.coerceIn(0.0, 50.0)
-        val feeBcp = if (safeBcp <= 1L) 0L else ((safeBcp * safeFeePct) / 100.0).toLong().coerceIn(0L, safeBcp - 1L)
+        val safeFixedFee = fixedFeeBcp.coerceAtLeast(0L)
+        val percentFeeBcp = if (safeBcp <= 1L) 0L else ((safeBcp * safeFeePct) / 100.0).toLong().coerceAtLeast(0L)
+        val rawTotalFee = percentFeeBcp + safeFixedFee
+        val feeBcp = if (safeBcp <= 0L) 0L else rawTotalFee.coerceIn(0L, (safeBcp - 1L).coerceAtLeast(0L))
         val netBcp = (safeBcp - feeBcp).coerceAtLeast(0L)
         return WithdrawalBreakdown(
             requiredBcp = safeBcp,
@@ -812,6 +816,47 @@ object WithdrawalPolicy {
             feeValue = feeBcp * safeRate,
             finalPayable = netBcp * safeRate
         )
+    }
+
+    /**
+     * Enforces daily withdrawal eligibility, global daily count/amount caps,
+     * and optional per-method daily caps. Limit <= 0 means unlimited.
+     */
+    fun checkDailyWithdrawalLimit(
+        amountBcp: Long,
+        usedCountToday: Int,
+        usedBcpToday: Long,
+        dailyEligibilityEnabled: Boolean,
+        globalDailyLimitCount: Int,
+        globalDailyLimitBcp: Long,
+        methodDailyLimitCount: Int = 0,
+        methodDailyLimitBcp: Long = 0L
+    ): Result<Unit> {
+        if (!dailyEligibilityEnabled) {
+            return Result.failure(IllegalStateException("Daily withdrawals are currently paused by Admin."))
+        }
+        val effectiveCountLimit = when {
+            methodDailyLimitCount > 0 && globalDailyLimitCount > 0 -> minOf(methodDailyLimitCount, globalDailyLimitCount)
+            methodDailyLimitCount > 0 -> methodDailyLimitCount
+            else -> globalDailyLimitCount
+        }
+        if (effectiveCountLimit > 0 && usedCountToday >= effectiveCountLimit) {
+            return Result.failure(
+                IllegalStateException("Daily withdrawal limit reached ($usedCountToday/$effectiveCountLimit today). Try again tomorrow.")
+            )
+        }
+        val effectiveBcpLimit = when {
+            methodDailyLimitBcp > 0L && globalDailyLimitBcp > 0L -> minOf(methodDailyLimitBcp, globalDailyLimitBcp)
+            methodDailyLimitBcp > 0L -> methodDailyLimitBcp
+            else -> globalDailyLimitBcp
+        }
+        if (effectiveBcpLimit > 0L && (usedBcpToday + amountBcp) > effectiveBcpLimit) {
+            val remaining = (effectiveBcpLimit - usedBcpToday).coerceAtLeast(0L)
+            return Result.failure(
+                IllegalStateException("Daily withdrawal amount cap exceeded ($remaining BCP remaining today).")
+            )
+        }
+        return Result.success(Unit)
     }
 
     fun requiredBcpForFiatTarget(
@@ -1157,8 +1202,11 @@ object TaskFilterLogic {
     ): TaskLifecycleStatus {
         val matching = submissions.filter { it.taskId == taskId }
         if (matching.isEmpty()) return TaskLifecycleStatus.AVAILABLE
-        if (matching.any { it.status == SubmissionStatus.APPROVED.name }) {
+        if (matching.any { it.status == SubmissionStatus.CLAIMED.name }) {
             return TaskLifecycleStatus.COMPLETED
+        }
+        if (matching.any { it.status == SubmissionStatus.APPROVED.name }) {
+            return TaskLifecycleStatus.APPROVED
         }
         if (matching.any { it.status == SubmissionStatus.PENDING.name }) {
             return TaskLifecycleStatus.PENDING
@@ -1177,8 +1225,10 @@ object TaskFilterLogic {
             return Result.failure(IllegalStateException("This task is no longer active."))
         }
         return when (classifyTaskStatus(task.id, existingSubmissions)) {
-            TaskLifecycleStatus.COMPLETED, TaskLifecycleStatus.APPROVED ->
-                Result.failure(IllegalStateException("You have already completed and earned rewards for this task."))
+            TaskLifecycleStatus.COMPLETED ->
+                Result.failure(IllegalStateException("You have already claimed the reward for this task."))
+            TaskLifecycleStatus.APPROVED ->
+                Result.failure(IllegalStateException("This task is approved. Watch the rewarded ad to claim your points."))
             TaskLifecycleStatus.PENDING ->
                 Result.failure(IllegalStateException("A submission for this task is already under review."))
             TaskLifecycleStatus.AVAILABLE, TaskLifecycleStatus.REJECTED ->
@@ -1599,7 +1649,8 @@ object AdsWaterfallPolicy {
         settings: AdMobSettingsPayload,
         formatOverride: AdFormatType? = null,
         isCashRewardPlacement: Boolean = false,
-        userRemoveAdsUnlocked: Boolean = false
+        userRemoveAdsUnlocked: Boolean = false,
+        forceTestMode: Boolean = false
     ): List<ResolvedAdCandidate> {
         if (!settings.adsEnabled) return emptyList()
         val normalizedKey = AdMobSettingsPayload.normalizePlacementKey(placementKey)
@@ -1635,13 +1686,20 @@ object AdsWaterfallPolicy {
             if (format == AdFormatType.REWARDED && isCashRewardPlacement && !settings.isCashRewardPolicyApproved(network)) {
                 return@mapNotNull null
             }
+            val effectiveTestMode = forceTestMode || settings.isNetworkTestMode(network)
             val unitId = resolvePlacementUnitId(placement, network, format, settings)
-            if (!isUnitConfigured(network, format, settings, unitId)) return@mapNotNull null
+            // When debug forces test mode on AdMob, allow candidate even if Admin left production unit blank
+            val configured = if (forceTestMode && network == AdNetworkType.ADMOB) {
+                true
+            } else {
+                isUnitConfigured(network, format, settings, unitId)
+            }
+            if (!configured) return@mapNotNull null
             ResolvedAdCandidate(
                 network = network,
                 format = format,
                 unitId = unitId,
-                useTestMode = settings.isNetworkTestMode(network),
+                useTestMode = effectiveTestMode,
                 placementKey = normalizedKey
             )
         }
@@ -1653,7 +1711,8 @@ object AdsWaterfallPolicy {
         screenKey: String,
         settings: AdMobSettingsPayload,
         isCashRewardPlacement: Boolean = false,
-        userRemoveAdsUnlocked: Boolean = false
+        userRemoveAdsUnlocked: Boolean = false,
+        forceTestMode: Boolean = false
     ): List<AdNetworkType> {
         if (!settings.adsEnabled) return emptyList()
         if (format in PASSIVE_FORMATS && userRemoveAdsUnlocked) return emptyList()
@@ -1666,7 +1725,8 @@ object AdsWaterfallPolicy {
                 settings = settings,
                 formatOverride = format,
                 isCashRewardPlacement = isCashRewardPlacement,
-                userRemoveAdsUnlocked = userRemoveAdsUnlocked
+                userRemoveAdsUnlocked = userRemoveAdsUnlocked,
+                forceTestMode = forceTestMode
             ).map { it.network }
         }
 

@@ -5,6 +5,7 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import com.example.BuildConfig
 import com.example.data.model.AdAnalyticsEventType
 import com.example.data.model.AdFormatType
 import com.example.data.model.AdNetworkType
@@ -83,11 +84,12 @@ class MetaAudienceNetworkAdapter(
 
     fun ensureInitialized(testMode: Boolean) {
         try {
-            AdSettings.setTestMode(testMode)
+            val effectiveTestMode = BuildConfig.DEBUG || testMode
+            AdSettings.setTestMode(effectiveTestMode)
             if (!AudienceNetworkAds.isInitialized(appContext) && initStarted.compareAndSet(false, true)) {
                 AudienceNetworkAds.buildInitSettings(appContext)
                     .withInitListener { result ->
-                        Log.d(TAG, "Meta Audience Network init: ${result.isSuccess} - ${result.message}")
+                        Log.d(TAG, "Meta Audience Network init (testMode=$effectiveTestMode): ${result.isSuccess} - ${result.message}")
                     }
                     .initialize()
             }
@@ -182,7 +184,15 @@ class MetaAudienceNetworkAdapter(
                         }
                     }
 
-                    override fun onAdClicked(adObj: Ad?) {}
+                    override fun onAdClicked(adObj: Ad?) {
+                        AnalyticsManager.logAdEvent(
+                            eventName = AnalyticsManager.EVENT_AD_CLICKED,
+                            network = AdNetworkType.META.name,
+                            format = AdFormatType.REWARDED.name,
+                            placementKey = placementTag,
+                            isTestMode = BuildConfig.DEBUG
+                        )
+                    }
 
                     override fun onLoggingImpression(adObj: Ad?) {
                         onAnalytics(AdNetworkType.META, AdFormatType.REWARDED, placementTag, AdAnalyticsEventType.IMPRESSION, clean, "", "")

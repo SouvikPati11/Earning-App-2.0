@@ -66,6 +66,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.core.AnalyticsManager
 import com.example.core.UiState
 import com.example.data.model.BcpWallet
 import com.example.data.model.CmsPageConfig
@@ -534,12 +535,21 @@ private fun WithdrawalRequestForm(
         selectedMethod.maxBcp
     }
 
-    val breakdown = remember(effectiveAmountBcp, effectiveRate, effectiveFeePercent, selectedMethod.currencyCode) {
+    val effectiveFixedFeeBcp = if (methodEnum == WithdrawalMethod.GIFT_CARD) 0L else selectedMethod.fixedFeeBcp
+
+    val breakdown = remember(
+        effectiveAmountBcp,
+        effectiveRate,
+        effectiveFeePercent,
+        effectiveFixedFeeBcp,
+        selectedMethod.currencyCode
+    ) {
         WithdrawalPolicy.calculateBreakdown(
             amountBcp = effectiveAmountBcp,
             exchangeRatePerBcp = effectiveRate,
             feePercent = effectiveFeePercent,
-            currencyCode = selectedMethod.currencyCode
+            currencyCode = selectedMethod.currencyCode,
+            fixedFeeBcp = effectiveFixedFeeBcp
         )
     }
 
@@ -614,74 +624,177 @@ private fun WithdrawalRequestForm(
                 }
             }
 
-            // Step 1: Method Selector Cards
+            // Step 1: Gift Card-Style Payout Method Selector Boxes
             Text(
-                text = "1. Payout Method",
+                text = "1. Select Payout Method",
                 style = MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onSurface
             )
 
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                items(methods, key = { it.method }) { rule ->
-                    val isSelected = selectedMethod.method == rule.method
-                    val ruleEnum = safeEnumValueOf(rule.method, WithdrawalMethod.UPI)
-                    val (ruleIcon, _) = methodVisuals(ruleEnum)
-                    val cardAccent = when {
-                        !rule.enabled -> MaterialTheme.colorScheme.outline
-                        isSelected -> MaterialTheme.colorScheme.primary
-                        else -> MaterialTheme.colorScheme.onSurfaceVariant
-                    }
+            val orderedMethods = remember(methods) {
+                val priority = mapOf("UPI" to 0, "BINANCE" to 1, "GIFT_CARD" to 2, "IMPS" to 3, "USDT" to 4)
+                methods.sortedBy { priority[it.method.uppercase()] ?: 99 }
+            }
 
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = if (isSelected) {
-                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f)
+            fun formatFeeChip(rule: PaymentMethodRule): String {
+                val isUsd = rule.currencyCode.equals("USD", true) || rule.currencyCode.equals("USDT", true)
+                val sym = if (isUsd) "$" else "₹"
+                val rate = if (isUsd) {
+                    withdrawalSettings.bcpToUsdRate.takeIf { it > 0.0 } ?: rule.exchangeRatePerBcp
+                } else {
+                    withdrawalSettings.bcpToInrRate.takeIf { it > 0.0 } ?: rule.exchangeRatePerBcp
+                }
+                val parts = buildList {
+                    if (rule.feePercent > 0.0) {
+                        val pctStr = if (rule.feePercent % 1.0 == 0.0) "${rule.feePercent.toInt()}%" else "${rule.feePercent}%"
+                        add(pctStr)
+                    }
+                    if (rule.fixedFeeBcp > 0L) {
+                        if (isUsd) {
+                            add(String.format(Locale.US, "%s%.2f", sym, rule.fixedFeeBcp * rate))
                         } else {
-                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
-                        },
-                        border = BorderStroke(
-                            width = if (isSelected) 1.75.dp else 1.dp,
-                            color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
-                        ),
-                        modifier = Modifier
-                            .widthIn(min = 122.dp)
-                            .clip(RoundedCornerShape(16.dp))
-                            .clickable { selectedMethodKey = rule.method }
-                            .testTag("withdraw_method_${rule.method}")
+                            add("${formatBcp(rule.fixedFeeBcp)} pt${if (rule.fixedFeeBcp == 1L) "" else "s"}")
+                        }
+                    }
+                }
+                return if (parts.isEmpty()) "Free" else parts.joinToString(" + ")
+            }
+
+            fun formatMethodMinMaxLine(rule: PaymentMethodRule): String {
+                val isUsd = rule.currencyCode.equals("USD", true) || rule.currencyCode.equals("USDT", true)
+                val rate = if (isUsd) {
+                    withdrawalSettings.bcpToUsdRate.takeIf { it > 0.0 } ?: rule.exchangeRatePerBcp
+                } else {
+                    withdrawalSettings.bcpToInrRate.takeIf { it > 0.0 } ?: rule.exchangeRatePerBcp
+                }
+                return if (isUsd) {
+                    val minUsd = rule.minBcp * rate
+                    val ptsPerDollar = if (rate > 0.0) (1.0 / rate).toLong() else 10000L
+                    val minLabel = if (minUsd % 1.0 == 0.0) "$${minUsd.toInt()}" else String.format(Locale.US, "$%.2f", minUsd)
+                    "Min $minLabel • ${formatBcp(ptsPerDollar)} pts = $1"
+                } else {
+                    "Min ${formatBcp(rule.minBcp)} • Max ${formatBcp(rule.maxBcp)} pts"
+                }
+            }
+
+            // Two-column compact Gift Card-style grid (highlights UPI & Binance side by side)
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                orderedMethods.chunked(2).forEach { rowRules ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Column(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                PaymentMethodLogo(
-                                    method = ruleEnum,
-                                    size = 32.dp
-                                )
-                                Text(
-                                    text = rule.displayName.ifBlank { rule.method },
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                        rowRules.forEach { rule ->
+                            val isSelected = selectedMethod.method == rule.method
+                            val ruleEnum = safeEnumValueOf(rule.method, WithdrawalMethod.UPI)
+                            val cardAccent = when {
+                                !rule.enabled -> MaterialTheme.colorScheme.outline
+                                isSelected -> EmeraldPrimary
+                                ruleEnum == WithdrawalMethod.UPI -> MaterialTheme.colorScheme.primary
+                                ruleEnum == WithdrawalMethod.BINANCE -> GoldDeepLight
+                                ruleEnum == WithdrawalMethod.GIFT_CARD -> IndigoAccent
+                                else -> GamePointsTeal
                             }
-                            Text(
-                                text = if (rule.enabled) "Min ${formatBcp(rule.minBcp)} BCP" else "Disabled",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (rule.enabled) MaterialTheme.colorScheme.onSurfaceVariant else CoralDanger
-                            )
+                            Surface(
+                                shape = RoundedCornerShape(18.dp),
+                                color = when {
+                                    isSelected -> EmeraldPrimary.copy(alpha = 0.14f)
+                                    !rule.enabled -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                                    else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.56f)
+                                },
+                                border = BorderStroke(
+                                    width = if (isSelected) 2.dp else 1.dp,
+                                    color = if (isSelected) EmeraldPrimary else MaterialTheme.colorScheme.outlineVariant
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .clickable {
+                                        selectedMethodKey = rule.method
+                                        AnalyticsManager.logWithdrawalEvent(
+                                            eventName = AnalyticsManager.EVENT_WITHDRAWAL_METHOD_SELECTED,
+                                            method = rule.method,
+                                            status = if (rule.enabled) "enabled" else "disabled"
+                                        )
+                                    }
+                                    .testTag("withdraw_method_${rule.method}")
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            PaymentMethodLogo(method = ruleEnum, size = 32.dp)
+                                            Text(
+                                                text = rule.displayName.ifBlank { rule.method },
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (isSelected) EmeraldPrimary else MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        if (isSelected) {
+                                            Icon(
+                                                imageVector = Icons.Filled.CheckCircle,
+                                                contentDescription = "Selected",
+                                                tint = EmeraldPrimary,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+                                    if (rule.enabled) {
+                                        Text(
+                                            text = formatMethodMinMaxLine(rule),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Surface(
+                                            color = cardAccent.copy(alpha = 0.14f),
+                                            shape = RoundedCornerShape(8.dp)
+                                        ) {
+                                            Text(
+                                                text = "Fee ${formatFeeChip(rule)}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = cardAccent,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                            )
+                                        }
+                                    } else {
+                                        Text(
+                                            text = "Disabled",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = CoralDanger,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        if (rowRules.size == 1) {
+                            Spacer(modifier = Modifier.weight(1f))
                         }
                     }
                 }
             }
 
             // Limits & Fee Strip for selected method
+            val selectedFeeSummary = remember(selectedMethod, effectiveFeePercent, effectiveFixedFeeBcp, withdrawalSettings.bcpToUsdRate, withdrawalSettings.bcpToInrRate) {
+                if (methodEnum == WithdrawalMethod.GIFT_CARD) "Free" else formatFeeChip(selectedMethod)
+            }
             Surface(
                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
                 shape = RoundedCornerShape(14.dp),
@@ -695,9 +808,9 @@ private fun WithdrawalRequestForm(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    LimitStatColumn("Min", "${formatBcp(effectiveMinBcp)} BCP")
-                    LimitStatColumn("Max", "${formatBcp(effectiveMaxBcp)} BCP")
-                    LimitStatColumn("Fee", if (effectiveFeePercent > 0.0) "$effectiveFeePercent%" else "Free")
+                    LimitStatColumn("Min", "${formatBcp(effectiveMinBcp)} pts")
+                    LimitStatColumn("Max", "${formatBcp(effectiveMaxBcp)} pts")
+                    LimitStatColumn("Fee", selectedFeeSummary)
                     LimitStatColumn("Speed", processingTime)
                 }
             }
@@ -881,9 +994,9 @@ private fun WithdrawalRequestForm(
                             color = MaterialTheme.colorScheme.primary
                         )
                         BreakdownRow("Required BCP", "${formatBcp(breakdown.requiredBcp)} BCP")
-                        if (effectiveFeePercent > 0.0) {
+                        if (breakdown.feeBcp > 0L) {
                             BreakdownRow(
-                                "Processing Fee ($effectiveFeePercent%)",
+                                "Processing Fee ($selectedFeeSummary)",
                                 String.format(Locale.US, "-%d BCP (%s%.2f)", breakdown.feeBcp, currencySymbol, breakdown.feeValue)
                             )
                         }

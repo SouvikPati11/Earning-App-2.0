@@ -1,5 +1,6 @@
 package com.example.data.repository
 
+import com.example.core.AnalyticsManager
 import com.example.core.OperationType
 import com.example.core.handleFirestoreError
 import com.example.data.model.Announcement
@@ -126,6 +127,7 @@ class NotificationRepository(
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             ).await()
+            AnalyticsManager.logSupportEvent(AnalyticsManager.EVENT_SUPPORT_TICKET_CREATED, SupportStatus.OPEN.name)
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -185,6 +187,7 @@ class NotificationRepository(
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             ).await()
+            AnalyticsManager.logSupportEvent(AnalyticsManager.EVENT_SUPPORT_TICKET_REPLIED, nextStatus)
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
