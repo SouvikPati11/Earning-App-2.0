@@ -17,6 +17,9 @@ import com.facebook.ads.AdView
 import com.facebook.ads.AudienceNetworkAds
 import com.facebook.ads.InterstitialAd
 import com.facebook.ads.InterstitialAdListener
+import com.facebook.ads.NativeAd
+import com.facebook.ads.NativeAdListener
+import com.facebook.ads.NativeBannerAd
 import com.facebook.ads.RewardedVideoAd
 import com.facebook.ads.RewardedVideoAdListener
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -422,37 +425,242 @@ class MetaAudienceNetworkAdapter(
         }
     }
 
+    /**
+     * Requests a fresh Meta interstitial (or uses the ready cached one), waits up to [timeoutMs],
+     * shows it if available, and guarantees [onDone] is called exactly once.
+     */
+    fun requestAndShowInterstitial(
+        placementId: String,
+        testMode: Boolean,
+        placementTag: String,
+        timeoutMs: Long = 4_500L,
+        onDone: (shown: Boolean) -> Unit
+    ) {
+        val doneGuard = AtomicBoolean(false)
+        val finish: (Boolean) -> Unit = { shown ->
+            if (doneGuard.compareAndSet(false, true)) {
+                runOnMain { onDone(shown) }
+            }
+        }
+        runOnMain {
+            val clean = placementId.trim()
+            if (clean.isEmpty()) {
+                finish(false)
+                return@runOnMain
+            }
+            if (isInterstitialReady(clean)) {
+                val shown = showInterstitialIfReady(
+                    placementId = clean,
+                    testMode = testMode,
+                    placementTag = placementTag,
+                    onClosed = { finish(true) }
+                )
+                if (!shown) finish(false)
+                return@runOnMain
+            }
+            ensureInitialized(testMode)
+            val timeout = Runnable { finish(false) }
+            mainHandler.postDelayed(timeout, timeoutMs)
+            onAnalytics(AdNetworkType.META, AdFormatType.INTERSTITIAL, placementTag, AdAnalyticsEventType.REQUEST, clean, "", "")
+            try {
+                val ad = InterstitialAd(appContext, clean)
+                val listener = object : InterstitialAdListener {
+                    override fun onInterstitialDisplayed(p0: Ad?) {}
+                    override fun onInterstitialDismissed(p0: Ad?) {
+                        runOnMain {
+                            ad.destroy()
+                            loadInterstitial(clean, testMode, placementTag)
+                            finish(true)
+                        }
+                    }
+
+                    override fun onError(p0: Ad?, error: AdError?) {
+                        runOnMain {
+                            mainHandler.removeCallbacks(timeout)
+                            val msg = error?.errorMessage.orEmpty()
+                            val code = error?.errorCode?.toString().orEmpty()
+                            onAnalytics(AdNetworkType.META, AdFormatType.INTERSTITIAL, placementTag, AdAnalyticsEventType.FAILURE, clean, code, msg)
+                            ad.destroy()
+                            finish(false)
+                        }
+                    }
+
+                    override fun onAdLoaded(p0: Ad?) {
+                        runOnMain {
+                            mainHandler.removeCallbacks(timeout)
+                            if (doneGuard.get()) {
+                                if (interstitialAd == null) {
+                                    interstitialAd = ad
+                                    loadedInterstitialPlacement = clean
+                                    interstitialReady = true
+                                } else {
+                                    ad.destroy()
+                                }
+                                return@runOnMain
+                            }
+                            onAnalytics(AdNetworkType.META, AdFormatType.INTERSTITIAL, placementTag, AdAnalyticsEventType.LOAD, clean, "", "")
+                            try {
+                                ad.show()
+                            } catch (_: Exception) {
+                                ad.destroy()
+                                finish(false)
+                            }
+                        }
+                    }
+
+                    override fun onAdClicked(p0: Ad?) {}
+                    override fun onLoggingImpression(p0: Ad?) {
+                        onAnalytics(AdNetworkType.META, AdFormatType.INTERSTITIAL, placementTag, AdAnalyticsEventType.IMPRESSION, clean, "", "")
+                    }
+                }
+                ad.loadAd(ad.buildLoadAdConfig().withAdListener(listener).build())
+            } catch (e: Exception) {
+                mainHandler.removeCallbacks(timeout)
+                onAnalytics(AdNetworkType.META, AdFormatType.INTERSTITIAL, placementTag, AdAnalyticsEventType.FAILURE, clean, "EXC", e.message.orEmpty())
+                finish(false)
+            }
+        }
+    }
+
     fun createBannerAdView(
         placementId: String,
         testMode: Boolean,
         placementTag: String,
+        adSize: AdSize = AdSize.BANNER_HEIGHT_50,
+        formatType: AdFormatType = AdFormatType.BANNER,
         onLoaded: () -> Unit,
         onFailed: (String) -> Unit
     ): AdView? {
         val clean = placementId.trim()
         if (clean.isEmpty()) return null
         ensureInitialized(testMode)
-        onAnalytics(AdNetworkType.META, AdFormatType.BANNER, placementTag, AdAnalyticsEventType.REQUEST, clean, "", "")
-        return AdView(appContext, clean, AdSize.BANNER_HEIGHT_50).also { adView ->
+        onAnalytics(AdNetworkType.META, formatType, placementTag, AdAnalyticsEventType.REQUEST, clean, "", "")
+        return AdView(appContext, clean, adSize).also { adView ->
             val listener = object : AdListener {
                 override fun onError(ad: Ad?, error: AdError?) {
                     val msg = error?.errorMessage ?: "Meta banner failed"
                     val code = error?.errorCode?.toString().orEmpty()
-                    onAnalytics(AdNetworkType.META, AdFormatType.BANNER, placementTag, AdAnalyticsEventType.FAILURE, clean, code, msg)
+                    onAnalytics(AdNetworkType.META, formatType, placementTag, AdAnalyticsEventType.FAILURE, clean, code, msg)
                     onFailed(msg)
                 }
 
                 override fun onAdLoaded(ad: Ad?) {
-                    onAnalytics(AdNetworkType.META, AdFormatType.BANNER, placementTag, AdAnalyticsEventType.LOAD, clean, "", "")
+                    onAnalytics(AdNetworkType.META, formatType, placementTag, AdAnalyticsEventType.LOAD, clean, "", "")
                     onLoaded()
                 }
 
                 override fun onAdClicked(ad: Ad?) {}
                 override fun onLoggingImpression(ad: Ad?) {
-                    onAnalytics(AdNetworkType.META, AdFormatType.BANNER, placementTag, AdAnalyticsEventType.IMPRESSION, clean, "", "")
+                    onAnalytics(AdNetworkType.META, formatType, placementTag, AdAnalyticsEventType.IMPRESSION, clean, "", "")
                 }
             }
             adView.loadAd(adView.buildLoadAdConfig().withAdListener(listener).build())
+        }
+    }
+
+    /**
+     * Loads a real Meta Audience Network NativeAd. Caller owns calling destroy() on disposal.
+     */
+    fun loadNativeAd(
+        placementId: String,
+        testMode: Boolean,
+        placementTag: String,
+        onLoaded: (NativeAd) -> Unit,
+        onFailed: (String) -> Unit
+    ): NativeAd? {
+        val clean = placementId.trim()
+        if (clean.isEmpty()) {
+            onFailed("Meta Native Placement ID is not configured.")
+            return null
+        }
+        ensureInitialized(testMode)
+        onAnalytics(AdNetworkType.META, AdFormatType.NATIVE, placementTag, AdAnalyticsEventType.REQUEST, clean, "", "")
+        return try {
+            NativeAd(appContext, clean).also { nativeAd ->
+                val listener = object : NativeAdListener {
+                    override fun onMediaDownloaded(ad: Ad?) {}
+                    override fun onError(ad: Ad?, error: AdError?) {
+                        runOnMain {
+                            val msg = error?.errorMessage ?: "Meta native ad failed"
+                            val code = error?.errorCode?.toString().orEmpty()
+                            onAnalytics(AdNetworkType.META, AdFormatType.NATIVE, placementTag, AdAnalyticsEventType.FAILURE, clean, code, msg)
+                            onFailed(msg)
+                        }
+                    }
+
+                    override fun onAdLoaded(ad: Ad?) {
+                        runOnMain {
+                            if (ad != nativeAd) return@runOnMain
+                            onAnalytics(AdNetworkType.META, AdFormatType.NATIVE, placementTag, AdAnalyticsEventType.LOAD, clean, "", "")
+                            onLoaded(nativeAd)
+                        }
+                    }
+
+                    override fun onAdClicked(ad: Ad?) {}
+                    override fun onLoggingImpression(ad: Ad?) {
+                        onAnalytics(AdNetworkType.META, AdFormatType.NATIVE, placementTag, AdAnalyticsEventType.IMPRESSION, clean, "", "")
+                    }
+                }
+                nativeAd.loadAd(nativeAd.buildLoadAdConfig().withAdListener(listener).build())
+            }
+        } catch (e: Exception) {
+            val msg = e.localizedMessage ?: "Meta native load error"
+            onAnalytics(AdNetworkType.META, AdFormatType.NATIVE, placementTag, AdAnalyticsEventType.FAILURE, clean, "EXC", msg)
+            onFailed(msg)
+            null
+        }
+    }
+
+    /**
+     * Loads a real Meta Audience Network NativeBannerAd. Caller owns calling destroy() on disposal.
+     */
+    fun loadNativeBannerAd(
+        placementId: String,
+        testMode: Boolean,
+        placementTag: String,
+        onLoaded: (NativeBannerAd) -> Unit,
+        onFailed: (String) -> Unit
+    ): NativeBannerAd? {
+        val clean = placementId.trim()
+        if (clean.isEmpty()) {
+            onFailed("Meta Native Banner Placement ID is not configured.")
+            return null
+        }
+        ensureInitialized(testMode)
+        onAnalytics(AdNetworkType.META, AdFormatType.NATIVE_BANNER, placementTag, AdAnalyticsEventType.REQUEST, clean, "", "")
+        return try {
+            NativeBannerAd(appContext, clean).also { nativeBanner ->
+                val listener = object : NativeAdListener {
+                    override fun onMediaDownloaded(ad: Ad?) {}
+                    override fun onError(ad: Ad?, error: AdError?) {
+                        runOnMain {
+                            val msg = error?.errorMessage ?: "Meta native banner failed"
+                            val code = error?.errorCode?.toString().orEmpty()
+                            onAnalytics(AdNetworkType.META, AdFormatType.NATIVE_BANNER, placementTag, AdAnalyticsEventType.FAILURE, clean, code, msg)
+                            onFailed(msg)
+                        }
+                    }
+
+                    override fun onAdLoaded(ad: Ad?) {
+                        runOnMain {
+                            if (ad != nativeBanner) return@runOnMain
+                            onAnalytics(AdNetworkType.META, AdFormatType.NATIVE_BANNER, placementTag, AdAnalyticsEventType.LOAD, clean, "", "")
+                            onLoaded(nativeBanner)
+                        }
+                    }
+
+                    override fun onAdClicked(ad: Ad?) {}
+                    override fun onLoggingImpression(ad: Ad?) {
+                        onAnalytics(AdNetworkType.META, AdFormatType.NATIVE_BANNER, placementTag, AdAnalyticsEventType.IMPRESSION, clean, "", "")
+                    }
+                }
+                nativeBanner.loadAd(nativeBanner.buildLoadAdConfig().withAdListener(listener).build())
+            }
+        } catch (e: Exception) {
+            val msg = e.localizedMessage ?: "Meta native banner load error"
+            onAnalytics(AdNetworkType.META, AdFormatType.NATIVE_BANNER, placementTag, AdAnalyticsEventType.FAILURE, clean, "EXC", msg)
+            onFailed(msg)
+            null
         }
     }
 

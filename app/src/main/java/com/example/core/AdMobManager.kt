@@ -13,11 +13,15 @@ import com.example.data.model.AdFormatType
 import com.example.data.model.AdMobAppIdValidator
 import com.example.data.model.AdNetworkType
 import com.google.android.gms.ads.AdError
+import com.google.android.gms.ads.AdListener
+import com.google.android.gms.ads.AdLoader
 import com.google.android.gms.ads.AdRequest
 import com.google.android.gms.ads.FullScreenContentCallback
 import com.google.android.gms.ads.LoadAdError
 import com.google.android.gms.ads.interstitial.InterstitialAd
 import com.google.android.gms.ads.interstitial.InterstitialAdLoadCallback
+import com.google.android.gms.ads.nativead.NativeAd
+import com.google.android.gms.ads.nativead.NativeAdOptions
 import com.google.android.gms.ads.rewarded.RewardedAd
 import com.google.android.gms.ads.rewarded.RewardedAdLoadCallback
 import com.google.android.gms.ads.rewarded.ServerSideVerificationOptions
@@ -91,6 +95,8 @@ class AdMobManager(
     private var interstitialAd: InterstitialAd? = null
     private var loadedInterstitialUnitId: String = ""
     private var loadedInterstitialIsTestMode: Boolean? = null
+    private var interstitialLoading: Boolean = false
+    private var interstitialLoadGeneration: Long = 0L
 
     private val _rewardedState = MutableStateFlow<AdLoadState>(AdLoadState.Idle)
     val rewardedState: StateFlow<AdLoadState> = _rewardedState.asStateFlow()
@@ -118,6 +124,11 @@ class AdMobManager(
         return if (useTestIds) TEST_INTERSTITIAL_ID else trimmed
     }
 
+    fun resolveNativeUnitId(configuredId: String, useTestIds: Boolean = false): String {
+        val trimmed = configuredId.trim()
+        return if (useTestIds) TEST_NATIVE_ID else trimmed
+    }
+
     fun hasRewardedReady(configuredUnitId: String, useTestIds: Boolean): Boolean {
         val unitId = resolveRewardedUnitId(configuredUnitId, useTestIds)
         return unitId.isNotBlank() &&
@@ -141,6 +152,8 @@ class AdMobManager(
             rewardedAd = null
             loadedRewardedUnitId = ""
             loadedRewardedIsTestMode = null
+            interstitialLoadGeneration++
+            interstitialLoading = false
             interstitialAd = null
             loadedInterstitialUnitId = ""
             loadedInterstitialIsTestMode = null
@@ -456,12 +469,15 @@ class AdMobManager(
                 return@runOnMain
             }
             val modeChanged = loadedInterstitialIsTestMode != null && loadedInterstitialIsTestMode != useTestIds
-            if (!modeChanged && interstitialAd != null && loadedInterstitialUnitId == unitId) return@runOnMain
-            if (modeChanged || loadedInterstitialUnitId != unitId) {
+            val sameUnit = !modeChanged && loadedInterstitialUnitId == unitId
+            if (sameUnit && (interstitialAd != null || interstitialLoading)) return@runOnMain
+            if (!sameUnit) {
                 interstitialAd = null
             }
             loadedInterstitialUnitId = unitId
             loadedInterstitialIsTestMode = useTestIds
+            interstitialLoading = true
+            val gen = ++interstitialLoadGeneration
             onAnalytics(AdNetworkType.ADMOB, AdFormatType.INTERSTITIAL, placementTag, AdAnalyticsEventType.REQUEST, unitId, "", "")
             try {
                 InterstitialAd.load(
@@ -471,7 +487,11 @@ class AdMobManager(
                     object : InterstitialAdLoadCallback() {
                         override fun onAdLoaded(ad: InterstitialAd) {
                             runOnMain {
-                                if (loadedInterstitialUnitId != unitId || loadedInterstitialIsTestMode != useTestIds) return@runOnMain
+                                if (gen != interstitialLoadGeneration ||
+                                    loadedInterstitialUnitId != unitId ||
+                                    loadedInterstitialIsTestMode != useTestIds
+                                ) return@runOnMain
+                                interstitialLoading = false
                                 interstitialAd = ad
                                 onAnalytics(AdNetworkType.ADMOB, AdFormatType.INTERSTITIAL, placementTag, AdAnalyticsEventType.LOAD, unitId, "", "")
                             }
@@ -479,7 +499,11 @@ class AdMobManager(
 
                         override fun onAdFailedToLoad(error: LoadAdError) {
                             runOnMain {
-                                if (loadedInterstitialUnitId != unitId || loadedInterstitialIsTestMode != useTestIds) return@runOnMain
+                                if (gen != interstitialLoadGeneration ||
+                                    loadedInterstitialUnitId != unitId ||
+                                    loadedInterstitialIsTestMode != useTestIds
+                                ) return@runOnMain
+                                interstitialLoading = false
                                 interstitialAd = null
                                 onAnalytics(AdNetworkType.ADMOB, AdFormatType.INTERSTITIAL, placementTag, AdAnalyticsEventType.FAILURE, unitId, error.code.toString(), error.message)
                                 Log.d(TAG, "Interstitial load skipped: ${error.message}")
@@ -488,9 +512,180 @@ class AdMobManager(
                     }
                 )
             } catch (e: Exception) {
+                interstitialLoading = false
                 interstitialAd = null
                 onAnalytics(AdNetworkType.ADMOB, AdFormatType.INTERSTITIAL, placementTag, AdAnalyticsEventType.FAILURE, unitId, "EXC", e.message.orEmpty())
                 Log.d(TAG, "Interstitial load exception: ${e.message}")
+            }
+        }
+    }
+
+    /**
+     * Requests a fresh AdMob interstitial (or uses the ready cached one), waits up to [timeoutMs],
+     * shows it if available, and guarantees [onDone] is invoked exactly once whether the ad
+     * was dismissed, failed, unavailable, or timed out.
+     */
+    fun requestAndShowInterstitial(
+        activity: Activity,
+        configuredUnitId: String,
+        useTestIds: Boolean = false,
+        placementTag: String = "interstitial",
+        timeoutMs: Long = 4_500L,
+        onDone: (shown: Boolean) -> Unit
+    ) {
+        val doneGuard = AtomicBoolean(false)
+        val finish: (Boolean) -> Unit = { shown ->
+            if (doneGuard.compareAndSet(false, true)) {
+                runOnMain { onDone(shown) }
+            }
+        }
+        runOnMain {
+            if (activity.isFinishing || activity.isDestroyed) {
+                finish(false)
+                return@runOnMain
+            }
+            val unitId = resolveInterstitialUnitId(configuredUnitId, useTestIds)
+            if (unitId.isBlank() || !context.isNetworkAvailable()) {
+                finish(false)
+                return@runOnMain
+            }
+            if (hasInterstitialReady(configuredUnitId, useTestIds)) {
+                showInterstitialIfReady(
+                    activity = activity,
+                    configuredUnitId = configuredUnitId,
+                    useTestIds = useTestIds,
+                    placementTag = placementTag,
+                    onClosed = { finish(true) }
+                )
+                return@runOnMain
+            }
+            val actRef = WeakReference(activity)
+            val timeoutRunnable = Runnable {
+                finish(false)
+            }
+            mainHandler.postDelayed(timeoutRunnable, timeoutMs)
+            onAnalytics(AdNetworkType.ADMOB, AdFormatType.INTERSTITIAL, placementTag, AdAnalyticsEventType.REQUEST, unitId, "", "")
+            try {
+                InterstitialAd.load(
+                    context.applicationContext,
+                    unitId,
+                    AdRequest.Builder().build(),
+                    object : InterstitialAdLoadCallback() {
+                        override fun onAdLoaded(ad: InterstitialAd) {
+                            runOnMain {
+                                mainHandler.removeCallbacks(timeoutRunnable)
+                                val act = actRef.get()
+                                if (doneGuard.get() || act == null || act.isFinishing || act.isDestroyed) {
+                                    // Keep cached for the next opportunity if caller already timed out
+                                    if (interstitialAd == null) {
+                                        interstitialAd = ad
+                                        loadedInterstitialUnitId = unitId
+                                        loadedInterstitialIsTestMode = useTestIds
+                                    }
+                                    finish(false)
+                                    return@runOnMain
+                                }
+                                onAnalytics(AdNetworkType.ADMOB, AdFormatType.INTERSTITIAL, placementTag, AdAnalyticsEventType.LOAD, unitId, "", "")
+                                ad.fullScreenContentCallback = object : FullScreenContentCallback() {
+                                    override fun onAdShowedFullScreenContent() {
+                                        onAnalytics(AdNetworkType.ADMOB, AdFormatType.INTERSTITIAL, placementTag, AdAnalyticsEventType.IMPRESSION, unitId, "", "")
+                                    }
+
+                                    override fun onAdDismissedFullScreenContent() {
+                                        runOnMain {
+                                            loadInterstitialAd(configuredUnitId, useTestIds, placementTag)
+                                            finish(true)
+                                        }
+                                    }
+
+                                    override fun onAdFailedToShowFullScreenContent(error: AdError) {
+                                        runOnMain {
+                                            onAnalytics(AdNetworkType.ADMOB, AdFormatType.INTERSTITIAL, placementTag, AdAnalyticsEventType.FAILURE, unitId, error.code.toString(), error.message)
+                                            loadInterstitialAd(configuredUnitId, useTestIds, placementTag)
+                                            finish(false)
+                                        }
+                                    }
+                                }
+                                try {
+                                    ad.show(act)
+                                } catch (e: Exception) {
+                                    onAnalytics(AdNetworkType.ADMOB, AdFormatType.INTERSTITIAL, placementTag, AdAnalyticsEventType.FAILURE, unitId, "SHOW_EXC", e.message.orEmpty())
+                                    finish(false)
+                                }
+                            }
+                        }
+
+                        override fun onAdFailedToLoad(error: LoadAdError) {
+                            runOnMain {
+                                mainHandler.removeCallbacks(timeoutRunnable)
+                                onAnalytics(AdNetworkType.ADMOB, AdFormatType.INTERSTITIAL, placementTag, AdAnalyticsEventType.FAILURE, unitId, error.code.toString(), error.message)
+                                finish(false)
+                            }
+                        }
+                    }
+                )
+            } catch (e: Exception) {
+                mainHandler.removeCallbacks(timeoutRunnable)
+                onAnalytics(AdNetworkType.ADMOB, AdFormatType.INTERSTITIAL, placementTag, AdAnalyticsEventType.FAILURE, unitId, "EXC", e.message.orEmpty())
+                finish(false)
+            }
+        }
+    }
+
+    /**
+     * Loads a real Google AdMob NativeAd using AdLoader. Caller owns destroying the returned NativeAd.
+     */
+    fun loadNativeAd(
+        configuredUnitId: String,
+        useTestIds: Boolean = false,
+        placementTag: String = "native",
+        onLoaded: (NativeAd) -> Unit,
+        onFailed: (String) -> Unit
+    ) {
+        runOnMain {
+            val unitId = resolveNativeUnitId(configuredUnitId, useTestIds)
+            if (unitId.isBlank()) {
+                onFailed("AdMob Native Unit ID is not configured.")
+                return@runOnMain
+            }
+            if (!context.isNetworkAvailable()) {
+                onAnalytics(AdNetworkType.ADMOB, AdFormatType.NATIVE, placementTag, AdAnalyticsEventType.FAILURE, unitId, "NO_NET", "Offline")
+                onFailed("Offline")
+                return@runOnMain
+            }
+            onAnalytics(AdNetworkType.ADMOB, AdFormatType.NATIVE, placementTag, AdAnalyticsEventType.REQUEST, unitId, "", "")
+            try {
+                val loader = AdLoader.Builder(context.applicationContext, unitId)
+                    .forNativeAd { nativeAd ->
+                        runOnMain {
+                            onAnalytics(AdNetworkType.ADMOB, AdFormatType.NATIVE, placementTag, AdAnalyticsEventType.LOAD, unitId, "", "")
+                            onLoaded(nativeAd)
+                        }
+                    }
+                    .withAdListener(object : AdListener() {
+                        override fun onAdImpression() {
+                            onAnalytics(AdNetworkType.ADMOB, AdFormatType.NATIVE, placementTag, AdAnalyticsEventType.IMPRESSION, unitId, "", "")
+                        }
+
+                        override fun onAdFailedToLoad(error: LoadAdError) {
+                            runOnMain {
+                                val msg = error.message.ifBlank { "Error ${error.code}" }
+                                onAnalytics(AdNetworkType.ADMOB, AdFormatType.NATIVE, placementTag, AdAnalyticsEventType.FAILURE, unitId, error.code.toString(), msg)
+                                onFailed(msg)
+                            }
+                        }
+                    })
+                    .withNativeAdOptions(
+                        NativeAdOptions.Builder()
+                            .setAdChoicesPlacement(NativeAdOptions.ADCHOICES_TOP_RIGHT)
+                            .build()
+                    )
+                    .build()
+                loader.loadAd(AdRequest.Builder().build())
+            } catch (e: Exception) {
+                val msg = e.localizedMessage ?: "AdMob native load error"
+                onAnalytics(AdNetworkType.ADMOB, AdFormatType.NATIVE, placementTag, AdAnalyticsEventType.FAILURE, unitId, "EXC", msg)
+                onFailed(msg)
             }
         }
     }
@@ -566,6 +761,7 @@ class AdMobManager(
         const val TEST_BANNER_ID = "ca-app-pub-3940256099942544/6300978111"
         const val TEST_REWARDED_ID = "ca-app-pub-3940256099942544/5224354917"
         const val TEST_INTERSTITIAL_ID = "ca-app-pub-3940256099942544/1033173712"
+        const val TEST_NATIVE_ID = "ca-app-pub-3940256099942544/2247696110"
     }
 }
 

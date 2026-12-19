@@ -21,10 +21,47 @@ enum class AdNetworkType(val label: String) {
 }
 
 enum class AdFormatType(val label: String) {
-    REWARDED("Rewarded"),
+    REWARDED("Rewarded Video"),
     INTERSTITIAL("Interstitial"),
-    BANNER("Banner"),
+    BANNER("Banner (320×50)"),
+    MEDIUM_RECTANGLE("Medium Rectangle (300×250)"),
+    NATIVE("Native Ad"),
+    NATIVE_BANNER("Native Banner"),
     APP_OPEN("App Open")
+}
+
+object AdPlacementKeys {
+    const val WATCH_AD = "watch_ad"
+    const val SCRATCH_CARD = "scratch_card"
+    const val SPIN_WHEEL = "spin_wheel"
+    const val TASKS = "tasks"
+    const val APP_OPEN = "app_open"
+
+    const val TIC_TAC_TOE = "tic_tac_toe"
+    const val LUDO = "ludo"
+    const val QUIZ = "quiz"
+    const val MINI_GAMES = "mini_games"
+
+    const val DAILY_CHECKIN = "daily_checkin"
+    const val EARN = "earn"
+    const val GAME = "game"
+    const val HOME = "home"
+    const val WALLET = "wallet"
+}
+
+@Serializable
+data class AdPlacementConfig(
+    val key: String = "",
+    val displayName: String = "",
+    val category: String = "PAGE", // "REWARD", "GAME", "PAGE"
+    val enabled: Boolean = true,
+    val network: String = AdNetworkType.ADMOB.name,
+    val format: String = AdFormatType.BANNER.name,
+    val adUnitId: String = "",
+    val frequencySeconds: Long = 0L
+) {
+    fun networkEnum(): AdNetworkType = safeEnumValueOf(network.trim().uppercase(), AdNetworkType.ADMOB)
+    fun formatEnum(): AdFormatType = safeEnumValueOf(format.trim().uppercase(), AdFormatType.BANNER)
 }
 
 enum class AdAnalyticsEventType {
@@ -690,7 +727,11 @@ data class AdMobSettingsPayload(
     val dailyAdLimit: Long = 5L,
     val perUserTotalAdLimit: Long = 0L,
     val ssvEnabled: Boolean = false,
-    val ssvNote: String = ""
+    val ssvNote: String = "",
+    val placementConfigs: Map<String, AdPlacementConfig> = emptyMap(),
+    val metaPlacementNative: String = "",
+    val metaPlacementNativeBanner: String = "",
+    val admobNativeUnitId: String = ""
 ) {
     fun effectiveAdMode(): GlobalAdMode {
         if (activeAdMode.isNotBlank()) {
@@ -772,11 +813,202 @@ data class AdMobSettingsPayload(
         unityTestMode = if (mode.network == AdNetworkType.UNITY) mode.testMode else unityTestMode
     )
 
+    fun placementConfigFor(placementKey: String): AdPlacementConfig {
+        val cleanKey = normalizePlacementKey(placementKey)
+        val defaults = defaultPlacementConfigs(this)
+        val base = defaults[cleanKey] ?: AdPlacementConfig(
+            key = cleanKey,
+            displayName = cleanKey.replace('_', ' ').replaceFirstChar { it.uppercase() },
+            category = "PAGE",
+            enabled = isScreenPlacementEnabled(cleanKey),
+            network = effectiveNetwork().name,
+            format = AdFormatType.BANNER.name
+        )
+        val saved = placementConfigs[cleanKey] ?: return base
+        return base.copy(
+            enabled = saved.enabled,
+            network = saved.network.ifBlank { base.network },
+            format = saved.format.ifBlank { base.format },
+            adUnitId = saved.adUnitId.trim(),
+            frequencySeconds = saved.frequencySeconds.coerceAtLeast(0L)
+        )
+    }
+
+    fun resolvedPlacementConfigs(): List<AdPlacementConfig> =
+        ORDERED_PLACEMENT_KEYS.map { placementConfigFor(it) }
+
     fun bannerNetworkEnum(): AdNetworkType = effectiveNetwork()
     fun interstitialNetworkEnum(): AdNetworkType = effectiveNetwork()
     fun rewardedNetworkEnum(): AdNetworkType = effectiveNetwork()
 
     companion object {
+        val ORDERED_PLACEMENT_KEYS: List<String> = listOf(
+            AdPlacementKeys.WATCH_AD,
+            AdPlacementKeys.SCRATCH_CARD,
+            AdPlacementKeys.SPIN_WHEEL,
+            AdPlacementKeys.TASKS,
+            AdPlacementKeys.APP_OPEN,
+            AdPlacementKeys.TIC_TAC_TOE,
+            AdPlacementKeys.LUDO,
+            AdPlacementKeys.QUIZ,
+            AdPlacementKeys.MINI_GAMES,
+            AdPlacementKeys.DAILY_CHECKIN,
+            AdPlacementKeys.EARN,
+            AdPlacementKeys.GAME,
+            AdPlacementKeys.HOME,
+            AdPlacementKeys.WALLET
+        )
+
+        fun normalizePlacementKey(rawKey: String): String {
+            val raw = rawKey.trim().lowercase()
+            return when (raw) {
+                "watch_ad", "reward_video", "rewarded" -> AdPlacementKeys.WATCH_AD
+                "scratch", "scratch_card" -> AdPlacementKeys.SCRATCH_CARD
+                "spin", "spin_wheel" -> AdPlacementKeys.SPIN_WHEEL
+                "task", "tasks" -> AdPlacementKeys.TASKS
+                "app_open", "appopen" -> AdPlacementKeys.APP_OPEN
+                "tic_tac_toe", "tictactoe" -> AdPlacementKeys.TIC_TAC_TOE
+                "ludo", "ludo_match" -> AdPlacementKeys.LUDO
+                "quiz", "quiz_game" -> AdPlacementKeys.QUIZ
+                "mini_games", "games", "html_game", "archery_world_tour", "tower_crash_3d", "element_blocks" -> AdPlacementKeys.MINI_GAMES
+                "daily_checkin", "checkin" -> AdPlacementKeys.DAILY_CHECKIN
+                "earn" -> AdPlacementKeys.EARN
+                "game", "game_page" -> AdPlacementKeys.GAME
+                "home" -> AdPlacementKeys.HOME
+                "wallet" -> AdPlacementKeys.WALLET
+                else -> raw
+            }
+        }
+
+        fun defaultPlacementConfigs(settings: AdMobSettingsPayload): Map<String, AdPlacementConfig> {
+            val primaryRewarded = settings.resolvedPriorityOrder().firstOrNull { settings.isNetworkEnabled(it) }?.name
+                ?: settings.rewardedNetwork.ifBlank { AdNetworkType.UNITY.name }
+            val primaryInterstitial = settings.resolvedPriorityOrder().firstOrNull { settings.isNetworkEnabled(it) }?.name
+                ?: settings.interstitialNetwork.ifBlank { AdNetworkType.ADMOB.name }
+            val primaryBanner = settings.resolvedPriorityOrder().firstOrNull { settings.isNetworkEnabled(it) }?.name
+                ?: settings.bannerNetwork.ifBlank { AdNetworkType.ADMOB.name }
+            return linkedMapOf(
+                AdPlacementKeys.WATCH_AD to AdPlacementConfig(
+                    key = AdPlacementKeys.WATCH_AD,
+                    displayName = "Reward Video Ads",
+                    category = "REWARD",
+                    enabled = settings.rewardedEnabled,
+                    network = primaryRewarded,
+                    format = AdFormatType.REWARDED.name
+                ),
+                AdPlacementKeys.SCRATCH_CARD to AdPlacementConfig(
+                    key = AdPlacementKeys.SCRATCH_CARD,
+                    displayName = "Scratch Card Ads",
+                    category = "REWARD",
+                    enabled = settings.rewardedEnabled && (settings.screenPlacements["scratch"] ?: true),
+                    network = primaryRewarded,
+                    format = AdFormatType.REWARDED.name
+                ),
+                AdPlacementKeys.SPIN_WHEEL to AdPlacementConfig(
+                    key = AdPlacementKeys.SPIN_WHEEL,
+                    displayName = "Spin Wheel Ads",
+                    category = "REWARD",
+                    enabled = settings.rewardedEnabled && (settings.screenPlacements["spin"] ?: true),
+                    network = primaryRewarded,
+                    format = AdFormatType.REWARDED.name
+                ),
+                AdPlacementKeys.TASKS to AdPlacementConfig(
+                    key = AdPlacementKeys.TASKS,
+                    displayName = "Tasks Reward Ads",
+                    category = "REWARD",
+                    enabled = settings.rewardedEnabled && (settings.screenPlacements["tasks"] ?: true),
+                    network = primaryRewarded,
+                    format = AdFormatType.REWARDED.name
+                ),
+                AdPlacementKeys.APP_OPEN to AdPlacementConfig(
+                    key = AdPlacementKeys.APP_OPEN,
+                    displayName = "App Open Ads",
+                    category = "REWARD",
+                    enabled = settings.appOpenEnabled,
+                    network = AdNetworkType.ADMOB.name,
+                    format = AdFormatType.APP_OPEN.name,
+                    adUnitId = settings.admobAppOpenUnitId,
+                    frequencySeconds = settings.appOpenCooldownSeconds
+                ),
+                AdPlacementKeys.TIC_TAC_TOE to AdPlacementConfig(
+                    key = AdPlacementKeys.TIC_TAC_TOE,
+                    displayName = "Tic Tac Toe Ads",
+                    category = "GAME",
+                    enabled = settings.interstitialEnabled && (settings.screenPlacements["games"] ?: true),
+                    network = primaryInterstitial,
+                    format = AdFormatType.INTERSTITIAL.name,
+                    frequencySeconds = settings.interstitialCooldownSeconds.coerceAtMost(30L)
+                ),
+                AdPlacementKeys.LUDO to AdPlacementConfig(
+                    key = AdPlacementKeys.LUDO,
+                    displayName = "Ludo Ads",
+                    category = "GAME",
+                    enabled = settings.interstitialEnabled && settings.ludoInterstitialEnabled && (settings.screenPlacements["ludo"] ?: true),
+                    network = primaryInterstitial,
+                    format = AdFormatType.INTERSTITIAL.name,
+                    frequencySeconds = settings.interstitialCooldownSeconds
+                ),
+                AdPlacementKeys.QUIZ to AdPlacementConfig(
+                    key = AdPlacementKeys.QUIZ,
+                    displayName = "Quiz Ads",
+                    category = "GAME",
+                    enabled = settings.interstitialEnabled && (settings.screenPlacements["quiz"] ?: true),
+                    network = primaryInterstitial,
+                    format = AdFormatType.INTERSTITIAL.name,
+                    frequencySeconds = settings.interstitialCooldownSeconds
+                ),
+                AdPlacementKeys.MINI_GAMES to AdPlacementConfig(
+                    key = AdPlacementKeys.MINI_GAMES,
+                    displayName = "Other Games Ads",
+                    category = "GAME",
+                    enabled = settings.interstitialEnabled && (settings.screenPlacements["games"] ?: true),
+                    network = primaryInterstitial,
+                    format = AdFormatType.INTERSTITIAL.name,
+                    frequencySeconds = settings.interstitialCooldownSeconds
+                ),
+                AdPlacementKeys.DAILY_CHECKIN to AdPlacementConfig(
+                    key = AdPlacementKeys.DAILY_CHECKIN,
+                    displayName = "Daily Check-in Page",
+                    category = "PAGE",
+                    enabled = settings.bannerEnabled && settings.earnBannerEnabled,
+                    network = primaryBanner,
+                    format = AdFormatType.MEDIUM_RECTANGLE.name
+                ),
+                AdPlacementKeys.EARN to AdPlacementConfig(
+                    key = AdPlacementKeys.EARN,
+                    displayName = "Earn Page",
+                    category = "PAGE",
+                    enabled = settings.bannerEnabled && settings.earnBannerEnabled,
+                    network = primaryBanner,
+                    format = AdFormatType.BANNER.name
+                ),
+                AdPlacementKeys.GAME to AdPlacementConfig(
+                    key = AdPlacementKeys.GAME,
+                    displayName = "Game Page",
+                    category = "PAGE",
+                    enabled = settings.bannerEnabled && (settings.screenPlacements["games"] ?: true),
+                    network = primaryBanner,
+                    format = AdFormatType.BANNER.name
+                ),
+                AdPlacementKeys.HOME to AdPlacementConfig(
+                    key = AdPlacementKeys.HOME,
+                    displayName = "Home Page",
+                    category = "PAGE",
+                    enabled = settings.bannerEnabled && settings.homeBannerEnabled,
+                    network = primaryBanner,
+                    format = AdFormatType.BANNER.name
+                ),
+                AdPlacementKeys.WALLET to AdPlacementConfig(
+                    key = AdPlacementKeys.WALLET,
+                    displayName = "Wallet Page",
+                    category = "PAGE",
+                    enabled = false,
+                    network = primaryBanner,
+                    format = AdFormatType.BANNER.name
+                )
+            )
+        }
+
         fun defaultScreenPlacements(): Map<String, Boolean> = mapOf(
             "home" to true,
             "earn" to true,

@@ -8,6 +8,8 @@ import com.example.data.model.AdCooldownConfigPayload
 import com.example.data.model.AdMobAppIdConfigPayload
 import com.example.data.model.AdMobAppIdValidator
 import com.example.data.model.AdMobSettingsPayload
+import com.example.data.model.AdPlacementConfig
+import com.example.data.model.AdPlacementKeys
 import com.example.data.model.AdminRole
 import com.example.data.model.AdminRoleType
 import com.example.data.model.Announcement
@@ -49,6 +51,7 @@ import com.example.data.model.WithdrawalStatus
 import com.example.data.remote.BackendClientProvider
 import com.example.data.remote.TrustedNotificationRequest
 import com.example.domain.AdCooldownPolicy
+import com.example.domain.AdsWaterfallPolicy
 import com.example.domain.GamePointsPolicy
 import com.example.domain.MiniGamePolicy
 import com.example.domain.QuizPolicy
@@ -1336,6 +1339,36 @@ class AdminRepository(
         if (settings.dailyAdLimit < 1L) {
             return Result.failure(IllegalArgumentException("Daily ad limit must be at least 1."))
         }
+        val normalizedPlacements = if (settings.placementConfigs.isNotEmpty()) {
+            val defaults = AdMobSettingsPayload.defaultPlacementConfigs(settings)
+            val cleaned = linkedMapOf<String, AdPlacementConfig>()
+            for ((rawKey, rawCfg) in settings.placementConfigs) {
+                val key = AdMobSettingsPayload.normalizePlacementKey(rawKey)
+                val base = defaults[key] ?: rawCfg
+                val merged = base.copy(
+                    key = key,
+                    displayName = rawCfg.displayName.ifBlank { base.displayName },
+                    category = rawCfg.category.ifBlank { base.category },
+                    enabled = rawCfg.enabled,
+                    network = rawCfg.network.trim().uppercase().ifBlank { base.network },
+                    format = rawCfg.format.trim().uppercase().ifBlank { base.format },
+                    adUnitId = rawCfg.adUnitId.trim(),
+                    frequencySeconds = rawCfg.frequencySeconds.coerceIn(0L, 86400L)
+                )
+                val net = merged.networkEnum()
+                val fmt = merged.formatEnum()
+                if (!AdsWaterfallPolicy.isFormatSupportedByNetwork(net, fmt)) {
+                    return Result.failure(
+                        IllegalArgumentException("${merged.displayName}: ${fmt.label} is not supported by ${net.label}.")
+                    )
+                }
+                cleaned[key] = merged
+            }
+            cleaned
+        } else {
+            emptyMap()
+        }
+
         val cleanPriority = settings.priorityOrder
             .map { it.trim().uppercase() }
             .filter { it in setOf("ADMOB", "UNITY", "META") }
@@ -1357,8 +1390,65 @@ class AdminRepository(
             "ADMOB" -> if (settings.admobTestMode) "ADMOB_TEST" else "ADMOB_REAL"
             else -> if (settings.admobTestMode) "ADMOB_TEST" else "ADMOB_REAL"
         }
+
+        // Keep legacy v1.0.1 flags aligned with placement configs when explicitly managed
+        val syncedHomeBanner = normalizedPlacements[AdPlacementKeys.HOME]?.enabled ?: settings.homeBannerEnabled
+        val syncedEarnBanner = normalizedPlacements[AdPlacementKeys.EARN]?.enabled ?: settings.earnBannerEnabled
+        val syncedCheckinBanner = normalizedPlacements[AdPlacementKeys.DAILY_CHECKIN]?.enabled ?: settings.earnBannerEnabled
+        val syncedGameBanner = normalizedPlacements[AdPlacementKeys.GAME]?.enabled ?: (settings.screenPlacements["games"] ?: true)
+        val syncedWalletBanner = normalizedPlacements[AdPlacementKeys.WALLET]?.enabled ?: (settings.screenPlacements["wallet"] ?: true)
+        val syncedRewarded = if (normalizedPlacements.isNotEmpty()) {
+            listOf(
+                AdPlacementKeys.WATCH_AD,
+                AdPlacementKeys.SCRATCH_CARD,
+                AdPlacementKeys.SPIN_WHEEL,
+                AdPlacementKeys.TASKS
+            ).any { normalizedPlacements[it]?.enabled ?: settings.rewardedEnabled }
+        } else settings.rewardedEnabled
+        val syncedInterstitial = if (normalizedPlacements.isNotEmpty()) {
+            listOf(
+                AdPlacementKeys.TIC_TAC_TOE,
+                AdPlacementKeys.LUDO,
+                AdPlacementKeys.QUIZ,
+                AdPlacementKeys.MINI_GAMES
+            ).any { normalizedPlacements[it]?.enabled ?: settings.interstitialEnabled }
+        } else settings.interstitialEnabled
+        val syncedLudoInterstitial = normalizedPlacements[AdPlacementKeys.LUDO]?.enabled ?: settings.ludoInterstitialEnabled
+        val syncedAppOpen = normalizedPlacements[AdPlacementKeys.APP_OPEN]?.enabled ?: settings.appOpenEnabled
+        val syncedBannerMaster = if (normalizedPlacements.isNotEmpty()) {
+            syncedHomeBanner || syncedEarnBanner || syncedCheckinBanner || syncedGameBanner || syncedWalletBanner
+        } else {
+            settings.bannerEnabled || settings.homeBannerEnabled || settings.earnBannerEnabled
+        }
+        val syncedScreenPlacements = if (normalizedPlacements.isNotEmpty()) {
+            settings.screenPlacements.toMutableMap().apply {
+                put("home", syncedHomeBanner)
+                put("earn", syncedEarnBanner || syncedCheckinBanner)
+                put("games", syncedGameBanner || (normalizedPlacements[AdPlacementKeys.TIC_TAC_TOE]?.enabled == true) || (normalizedPlacements[AdPlacementKeys.MINI_GAMES]?.enabled == true))
+                put("ludo", syncedLudoInterstitial)
+                put("quiz", normalizedPlacements[AdPlacementKeys.QUIZ]?.enabled ?: (this["quiz"] ?: true))
+                put("spin", normalizedPlacements[AdPlacementKeys.SPIN_WHEEL]?.enabled ?: (this["spin"] ?: true))
+                put("scratch", normalizedPlacements[AdPlacementKeys.SCRATCH_CARD]?.enabled ?: (this["scratch"] ?: true))
+                put("tasks", normalizedPlacements[AdPlacementKeys.TASKS]?.enabled ?: (this["tasks"] ?: true))
+                put("wallet", syncedWalletBanner)
+            }
+        } else {
+            settings.screenPlacements
+        }
+        val effectiveRewardNet = normalizedPlacements[AdPlacementKeys.WATCH_AD]?.network ?: settings.rewardedNetwork.ifBlank { topNetwork }
+        val effectiveInterstitialNet = normalizedPlacements[AdPlacementKeys.TIC_TAC_TOE]?.network ?: settings.interstitialNetwork.ifBlank { topNetwork }
+        val effectiveBannerNet = normalizedPlacements[AdPlacementKeys.HOME]?.network ?: settings.bannerNetwork.ifBlank { topNetwork }
+
         val normalized = settings.copy(
-            bannerEnabled = settings.bannerEnabled || settings.homeBannerEnabled || settings.earnBannerEnabled,
+            rewardedEnabled = syncedRewarded,
+            interstitialEnabled = syncedInterstitial,
+            ludoInterstitialEnabled = syncedLudoInterstitial,
+            appOpenEnabled = syncedAppOpen,
+            bannerEnabled = syncedBannerMaster,
+            homeBannerEnabled = syncedHomeBanner,
+            earnBannerEnabled = syncedEarnBanner || syncedCheckinBanner,
+            screenPlacements = syncedScreenPlacements,
+            placementConfigs = normalizedPlacements,
             priorityOrder = cleanPriority,
             maxRetryAttempts = settings.maxRetryAttempts.coerceIn(0, 5),
             retryBaseDelaySeconds = settings.retryBaseDelaySeconds.coerceIn(1L, 30L),
@@ -1366,11 +1456,14 @@ class AdminRepository(
             appOpenCooldownSeconds = settings.appOpenCooldownSeconds.coerceIn(0L, 86400L),
             appOpenDailyLimit = settings.appOpenDailyLimit.coerceIn(0L, 50L),
             activeAdMode = settings.activeAdMode.ifBlank { legacyMode },
-            bannerNetwork = settings.bannerNetwork.ifBlank { topNetwork },
-            interstitialNetwork = settings.interstitialNetwork.ifBlank { topNetwork },
-            rewardedNetwork = settings.rewardedNetwork.ifBlank { topNetwork }
+            bannerNetwork = effectiveBannerNet,
+            interstitialNetwork = effectiveInterstitialNet,
+            rewardedNetwork = effectiveRewardNet,
+            metaPlacementNative = settings.metaPlacementNative.trim(),
+            metaPlacementNativeBanner = settings.metaPlacementNativeBanner.trim(),
+            admobNativeUnitId = settings.admobNativeUnitId.trim()
         )
-        val res = saveSetting("admob", json.encodeToString(normalized), "Updated multi-network Ads mediation & waterfall settings")
+        val res = saveSetting("admob", json.encodeToString(normalized), "Updated Ads networks & placement configuration")
         if (res.isSuccess) {
             pushScope.launch { syncAdsEnabledToAppConfig(normalized.adsEnabled) }
         }

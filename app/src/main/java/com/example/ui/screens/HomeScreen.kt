@@ -59,10 +59,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.R
-import com.example.core.ArenaBannerAdSlot
+import com.example.core.ArenaCompactAdSlot
 import com.example.core.UiState
 import com.example.core.UnifiedAdsManager
 import com.example.data.model.AdMobSettingsPayload
+import com.example.data.model.AdPlacementKeys
 import com.example.data.model.Announcement
 import com.example.data.model.AppConfigPayload
 import com.example.data.model.BcpWallet
@@ -948,12 +949,12 @@ fun HomeScreen(
             )
         }
 
-        if (unifiedAdsManager != null && adMobSettings.adsEnabled && adMobSettings.bannerEnabled && adMobSettings.homeBannerEnabled) {
+        if (unifiedAdsManager != null && adMobSettings.adsEnabled) {
             item(key = "home_banner_ad") {
-                ArenaBannerAdSlot(
+                ArenaCompactAdSlot(
                     settings = adMobSettings,
                     unifiedAdsManager = unifiedAdsManager,
-                    placementTag = "home",
+                    placementKey = AdPlacementKeys.HOME,
                     userRemoveAdsUnlocked = profile?.removeAdsUnlocked == true,
                     modifier = Modifier.testTag("home_banner_ad")
                 )

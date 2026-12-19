@@ -35,13 +35,16 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.core.UnifiedAdsManager
+import com.example.core.findActivity
 import com.example.data.model.AdMobSettingsPayload
 import com.example.data.model.AdNetworkType
+import com.example.data.model.AdPlacementKeys
 import com.example.data.model.MiniGameRule
 import com.example.ui.components.Arena3dCard
 import com.example.ui.components.Tactile3dButton
@@ -104,12 +107,14 @@ fun TicTacToeGameScreen(
     onClaimReward: (sessionId: String, verifiedAdClaimId: String?, network: AdNetworkType, onDone: (Result<Long>) -> Unit) -> Unit,
     onExit: () -> Unit
 ) {
+    val context = LocalContext.current
     var sessionId by remember { mutableStateOf(UUID.randomUUID().toString().take(12)) }
     var board by remember(sessionId) { mutableStateOf(List(9) { "" }) }
     var isPlayerTurn by remember(sessionId) { mutableStateOf(true) }
     var winResult by remember(sessionId) { mutableStateOf<Pair<String, List<Int>>?>(null) }
     var isDraw by remember(sessionId) { mutableStateOf(false) }
     var showCompletionPopup by remember(sessionId) { mutableStateOf(false) }
+    var isRequestingReplayAd by remember { mutableStateOf(false) }
     var playerWins by remember { mutableIntStateOf(0) }
     var draws by remember { mutableIntStateOf(0) }
     var cpuWins by remember { mutableIntStateOf(0) }
@@ -118,9 +123,39 @@ fun TicTacToeGameScreen(
         sessionId = UUID.randomUUID().toString().take(12)
     }
 
-    LaunchedEffect(adsGloballyEnabled, adMobSettings, rule.rewardedAdEnabled) {
-        if (adsGloballyEnabled && adMobSettings.adsEnabled && rule.rewardedAdEnabled) {
-            unifiedAdsManager?.loadRewardedAd(adMobSettings, placementTag = "games")
+    val requestReplayWithAd: () -> Unit = {
+        if (!isRequestingReplayAd) {
+            val matchFinished = winResult != null || isDraw
+            val act = context.findActivity()
+            if (matchFinished && adsGloballyEnabled && adMobSettings.adsEnabled && rule.interstitialEnabled && unifiedAdsManager != null && act != null) {
+                isRequestingReplayAd = true
+                unifiedAdsManager.showPlacementInterstitialForTransition(
+                    activity = act,
+                    settings = adMobSettings,
+                    placementKey = AdPlacementKeys.TIC_TAC_TOE,
+                    placementEnabled = rule.interstitialEnabled,
+                    onProceed = {
+                        isRequestingReplayAd = false
+                        resetMatch()
+                    }
+                )
+            } else {
+                resetMatch()
+            }
+        }
+    }
+
+    LaunchedEffect(adsGloballyEnabled, adMobSettings, rule.rewardedAdEnabled, rule.interstitialEnabled) {
+        if (adsGloballyEnabled && adMobSettings.adsEnabled) {
+            if (rule.rewardedAdEnabled) {
+                unifiedAdsManager?.loadRewardedAd(adMobSettings, placementTag = AdPlacementKeys.TIC_TAC_TOE)
+            }
+            if (rule.interstitialEnabled) {
+                unifiedAdsManager?.preloadPlacementInterstitial(
+                    settings = adMobSettings,
+                    placementKey = AdPlacementKeys.TIC_TAC_TOE
+                )
+            }
         }
     }
 
@@ -271,11 +306,13 @@ fun TicTacToeGameScreen(
 
             Spacer(Modifier.height(14.dp))
             Tactile3dButton(
-                text = "New Round",
-                onClick = resetMatch,
+                text = if (isRequestingReplayAd) "Loading Ad..." else "New Round",
+                onClick = requestReplayWithAd,
+                enabled = !isRequestingReplayAd,
+                isLoading = isRequestingReplayAd,
                 containerColor = MaterialTheme.colorScheme.primary,
                 skirtColor = BrandBlueSkirt,
-                height = 44.dp,
+                height = 48.dp,
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("ttt_new_round_button")
@@ -304,8 +341,10 @@ fun TicTacToeGameScreen(
             adsGloballyEnabled = adsGloballyEnabled,
             adMobSettings = adMobSettings,
             unifiedAdsManager = unifiedAdsManager,
+            placementKey = AdPlacementKeys.TIC_TAC_TOE,
+            playAgainLoading = isRequestingReplayAd,
             onClaimReward = onClaimReward,
-            onPlayAgain = resetMatch,
+            onPlayAgain = requestReplayWithAd,
             onExitToGames = onExit
         )
     }

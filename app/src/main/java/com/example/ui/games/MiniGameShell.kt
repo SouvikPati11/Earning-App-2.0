@@ -239,6 +239,8 @@ fun GameCompletionRewardPopup(
     adsGloballyEnabled: Boolean,
     adMobSettings: AdMobSettingsPayload,
     unifiedAdsManager: UnifiedAdsManager?,
+    placementKey: String = "games",
+    playAgainLoading: Boolean = false,
     onClaimReward: (sessionId: String, verifiedAdClaimId: String?, network: AdNetworkType, onDone: (Result<Long>) -> Unit) -> Unit,
     onPlayAgain: () -> Unit,
     onExitToGames: () -> Unit
@@ -254,9 +256,9 @@ fun GameCompletionRewardPopup(
     val idleStateFlow = remember { MutableStateFlow<AdLoadState>(AdLoadState.Idle) }
     val adLoadState by (unifiedAdsManager?.rewardedState ?: idleStateFlow).collectAsState()
 
-    LaunchedEffect(sessionId, adsReady, rule.rewardedAdEnabled) {
+    LaunchedEffect(sessionId, adsReady, rule.rewardedAdEnabled, placementKey) {
         if (adsReady && rule.rewardedAdEnabled) {
-            unifiedAdsManager?.loadRewardedAd(adMobSettings, placementTag = "games")
+            unifiedAdsManager?.loadRewardedAd(adMobSettings, placementTag = placementKey)
         }
     }
     DisposableEffect(sessionId) {
@@ -266,7 +268,7 @@ fun GameCompletionRewardPopup(
     val isCredited = claimedBcp != null
 
     val primaryText = when {
-        isCredited || rewardBcp <= 0L -> "Play Again"
+        isCredited || rewardBcp <= 0L -> if (playAgainLoading) "Loading Ad..." else "Play Again"
         !rule.rewardedAdEnabled -> if (isClaiming) "Claiming..." else "Claim +$rewardBcp BCP"
         isClaiming -> "Verifying Reward..."
         isShowingAd -> "Showing Ad..."
@@ -300,11 +302,11 @@ fun GameCompletionRewardPopup(
         primaryButtonText = primaryText,
         primaryButtonTag = primaryTag,
         primaryButtonEnabled = when {
-            isCredited || rewardBcp <= 0L -> true
+            isCredited || rewardBcp <= 0L -> !playAgainLoading
             !rule.rewardedAdEnabled -> !isClaiming
             else -> !isClaiming && !isShowingAd && adsReady
         },
-        primaryButtonLoading = isClaiming || isShowingAd,
+        primaryButtonLoading = isClaiming || isShowingAd || playAgainLoading,
         primaryButtonColor = when {
             isCredited || rewardBcp <= 0L -> MaterialTheme.colorScheme.primary
             !rule.rewardedAdEnabled -> EmeraldPrimary
@@ -318,7 +320,7 @@ fun GameCompletionRewardPopup(
         primaryButtonIcon = primaryIcon,
         secondaryButtonText = if (!isCredited && rewardBcp > 0L) "Skip & Back to Lobby" else "Back to Games Lobby",
         secondaryButtonTag = "minigame_back_lobby_button",
-        secondaryButtonEnabled = !isClaiming && !isShowingAd,
+        secondaryButtonEnabled = !isClaiming && !isShowingAd && !playAgainLoading,
         isCredited = isCredited,
         creditedText = "CREDITED TO WALLET",
         creditedTag = "minigame_claimed_pill",
@@ -352,7 +354,7 @@ fun GameCompletionRewardPopup(
                         activity = act,
                         userId = currentUserId,
                         settings = adMobSettings,
-                        placementTag = "games",
+                        placementTag = placementKey,
                         isCashRewardPlacement = true,
                         onEarnedReward = { network, _, claimId ->
                             isShowingAd = false

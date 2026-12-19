@@ -4,6 +4,8 @@ import com.example.data.model.AdCooldownTier
 import com.example.data.model.AdFormatType
 import com.example.data.model.AdMobSettingsPayload
 import com.example.data.model.AdNetworkType
+import com.example.data.model.AdPlacementConfig
+import com.example.data.model.AdPlacementKeys
 import com.example.data.model.CheckinConfigPayload
 import com.example.data.model.EarningTask
 import com.example.data.model.GameContestConfig
@@ -1446,37 +1448,204 @@ object ReviewEligibilityPolicy {
     }
 }
 
+data class ResolvedAdCandidate(
+    val network: AdNetworkType,
+    val format: AdFormatType,
+    val unitId: String,
+    val useTestMode: Boolean,
+    val placementKey: String
+)
+
 object AdsWaterfallPolicy {
-    private val PASSIVE_FORMATS = setOf(AdFormatType.BANNER, AdFormatType.INTERSTITIAL, AdFormatType.APP_OPEN)
+    private val PASSIVE_FORMATS = setOf(
+        AdFormatType.BANNER,
+        AdFormatType.MEDIUM_RECTANGLE,
+        AdFormatType.NATIVE,
+        AdFormatType.NATIVE_BANNER,
+        AdFormatType.INTERSTITIAL,
+        AdFormatType.APP_OPEN
+    )
+
+    val COMPACT_PAGE_FORMATS: List<AdFormatType> = listOf(
+        AdFormatType.BANNER,
+        AdFormatType.MEDIUM_RECTANGLE,
+        AdFormatType.NATIVE,
+        AdFormatType.NATIVE_BANNER
+    )
+
+    /**
+     * Exact SDK format compatibility verified against bundled AARs:
+     * - play-services-ads:23.6.0
+     * - audience-network-sdk:6.22.1
+     * - unity-ads:4.22.0
+     */
+    fun isFormatSupportedByNetwork(network: AdNetworkType, format: AdFormatType): Boolean = when (network) {
+        AdNetworkType.ADMOB -> when (format) {
+            AdFormatType.BANNER,
+            AdFormatType.MEDIUM_RECTANGLE,
+            AdFormatType.NATIVE,
+            AdFormatType.INTERSTITIAL,
+            AdFormatType.REWARDED,
+            AdFormatType.APP_OPEN -> true
+            AdFormatType.NATIVE_BANNER -> false // AdMob SDK exposes NativeAdView / Banner, not Meta NativeBannerAd
+        }
+        AdNetworkType.META -> when (format) {
+            AdFormatType.BANNER,
+            AdFormatType.MEDIUM_RECTANGLE,
+            AdFormatType.NATIVE,
+            AdFormatType.NATIVE_BANNER,
+            AdFormatType.INTERSTITIAL,
+            AdFormatType.REWARDED -> true
+            AdFormatType.APP_OPEN -> false // Meta Audience Network has no App Open format
+        }
+        AdNetworkType.UNITY -> when (format) {
+            AdFormatType.BANNER,
+            AdFormatType.MEDIUM_RECTANGLE,
+            AdFormatType.INTERSTITIAL,
+            AdFormatType.REWARDED -> true
+            AdFormatType.NATIVE,
+            AdFormatType.NATIVE_BANNER,
+            AdFormatType.APP_OPEN -> false // Unity Ads SDK 4.22.0 has no Native or App Open formats
+        }
+    }
+
+    fun supportedFormatsFor(network: AdNetworkType, compactOnly: Boolean = false): List<AdFormatType> {
+        val base = if (compactOnly) COMPACT_PAGE_FORMATS else AdFormatType.entries
+        return base.filter { isFormatSupportedByNetwork(network, it) }
+    }
+
+    fun supportedNetworksFor(format: AdFormatType): List<AdNetworkType> =
+        AdNetworkType.entries.filter { isFormatSupportedByNetwork(it, format) }
+
+    fun defaultUnitIdForNetworkFormat(
+        network: AdNetworkType,
+        format: AdFormatType,
+        settings: AdMobSettingsPayload
+    ): String = when (network) {
+        AdNetworkType.ADMOB -> when (format) {
+            AdFormatType.BANNER, AdFormatType.MEDIUM_RECTANGLE -> settings.bannerUnitId.trim()
+            AdFormatType.NATIVE -> settings.admobNativeUnitId.trim()
+            AdFormatType.INTERSTITIAL -> settings.interstitialUnitId.trim()
+            AdFormatType.REWARDED -> settings.rewardedUnitId.trim()
+            AdFormatType.APP_OPEN -> settings.admobAppOpenUnitId.trim()
+            AdFormatType.NATIVE_BANNER -> ""
+        }
+        AdNetworkType.UNITY -> when (format) {
+            AdFormatType.BANNER, AdFormatType.MEDIUM_RECTANGLE -> settings.unityBannerPlacement.trim()
+            AdFormatType.INTERSTITIAL -> settings.unityInterstitialPlacement.trim()
+            AdFormatType.REWARDED -> settings.unityRewardedPlacement.trim()
+            AdFormatType.NATIVE, AdFormatType.NATIVE_BANNER, AdFormatType.APP_OPEN -> ""
+        }
+        AdNetworkType.META -> when (format) {
+            AdFormatType.BANNER, AdFormatType.MEDIUM_RECTANGLE -> settings.metaPlacementBanner.trim()
+            AdFormatType.NATIVE -> settings.metaPlacementNative.trim()
+            AdFormatType.NATIVE_BANNER -> settings.metaPlacementNativeBanner.trim()
+            AdFormatType.INTERSTITIAL -> settings.metaPlacementInterstitial.trim()
+            AdFormatType.REWARDED -> settings.metaPlacementRewarded.trim()
+            AdFormatType.APP_OPEN -> ""
+        }
+    }
+
+    fun resolvePlacementUnitId(
+        placement: AdPlacementConfig,
+        network: AdNetworkType,
+        format: AdFormatType,
+        settings: AdMobSettingsPayload
+    ): String {
+        val placementUnit = placement.adUnitId.trim()
+        // Use placement-specific Ad Unit ID when targeting the placement's selected network
+        if (placementUnit.isNotBlank() && placement.networkEnum() == network) {
+            return placementUnit
+        }
+        return defaultUnitIdForNetworkFormat(network, format, settings)
+    }
 
     fun isUnitConfigured(
         network: AdNetworkType,
         format: AdFormatType,
-        settings: AdMobSettingsPayload
+        settings: AdMobSettingsPayload,
+        explicitUnitId: String = ""
     ): Boolean {
+        if (!isFormatSupportedByNetwork(network, format)) return false
+        val unit = explicitUnitId.trim().ifBlank { defaultUnitIdForNetworkFormat(network, format, settings) }
         return when (network) {
-            AdNetworkType.ADMOB -> when (format) {
-                AdFormatType.BANNER -> settings.admobTestMode || settings.bannerUnitId.isNotBlank()
-                AdFormatType.INTERSTITIAL -> settings.admobTestMode || settings.interstitialUnitId.isNotBlank()
-                AdFormatType.REWARDED -> settings.admobTestMode || settings.rewardedUnitId.isNotBlank()
-                AdFormatType.APP_OPEN -> settings.admobTestMode || settings.admobAppOpenUnitId.isNotBlank()
-            }
-            AdNetworkType.UNITY -> {
-                if (settings.unityGameId.isBlank()) return false
-                when (format) {
-                    AdFormatType.BANNER -> settings.unityBannerPlacement.isNotBlank()
-                    AdFormatType.INTERSTITIAL -> settings.unityInterstitialPlacement.isNotBlank()
-                    AdFormatType.REWARDED -> settings.unityRewardedPlacement.isNotBlank()
-                    AdFormatType.APP_OPEN -> false // Unity Ads SDK 4.22 has no dedicated App Open placement format
-                }
-            }
-            AdNetworkType.META -> when (format) {
-                AdFormatType.BANNER -> settings.metaPlacementBanner.isNotBlank()
-                AdFormatType.INTERSTITIAL -> settings.metaPlacementInterstitial.isNotBlank()
-                AdFormatType.REWARDED -> settings.metaPlacementRewarded.isNotBlank()
-                AdFormatType.APP_OPEN -> false // Meta Audience Network supports Banner/Interstitial/Rewarded/Native
-            }
+            AdNetworkType.ADMOB -> settings.admobTestMode || unit.isNotBlank()
+            AdNetworkType.UNITY -> settings.unityGameId.isNotBlank() && unit.isNotBlank()
+            AdNetworkType.META -> unit.isNotBlank()
         }
+    }
+
+    fun resolveUnitStatusLabel(
+        placement: AdPlacementConfig,
+        settings: AdMobSettingsPayload
+    ): String {
+        val network = placement.networkEnum()
+        val format = placement.formatEnum()
+        if (!isFormatSupportedByNetwork(network, format)) return "Unsupported"
+        if (!settings.isNetworkEnabled(network)) return "Network OFF"
+        val unit = placement.adUnitId.trim()
+        val fallback = defaultUnitIdForNetworkFormat(network, format, settings)
+        return when {
+            network == AdNetworkType.ADMOB && settings.admobTestMode -> "Test Mode"
+            unit.isNotBlank() -> "Configured"
+            network == AdNetworkType.UNITY && settings.unityGameId.isNotBlank() && fallback.isNotBlank() -> "Default ID"
+            network != AdNetworkType.UNITY && fallback.isNotBlank() -> "Default ID"
+            else -> "Missing ID"
+        }
+    }
+
+    fun resolvePlacementCandidates(
+        placementKey: String,
+        settings: AdMobSettingsPayload,
+        formatOverride: AdFormatType? = null,
+        isCashRewardPlacement: Boolean = false,
+        userRemoveAdsUnlocked: Boolean = false
+    ): List<ResolvedAdCandidate> {
+        if (!settings.adsEnabled) return emptyList()
+        val normalizedKey = AdMobSettingsPayload.normalizePlacementKey(placementKey)
+        val placement = settings.placementConfigFor(normalizedKey)
+        val format = formatOverride ?: placement.formatEnum()
+
+        if (format in PASSIVE_FORMATS && userRemoveAdsUnlocked) return emptyList()
+        if (!placement.enabled) return emptyList()
+
+        val formatGloballyEnabled = when (format) {
+            AdFormatType.REWARDED -> settings.rewardedEnabled
+            AdFormatType.INTERSTITIAL -> settings.interstitialEnabled &&
+                (normalizedKey != AdPlacementKeys.LUDO || settings.ludoInterstitialEnabled)
+            AdFormatType.BANNER,
+            AdFormatType.MEDIUM_RECTANGLE,
+            AdFormatType.NATIVE,
+            AdFormatType.NATIVE_BANNER -> settings.bannerEnabled
+            AdFormatType.APP_OPEN -> settings.appOpenEnabled
+        }
+        val explicitlyConfigured = settings.placementConfigs.containsKey(normalizedKey)
+        if (!explicitlyConfigured && !formatGloballyEnabled) return emptyList()
+        if (!explicitlyConfigured && placementKey.isNotBlank() && !settings.isScreenPlacementEnabled(placementKey)) {
+            return emptyList()
+        }
+
+        val preferredNetwork = placement.networkEnum()
+        val orderedNetworks = listOf(preferredNetwork) +
+            settings.resolvedPriorityOrder().filterNot { it == preferredNetwork }
+
+        val candidates = orderedNetworks.mapNotNull { network ->
+            if (!settings.isNetworkEnabled(network)) return@mapNotNull null
+            if (!isFormatSupportedByNetwork(network, format)) return@mapNotNull null
+            if (format == AdFormatType.REWARDED && isCashRewardPlacement && !settings.isCashRewardPolicyApproved(network)) {
+                return@mapNotNull null
+            }
+            val unitId = resolvePlacementUnitId(placement, network, format, settings)
+            if (!isUnitConfigured(network, format, settings, unitId)) return@mapNotNull null
+            ResolvedAdCandidate(
+                network = network,
+                format = format,
+                unitId = unitId,
+                useTestMode = settings.isNetworkTestMode(network),
+                placementKey = normalizedKey
+            )
+        }
+        return if (settings.fallbackEnabled) candidates else candidates.take(1)
     }
 
     fun eligibleNetworksFor(
@@ -1489,11 +1658,26 @@ object AdsWaterfallPolicy {
         if (!settings.adsEnabled) return emptyList()
         if (format in PASSIVE_FORMATS && userRemoveAdsUnlocked) return emptyList()
 
+        val normalizedKey = AdMobSettingsPayload.normalizePlacementKey(screenKey)
+        val hasExplicitPlacement = settings.placementConfigs.containsKey(normalizedKey)
+        if (hasExplicitPlacement) {
+            return resolvePlacementCandidates(
+                placementKey = normalizedKey,
+                settings = settings,
+                formatOverride = format,
+                isCashRewardPlacement = isCashRewardPlacement,
+                userRemoveAdsUnlocked = userRemoveAdsUnlocked
+            ).map { it.network }
+        }
+
         val formatEnabled = when (format) {
             AdFormatType.REWARDED -> settings.rewardedEnabled
             AdFormatType.INTERSTITIAL -> settings.interstitialEnabled &&
                 (screenKey.lowercase(Locale.US) != "ludo" || settings.ludoInterstitialEnabled)
-            AdFormatType.BANNER -> settings.bannerEnabled
+            AdFormatType.BANNER,
+            AdFormatType.MEDIUM_RECTANGLE,
+            AdFormatType.NATIVE,
+            AdFormatType.NATIVE_BANNER -> settings.bannerEnabled
             AdFormatType.APP_OPEN -> settings.appOpenEnabled
         }
         if (!formatEnabled) return emptyList()

@@ -59,11 +59,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
-import com.example.core.ArenaBannerAdSlot
+import com.example.core.ArenaCompactAdSlot
 import com.example.core.UnifiedAdsManager
 import com.example.core.findActivity
 import com.example.data.model.AdMobSettingsPayload
 import com.example.data.model.AdNetworkType
+import com.example.data.model.AdPlacementKeys
 import com.example.data.model.CmsPageConfig
 import com.example.data.model.GameContestConfig
 import com.example.data.model.LudoMatchRecord
@@ -166,11 +167,16 @@ fun LudoScreen(
         } else {
             val act = context.findActivity()
             if (act != null && unifiedAdsManager != null) {
+                val gamePlacement = if (key == MiniGameKeys.TIC_TAC_TOE) {
+                    AdPlacementKeys.TIC_TAC_TOE
+                } else {
+                    AdPlacementKeys.MINI_GAMES
+                }
                 unifiedAdsManager.showInterstitialIfReady(
                     activity = act,
                     settings = adMobSettings,
                     placementEnabled = adsGloballyEnabled && adMobSettings.adsEnabled && rule.interstitialEnabled,
-                    placementTag = "games",
+                    placementTag = gamePlacement,
                     userRemoveAdsUnlocked = userRemoveAdsUnlocked,
                     onClosed = { activeMiniGameKey = key }
                 )
@@ -190,7 +196,7 @@ fun LudoScreen(
                     activity = act,
                     settings = adMobSettings,
                     placementEnabled = adsGloballyEnabled && adMobSettings.adsEnabled && game.interstitialEnabled,
-                    placementTag = "games",
+                    placementTag = AdPlacementKeys.MINI_GAMES,
                     userRemoveAdsUnlocked = userRemoveAdsUnlocked,
                     onClosed = { activeHtmlGame = game }
                 )
@@ -886,18 +892,19 @@ fun LudoScreen(
                 }
             }
         }
-        }
-        if (adsGloballyEnabled && adMobSettings.adsEnabled && adMobSettings.bannerEnabled && unifiedAdsManager != null) {
-            ArenaBannerAdSlot(
-                settings = adMobSettings,
-                unifiedAdsManager = unifiedAdsManager,
-                placementTag = "games",
-                userRemoveAdsUnlocked = userRemoveAdsUnlocked,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 4.dp)
-                    .testTag("game_page_bottom_banner_ad")
-            )
+            if (adsGloballyEnabled && adMobSettings.adsEnabled && unifiedAdsManager != null) {
+                item(key = "game_page_compact_ad") {
+                    ArenaCompactAdSlot(
+                        settings = adMobSettings,
+                        unifiedAdsManager = unifiedAdsManager,
+                        placementKey = AdPlacementKeys.GAME,
+                        userRemoveAdsUnlocked = userRemoveAdsUnlocked,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("game_page_bottom_banner_ad")
+                    )
+                }
+            }
         }
     }
 

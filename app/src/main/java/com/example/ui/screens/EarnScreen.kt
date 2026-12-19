@@ -84,12 +84,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.core.AdLoadState
 import com.example.core.AdShowPhase
-import com.example.core.ArenaBannerAdSlot
+import com.example.core.ArenaCompactAdSlot
 import com.example.core.UnifiedAdsManager
 import com.example.data.model.AdCooldownConfigPayload
 import com.example.data.model.AdCooldownRecord
 import com.example.data.model.AdMobSettingsPayload
 import com.example.data.model.AdNetworkType
+import com.example.data.model.AdPlacementKeys
 import com.example.data.model.AdRewardRecord
 import com.example.data.model.AppConfigPayload
 import com.example.data.model.Campaign
@@ -222,7 +223,12 @@ fun EarnScreen(
         selectedTab
     ) {
         if (adMobSettings.adsEnabled || anyAdRequired) {
-            unifiedAdsManager.loadRewardedAd(adMobSettings, placementTag = selectedTab.name.lowercase())
+            val rewardedPlacementKey = when (selectedTab) {
+                EarnTab.SCRATCH -> AdPlacementKeys.SCRATCH_CARD
+                EarnTab.SPIN -> AdPlacementKeys.SPIN_WHEEL
+                EarnTab.CHECKIN, EarnTab.WATCH_AD -> AdPlacementKeys.WATCH_AD
+            }
+            unifiedAdsManager.loadRewardedAd(adMobSettings, placementTag = rewardedPlacementKey)
         }
     }
 
@@ -320,19 +326,6 @@ fun EarnScreen(
             }
         }
 
-        // Single prominent Banner Ad at top above active Earn module (visible without scrolling)
-        if (adMobSettings.adsEnabled && adMobSettings.bannerEnabled && adMobSettings.earnBannerEnabled) {
-            item(key = "earn_banner_ad") {
-                ArenaBannerAdSlot(
-                    settings = adMobSettings,
-                    unifiedAdsManager = unifiedAdsManager,
-                    placementTag = "earn",
-                    userRemoveAdsUnlocked = userRemoveAdsUnlocked,
-                    modifier = Modifier.testTag("earn_banner_ad")
-                )
-            }
-        }
-
         when (selectedTab) {
             EarnTab.CHECKIN -> item {
                 val cfg = rewardConfigs["daily_checkin"]
@@ -346,13 +339,13 @@ fun EarnScreen(
                     config = cfg,
                     checkinConfig = checkinConfig,
                     checkins = checkins,
-                    onReloadAd = { unifiedAdsManager.loadRewardedAd(adMobSettings, forceReload = true, placementTag = "checkin") },
+                    onReloadAd = { unifiedAdsManager.loadRewardedAd(adMobSettings, forceReload = true, placementTag = AdPlacementKeys.WATCH_AD) },
                     onClaimCheckin = {
                         if (requireAd && adState !is AdLoadState.Ready) {
-                            unifiedAdsManager.loadRewardedAd(adMobSettings, forceReload = true, placementTag = "checkin")
+                            unifiedAdsManager.loadRewardedAd(adMobSettings, forceReload = true, placementTag = AdPlacementKeys.WATCH_AD)
                             onShowMessage("Loading rewarded ad...")
                         } else {
-                            runWithOptionalAdGate(requireAd, "checkin", true, {}) { claimId ->
+                            runWithOptionalAdGate(requireAd, AdPlacementKeys.WATCH_AD, true, {}) { claimId ->
                                 ArenaFeedback.playTone(context, soundEnabled, ArenaFeedback.CueType.REWARD)
                                 ArenaFeedback.vibrate(context, hapticsEnabled)
                                 onClaimCheckin(claimId)
@@ -478,7 +471,7 @@ fun EarnScreen(
                     onLoadAd = {
                         onResetAdVerification()
                         unifiedAdsManager.resetAdShowPhase()
-                        unifiedAdsManager.loadRewardedAd(adMobSettings, forceReload = true, placementTag = "earn")
+                        unifiedAdsManager.loadRewardedAd(adMobSettings, forceReload = true, placementTag = AdPlacementKeys.WATCH_AD)
                     },
                     onWatchAd = {
                         if (watchCooldownSec > 0L) {
@@ -491,7 +484,7 @@ fun EarnScreen(
                                 activity = activity,
                                 userId = currentUserId,
                                 settings = adMobSettings,
-                                placementTag = "earn",
+                                placementTag = AdPlacementKeys.WATCH_AD,
                                 isCashRewardPlacement = true,
                                 onEarnedReward = { network, resolvedUnit, claimId ->
                                     ArenaFeedback.playTone(context, soundEnabled, ArenaFeedback.CueType.REWARD)
@@ -503,6 +496,26 @@ fun EarnScreen(
                         }
                     },
                     onRetryVerification = onRetryAdVerification
+                )
+            }
+        }
+
+        // Inline compact ad placed safely below the active Earn module (never overlaps buttons or balances)
+        if (adMobSettings.adsEnabled) {
+            val pageAdKey = if (selectedTab == EarnTab.CHECKIN) {
+                AdPlacementKeys.DAILY_CHECKIN
+            } else {
+                AdPlacementKeys.EARN
+            }
+            item(key = "earn_compact_ad_$pageAdKey") {
+                ArenaCompactAdSlot(
+                    settings = adMobSettings,
+                    unifiedAdsManager = unifiedAdsManager,
+                    placementKey = pageAdKey,
+                    userRemoveAdsUnlocked = userRemoveAdsUnlocked,
+                    modifier = Modifier.testTag(
+                        if (selectedTab == EarnTab.CHECKIN) "daily_checkin_compact_ad" else "earn_banner_ad"
+                    )
                 )
             }
         }
