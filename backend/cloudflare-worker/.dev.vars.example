@@ -1,3 +1,12 @@
 # Local Wrangler secret variables for development only — NEVER commit real secrets
 GOOGLE_CLIENT_EMAIL=firebase-adminsdk-xxxx@your-project-id.iam.gserviceaccount.com
 GOOGLE_PRIVATE_KEY="-----BEGIN PRIVATE KEY-----\nYOUR_PRIVATE_KEY_HERE\n-----END PRIVATE KEY-----\n"
+# Optional App Check verification configuration:
+# FIREBASE_PROJECT_NUMBER=123456789012
+# ENFORCE_APP_CHECK=true
+# Optional explicit web Admin CORS allowlist (comma-separated origins; no wildcard):
+# ALLOWED_CORS_ORIGINS=https://admin.example.com
+# Optional policy override (keep false until Unity/Meta S2S verification is approved):
+# ALLOW_UNVERIFIED_AD_REWARDS=false
+
+

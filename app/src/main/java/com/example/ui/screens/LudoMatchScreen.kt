@@ -71,9 +71,12 @@ fun OnlineLudoMatchScreen(
     onToggleSound: (Boolean) -> Unit,
     onToggleHaptics: (Boolean) -> Unit,
     onStartRoom: (LudoRoom) -> Unit,
+    onCancelRoom: (LudoRoom) -> Unit = {},
     onRollDice: (LudoRoom) -> Unit,
     onMoveToken: (LudoRoom, Int) -> Unit,
     onClaimWinnerAdBonus: (LudoRoom, AdNetworkType, String) -> Unit = { _, _, _ -> },
+    winClaimError: String? = null,
+    onRetryWinClaim: (LudoRoom) -> Unit = {},
     onShowMessage: (String) -> Unit = {},
     onBack: () -> Unit
 ) {
@@ -271,6 +274,16 @@ fun OnlineLudoMatchScreen(
                             )
                         }
                     }
+                    if (room.hostUserId == currentUserId) {
+                        Spacer(Modifier.height(8.dp))
+                        Arena3dSecondaryButton(
+                            text = if (!room.freePlay && room.entryFeeBcp > 0L) "Cancel & Refund Entry" else "Cancel Room",
+                            onClick = { onCancelRoom(room) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("ludo_cancel_room_button")
+                        )
+                    }
                 }
             }
         } else {
@@ -315,20 +328,37 @@ fun OnlineLudoMatchScreen(
                             Spacer(Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = if (room.winnerUserId == currentUserId) "Victory Credited!" else "$winnerName Won!",
+                                    text = if (room.winnerUserId == currentUserId) {
+                                        if (winClaimError != null) "Reward Claim Pending" else "Victory Credited!"
+                                    } else "$winnerName Won!",
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold
                                 )
                                 Text(
-                                    text = if (!room.freePlay && room.rewardBcp > 0L) {
-                                        "+${room.rewardBcp} BCP Points awarded to winner."
-                                    } else {
-                                        "Free-play match finished. Leaderboard stats updated!"
+                                    text = when {
+                                        winClaimError != null -> winClaimError
+                                        !room.freePlay && room.rewardBcp > 0L -> "+${room.rewardBcp} BCP Points awarded to winner."
+                                        else -> "Free-play match finished. Leaderboard stats updated!"
                                     },
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = GoldSkirt
+                                    color = if (winClaimError != null) MaterialTheme.colorScheme.error else GoldSkirt
                                 )
                             }
+                        }
+
+                        if (room.winnerUserId == currentUserId && winClaimError != null && room.rewardBcp > 0L) {
+                            Spacer(Modifier.height(12.dp))
+                            Tactile3dButton(
+                                text = "Retry Reward Claim",
+                                onClick = { onRetryWinClaim(room) },
+                                containerColor = MaterialTheme.colorScheme.error,
+                                contentColor = MaterialTheme.colorScheme.onError,
+                                skirtColor = MaterialTheme.colorScheme.error.copy(alpha = 0.8f),
+                                height = 46.dp,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("online_retry_win_claim_button")
+                            )
                         }
 
                         if (room.winnerUserId == currentUserId && room.winnerAdBonusBcp > 0L && adsGloballyEnabled && adMobSettings.adsEnabled) {

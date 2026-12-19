@@ -16,7 +16,6 @@ import com.example.R
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
-import com.google.firebase.firestore.SetOptions
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
 
@@ -104,13 +103,11 @@ class BcpFirebaseMessagingService : FirebaseMessagingService() {
             FirebaseFirestore.getInstance(dbId)
                 .collection("users")
                 .document(uid)
-                .set(
+                .update(
                     mapOf(
                         "fcmToken" to cleanToken,
-                        "fcmTokenUpdatedAt" to FieldValue.serverTimestamp(),
                         "updatedAt" to FieldValue.serverTimestamp()
-                    ),
-                    SetOptions.merge()
+                    )
                 )
         } catch (e: Exception) {
             Log.w(TAG, "Failed to sync FCM token: ${e.message}")

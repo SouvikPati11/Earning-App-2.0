@@ -146,6 +146,7 @@ fun AdminPanelScreen(
     var showCustomStartPicker by remember { mutableStateOf(false) }
     var showCustomEndPicker by remember { mutableStateOf(false) }
     var pendingCustomStartMillis by remember { mutableStateOf<Long?>(null) }
+    var pendingLimit by remember { mutableIntStateOf(20) }
     var historyLimit by remember { mutableIntStateOf(20) }
 
     val users by adminViewModel.users.collectAsState()
@@ -1101,8 +1102,8 @@ fun AdminPanelScreen(
                         )
                     }
                 } else if (activeWithdrawals.isNotEmpty()) {
-                    // Never cap active/pending withdrawals so admins never miss a request.
-                    items(activeWithdrawals, key = { "active_${it.id}" }) { req ->
+                    // Never cap the underlying Firestore query; paginate client-side for smooth rendering.
+                    items(activeWithdrawals.take(pendingLimit), key = { "active_${it.id}" }) { req ->
                         AdminWithdrawalCard(
                             req = req,
                             reqUser = usersById[req.userId],
@@ -1117,6 +1118,18 @@ fun AdminPanelScreen(
                                 adminViewModel.advanceWithdrawal(target, status, ref, note)
                             }
                         )
+                    }
+                    if (activeWithdrawals.size > pendingLimit) {
+                        item {
+                            Arena3dCompactButton(
+                                text = "Show more pending (${activeWithdrawals.size - pendingLimit} remaining)",
+                                filled = false,
+                                onClick = { pendingLimit += 20 },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("admin_pending_withdrawals_show_more_button")
+                            )
+                        }
                     }
                 }
 

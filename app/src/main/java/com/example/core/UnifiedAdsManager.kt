@@ -97,6 +97,7 @@ class UnifiedAdsManager(
     private var lastPreloadKey: String = ""
     private var lastInterstitialShownAtMs: Long = 0L
     private val lastInterstitialShownByPlacement = mutableMapOf<String, Long>()
+    private val networkTestModeMap = java.util.concurrent.ConcurrentHashMap<AdNetworkType, Boolean>()
     private val interstitialTransitionInFlight = AtomicBoolean(false)
 
     private val pendingUnityCallbacks = mutableListOf<() -> Unit>()
@@ -192,6 +193,7 @@ class UnifiedAdsManager(
             AdAnalyticsEventType.COMPLETE -> AnalyticsManager.EVENT_AD_COMPLETED
             AdAnalyticsEventType.FAILURE -> AnalyticsManager.EVENT_AD_FAILED
         }
+        val effectiveTestMode = networkTestModeMap[network] ?: BuildConfig.DEBUG
         AnalyticsManager.logAdEvent(
             eventName = eventName,
             network = network.name,
@@ -200,7 +202,7 @@ class UnifiedAdsManager(
             placementName = placement,
             result = eventType.name.lowercase(),
             failureReason = errorMessage,
-            isTestMode = BuildConfig.DEBUG
+            isTestMode = effectiveTestMode
         )
         if (eventType == AdAnalyticsEventType.COMPLETE && format == AdFormatType.REWARDED) {
             AnalyticsManager.logAdEvent(
@@ -210,7 +212,7 @@ class UnifiedAdsManager(
                 placementKey = placement,
                 placementName = placement,
                 result = "rewarded",
-                isTestMode = BuildConfig.DEBUG
+                isTestMode = effectiveTestMode
             )
         }
     }
@@ -398,8 +400,11 @@ class UnifiedAdsManager(
         activeRewardedNetwork = order.firstOrNull { settings.isNetworkEnabled(it) } ?: settings.effectiveAdMode().network
 
         val forceDebugTest = BuildConfig.DEBUG
+        networkTestModeMap[AdNetworkType.UNITY] = forceDebugTest || settings.isNetworkTestMode(AdNetworkType.UNITY)
+        networkTestModeMap[AdNetworkType.ADMOB] = forceDebugTest || settings.isNetworkTestMode(AdNetworkType.ADMOB)
+        networkTestModeMap[AdNetworkType.META] = forceDebugTest || settings.isNetworkTestMode(AdNetworkType.META)
         if (settings.unityEnabled) {
-            val unityTest = forceDebugTest || settings.isNetworkTestMode(AdNetworkType.UNITY)
+            val unityTest = networkTestModeMap[AdNetworkType.UNITY] ?: true
             if (hasUnityModeConflict(settings.unityGameId, unityTest)) {
                 clearUnityPendingAndReady()
                 setNetworkHealth(AdNetworkType.UNITY, "Mode Conflict")
@@ -429,7 +434,7 @@ class UnifiedAdsManager(
         }
 
         if (settings.admobEnabled) {
-            val admobTest = forceDebugTest || settings.isNetworkTestMode(AdNetworkType.ADMOB)
+            val admobTest = networkTestModeMap[AdNetworkType.ADMOB] ?: true
             if (settings.rewardedEnabled && settings.isCashRewardPolicyApproved(AdNetworkType.ADMOB)) {
                 adMobManager.loadRewardedAd(
                     configuredUnitId = settings.rewardedUnitId,
@@ -451,7 +456,7 @@ class UnifiedAdsManager(
         }
 
         if (settings.metaEnabled) {
-            val metaTest = forceDebugTest || settings.isNetworkTestMode(AdNetworkType.META)
+            val metaTest = networkTestModeMap[AdNetworkType.META] ?: true
             if (settings.rewardedEnabled &&
                 settings.isCashRewardPolicyApproved(AdNetworkType.META) &&
                 settings.metaPlacementRewarded.isNotBlank()
@@ -699,6 +704,8 @@ class UnifiedAdsManager(
         settings: AdMobSettingsPayload,
         placementTag: String = "watch_ad",
         isCashRewardPlacement: Boolean = false,
+        submissionId: String? = null,
+        verifiedOnly: Boolean = false,
         onEarnedReward: (network: AdNetworkType, resolvedUnitId: String, claimId: String) -> Unit,
         onDismissedWithoutReward: () -> Unit,
         onFailedToShow: (String) -> Unit
@@ -709,7 +716,8 @@ class UnifiedAdsManager(
             onFailedToShow(msg)
             return
         }
-        val candidates = AdsWaterfallPolicy.resolvePlacementCandidates(
+        val requireVerifiedSsv = verifiedOnly || placementTag == "task_claim"
+        val rawCandidates = AdsWaterfallPolicy.resolvePlacementCandidates(
             placementKey = placementTag,
             settings = settings,
             formatOverride = AdFormatType.REWARDED,
@@ -717,15 +725,29 @@ class UnifiedAdsManager(
             userRemoveAdsUnlocked = false,
             forceTestMode = BuildConfig.DEBUG
         )
+        val candidates = if (requireVerifiedSsv) {
+            rawCandidates.filter { it.network == AdNetworkType.ADMOB }
+        } else {
+            rawCandidates
+        }
+        candidates.forEach { networkTestModeMap[it.network] = it.useTestMode }
         if (candidates.isEmpty()) {
-            val msg = if (!settings.adsEnabled) {
-                "Rewarded Ads are currently disabled by Admin."
-            } else {
-                "No ad network is configured or approved for this placement."
+            val msg = when {
+                !settings.adsEnabled -> "Rewarded Ads are currently disabled by Admin."
+                requireVerifiedSsv -> "Task reward claims require a verified AdMob rewarded ad. Please ask Admin to enable AdMob."
+                else -> "No ad network is configured or approved for this placement."
             }
             _adShowPhase.value = AdShowPhase.Failed(msg)
             onFailedToShow(msg)
             return
+        }
+
+        val customClaimData = if (requireVerifiedSsv && !submissionId.isNullOrBlank()) {
+            val safeSubId = submissionId.trim().replace(Regex("[^a-zA-Z0-9_-]"), "_").take(120)
+            val nonce = UUID.randomUUID().toString().replace("-", "").take(12)
+            "tc|$safeSubId|$nonce"
+        } else {
+            null
         }
 
         _adShowPhase.value = AdShowPhase.Loading
@@ -737,6 +759,7 @@ class UnifiedAdsManager(
             candidates = candidates,
             index = 0,
             lastError = null,
+            customClaimData = customClaimData,
             onEarnedReward = onEarnedReward,
             onDismissedWithoutReward = onDismissedWithoutReward,
             onFailedToShow = onFailedToShow
@@ -751,6 +774,7 @@ class UnifiedAdsManager(
         candidates: List<com.example.domain.ResolvedAdCandidate>,
         index: Int,
         lastError: String?,
+        customClaimData: String? = null,
         onEarnedReward: (network: AdNetworkType, resolvedUnitId: String, claimId: String) -> Unit,
         onDismissedWithoutReward: () -> Unit,
         onFailedToShow: (String) -> Unit
@@ -786,6 +810,7 @@ class UnifiedAdsManager(
                             candidates = candidates,
                             index = index + 1,
                             lastError = err,
+                            customClaimData = customClaimData,
                             onEarnedReward = onEarnedReward,
                             onDismissedWithoutReward = onDismissedWithoutReward,
                             onFailedToShow = onFailedToShow
@@ -800,6 +825,7 @@ class UnifiedAdsManager(
                         candidates = candidates,
                         index = index + 1,
                         lastError = err,
+                        customClaimData = customClaimData,
                         onEarnedReward = onEarnedReward,
                         onDismissedWithoutReward = onDismissedWithoutReward,
                         onFailedToShow = onFailedToShow
@@ -819,6 +845,7 @@ class UnifiedAdsManager(
                     configuredUnitId = candidate.unitId,
                     useTestIds = candidate.useTestMode,
                     placementTag = placementTag,
+                    customClaimData = customClaimData,
                     onEarnedReward = { unitId, claimId ->
                         _adShowPhase.value = AdShowPhase.Completed
                         onEarnedReward(AdNetworkType.ADMOB, unitId, claimId)
@@ -963,7 +990,7 @@ class UnifiedAdsManager(
                         network = AdNetworkType.UNITY.name,
                         format = AdFormatType.REWARDED.name,
                         placementKey = placementTag,
-                        isTestMode = BuildConfig.DEBUG
+                        isTestMode = initializedUnityTestMode ?: networkTestModeMap[AdNetworkType.UNITY] ?: BuildConfig.DEBUG
                     )
                 }
 

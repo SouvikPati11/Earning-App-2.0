@@ -174,7 +174,7 @@ test("Single BCP Wallet invariants, AdMob non-cashable enforcement, and ledger q
     })
   );
 
-  // Wallet balance mismatch (total != eligible + nonCashable) must fail
+  // Client wallet updates are denied (backend service account & Admin only)
   await assertFails(
     alice.collection("wallets").doc(ALICE_UID).update({
       totalBalance: 100,
@@ -183,8 +183,17 @@ test("Single BCP Wallet invariants, AdMob non-cashable enforcement, and ledger q
       updatedAt: pastDate(1000),
     })
   );
+  await assertFails(
+    alice.collection("wallets").doc(ALICE_UID).update({
+      totalBalance: 100,
+      eligibleBalance: 0,
+      nonCashableBalance: 100,
+      lifetimeEarned: 100,
+      updatedAt: pastDate(1000),
+    })
+  );
 
-  // AdMob reward must be non-withdrawable (withdrawableEligible == false)
+  // Direct client writes to ad_rewards and checkins are strictly denied (Worker only)
   await assertFails(
     alice.collection("users").doc(ALICE_UID).collection("ad_rewards").doc("ad_1").set({
       userId: ALICE_UID,
@@ -196,7 +205,7 @@ test("Single BCP Wallet invariants, AdMob non-cashable enforcement, and ledger q
       createdAt: pastDate(1000),
     })
   );
-  await assertSucceeds(
+  await assertFails(
     alice.collection("users").doc(ALICE_UID).collection("ad_rewards").doc("ad_1").set({
       userId: ALICE_UID,
       dateKey: "2026-12-07",
@@ -207,9 +216,7 @@ test("Single BCP Wallet invariants, AdMob non-cashable enforcement, and ledger q
       createdAt: pastDate(1000),
     })
   );
-
-  // Duplicate daily check-in rejected
-  await assertSucceeds(
+  await assertFails(
     alice.collection("users").doc(ALICE_UID).collection("checkins").doc("2026-12-07").set({
       userId: ALICE_UID,
       dateKey: "2026-12-07",
@@ -218,18 +225,15 @@ test("Single BCP Wallet invariants, AdMob non-cashable enforcement, and ledger q
       createdAt: pastDate(1000),
     })
   );
+  await assertSucceeds(
+    alice.collection("users").doc(ALICE_UID).collection("checkins").doc("2026-12-07").get()
+  );
   await assertFails(
-    alice.collection("users").doc(ALICE_UID).collection("checkins").doc("2026-12-07").set({
-      userId: ALICE_UID,
-      dateKey: "2026-12-07",
-      streakDay: 2,
-      rewardBcp: 50,
-      createdAt: pastDate(500),
-    })
+    bob.collection("users").doc(ALICE_UID).collection("checkins").doc("2026-12-07").get()
   );
 
-  // Ledger creation & scoped query alignment
-  await assertSucceeds(
+  // Direct client transaction ledger creation is strictly denied
+  await assertFails(
     alice.collection("transactions").doc("tx_1").set({
       userId: ALICE_UID,
       type: "CREDIT",
@@ -244,8 +248,6 @@ test("Single BCP Wallet invariants, AdMob non-cashable enforcement, and ledger q
       updatedAt: pastDate(1000),
     })
   );
-
-  // User cannot fabricate ADJUSTMENT transactions
   await assertFails(
     alice.collection("transactions").doc("tx_2").set({
       userId: ALICE_UID,
@@ -261,8 +263,6 @@ test("Single BCP Wallet invariants, AdMob non-cashable enforcement, and ledger q
       updatedAt: pastDate(1000),
     })
   );
-
-  // ADMOB_REWARD transaction claiming withdrawableEligible=true must be rejected
   await assertFails(
     alice.collection("transactions").doc("tx_ad_bad").set({
       userId: ALICE_UID,
@@ -279,7 +279,23 @@ test("Single BCP Wallet invariants, AdMob non-cashable enforcement, and ledger q
     })
   );
 
-  // Filtered query succeeds, unfiltered fails, cross-user fails
+  // Seed tx_1 via backend privilege and verify filtered read succeeds, unfiltered & cross-user fail
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("transactions").doc("tx_1").set({
+      userId: ALICE_UID,
+      type: "CREDIT",
+      source: "DAILY_CHECKIN",
+      amount: 20,
+      withdrawableEligible: false,
+      status: "COMPLETED",
+      description: "Day 1 check-in bonus",
+      idempotencyKey: "checkin_2026-12-07",
+      balanceAfter: 20,
+      createdAt: pastDate(1000),
+      updatedAt: pastDate(1000),
+    });
+  });
+
   await assertSucceeds(
     alice.collection("transactions").where("userId", "==", ALICE_UID).get()
   );
@@ -361,8 +377,8 @@ test("Tasks, task submissions, withdrawals, and admin workflow enforcement", asy
     })
   );
 
-  // Withdrawal request & cancellation vs admin payout
-  await assertSucceeds(
+  // Direct client withdrawal creation is strictly denied (trusted Worker only)
+  await assertFails(
     alice.collection("withdrawals").doc("wd_1").set({
       userId: ALICE_UID,
       method: "UPI",
@@ -379,6 +395,25 @@ test("Tasks, task submissions, withdrawals, and admin workflow enforcement", asy
       updatedAt: pastDate(2000),
     })
   );
+
+  // Seed withdrawal as backend Worker
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("withdrawals").doc("wd_1").set({
+      userId: ALICE_UID,
+      method: "UPI",
+      amountBcp: 500,
+      feeBcp: 10,
+      netBcp: 490,
+      exchangeRateAtRequest: 0.1,
+      currencyCode: "INR",
+      estimatedPayoutAmount: 49.0,
+      paymentDetails: "alice@upi",
+      status: "REQUESTED",
+      idempotencyKey: "wd_idem_1",
+      createdAt: pastDate(2000),
+      updatedAt: pastDate(2000),
+    });
+  });
 
   // User cannot mark withdrawal PAID
   await assertFails(
@@ -581,7 +616,7 @@ test("Game Points isolation and anti-fraud referral rules enforcement", async ()
     })
   );
 
-  // Self-referral fails
+  // Direct client referral creation is strictly denied (Worker only)
   await assertFails(
     bob.collection("referrals").doc(BOB_UID).set({
       referrerUserId: BOB_UID,
@@ -595,9 +630,7 @@ test("Game Points isolation and anti-fraud referral rules enforcement", async ()
       createdAt: pastDate(500),
     })
   );
-
-  // Alice legitimately redeems Bob's referral code
-  await assertSucceeds(
+  await assertFails(
     alice.collection("referrals").doc(ALICE_UID).set({
       referrerUserId: BOB_UID,
       referredUserId: ALICE_UID,
@@ -610,8 +643,6 @@ test("Game Points isolation and anti-fraud referral rules enforcement", async ()
       createdAt: pastDate(500),
     })
   );
-
-  // Duplicate referral create by Alice fails
   await assertFails(
     alice.collection("referrals").doc(ALICE_UID).set({
       referrerUserId: BOB_UID,
@@ -664,8 +695,8 @@ test("Unity Ad & Winner Ad Bonus non-cashable rules, ad_cooldowns, and single Wi
     })
   );
 
-  // User can persist own ad_cooldowns record with valid past timestamp, Bob cannot read it
-  await assertSucceeds(
+  // Direct client writes to ad_cooldowns, winner_ad_claims, minigame_claims, quiz_claims are strictly denied (Worker only)
+  await assertFails(
     alice.collection("users").doc(ALICE_UID).collection("ad_cooldowns").doc("watch_ad").set({
       userId: ALICE_UID,
       featureKey: "watch_ad",
@@ -679,12 +710,13 @@ test("Unity Ad & Winner Ad Bonus non-cashable rules, ad_cooldowns, and single Wi
       updatedAt: ts,
     })
   );
+  await assertSucceeds(
+    alice.collection("users").doc(ALICE_UID).collection("ad_cooldowns").doc("watch_ad").get()
+  );
   await assertFails(
     bob.collection("users").doc(ALICE_UID).collection("ad_cooldowns").doc("watch_ad").get()
   );
-
-  // Winner Ad Bonus claim allows one immutable claim per room
-  await assertSucceeds(
+  await assertFails(
     alice.collection("users").doc(ALICE_UID).collection("winner_ad_claims").doc("room_win_1").set({
       userId: ALICE_UID,
       roomId: "room_win_1",
@@ -695,14 +727,29 @@ test("Unity Ad & Winner Ad Bonus non-cashable rules, ad_cooldowns, and single Wi
     })
   );
   await assertFails(
-    alice.collection("users").doc(ALICE_UID).collection("winner_ad_claims").doc("room_win_1").set({
+    alice.collection("users").doc(ALICE_UID).collection("minigame_claims").doc("mg_1").set({
       userId: ALICE_UID,
-      roomId: "room_win_1",
-      rewardBcp: 15,
-      adNetwork: "UNITY",
-      idempotencyKey: "win_ad_room_win_1_dup",
-      createdAt: pastDate(500),
+      gameKey: "tap_blitz",
+      rewardBcp: 10,
+      createdAt: ts,
     })
+  );
+  await assertSucceeds(
+    alice.collection("users").doc(ALICE_UID).collection("minigame_claims").doc("mg_1").get()
+  );
+  await assertFails(
+    alice.collection("users").doc(ALICE_UID).collection("quiz_claims").doc("qz_1").set({
+      userId: ALICE_UID,
+      questionId: "q1",
+      rewardBcp: 10,
+      createdAt: ts,
+    })
+  );
+  await assertSucceeds(
+    alice.collection("users").doc(ALICE_UID).collection("quiz_claims").doc("qz_1").get()
+  );
+  await assertFails(
+    bob.collection("users").doc(ALICE_UID).collection("quiz_claims").doc("qz_1").get()
   );
 });
 
@@ -715,8 +762,8 @@ test("Single-use ad_claims replay protection and ALERT announcement priority", a
   }).firestore();
   const ts = pastDate(3000);
 
-  // First ad claim creation succeeds
-  await assertSucceeds(
+  // Direct client ad_claims creation is strictly denied (server-controlled only)
+  await assertFails(
     alice.collection("users").doc(ALICE_UID).collection("ad_claims").doc("claim_xyz_1").set({
       userId: ALICE_UID,
       claimId: "claim_xyz_1",
@@ -726,20 +773,28 @@ test("Single-use ad_claims replay protection and ALERT announcement priority", a
     })
   );
 
-  // Replay or mutation or cross-user read denied
-  await assertFails(
-    alice.collection("users").doc(ALICE_UID).collection("ad_claims").doc("claim_xyz_1").set({
+  // Seed via trusted backend privilege
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("users").doc(ALICE_UID).collection("ad_claims").doc("claim_xyz_1").set({
       userId: ALICE_UID,
       claimId: "claim_xyz_1",
-      featureKey: "watch_ad",
-      rewardBcp: 20,
-      createdAt: pastDate(1000),
-    })
+      featureKey: "spin_wheel",
+      rewardBcp: 25,
+      createdAt: ts,
+    });
+  });
+
+  // Owner can read; replay, mutation, delete, and cross-user read are denied
+  await assertSucceeds(
+    alice.collection("users").doc(ALICE_UID).collection("ad_claims").doc("claim_xyz_1").get()
   );
   await assertFails(
     alice.collection("users").doc(ALICE_UID).collection("ad_claims").doc("claim_xyz_1").update({
       rewardBcp: 50,
     })
+  );
+  await assertFails(
+    alice.collection("users").doc(ALICE_UID).collection("ad_claims").doc("claim_xyz_1").delete()
   );
   await assertFails(
     bob.collection("users").doc(ALICE_UID).collection("ad_claims").doc("claim_xyz_1").get()
@@ -758,7 +813,7 @@ test("Single-use ad_claims replay protection and ALERT announcement priority", a
     })
   );
 
-  // Admin creates AUTOMATIC and MANUAL tasks, plus link-only campaign
+  // Admin creates AUTOMATIC task and link-only campaign
   await assertSucceeds(
     admin.collection("tasks").doc("task_auto_1").set({
       title: "Auto Verified Link",
@@ -776,7 +831,8 @@ test("Single-use ad_claims replay protection and ALERT announcement priority", a
       updatedAt: ts,
     })
   );
-  await assertSucceeds(
+  // Client cannot self-approve task submissions (even AUTOMATIC); must submit PENDING
+  await assertFails(
     alice.collection("task_submissions").doc(`auto_${ALICE_UID}_task_auto_1`).set({
       userId: ALICE_UID,
       taskId: "task_auto_1",
@@ -790,9 +846,8 @@ test("Single-use ad_claims replay protection and ALERT announcement priority", a
       updatedAt: pastDate(500),
     })
   );
-  // Spoofing APPROVED status with wrong rewardBcp or wrong doc id fails
-  await assertFails(
-    alice.collection("task_submissions").doc("spoof_auto").set({
+  await assertSucceeds(
+    alice.collection("task_submissions").doc(`auto_${ALICE_UID}_task_auto_1`).set({
       userId: ALICE_UID,
       taskId: "task_auto_1",
       taskTitle: "Auto Verified Link",
@@ -800,7 +855,22 @@ test("Single-use ad_claims replay protection and ALERT announcement priority", a
       withdrawableEligible: true,
       verificationMode: "AUTOMATIC",
       answerText: "",
-      status: "APPROVED",
+      status: "PENDING",
+      createdAt: pastDate(500),
+      updatedAt: pastDate(500),
+    })
+  );
+  // Spoofing wrong rewardBcp fails
+  await assertFails(
+    alice.collection("task_submissions").doc("spoof_auto").set({
+      userId: ALICE_UID,
+      taskId: "task_auto_1",
+      taskTitle: "Auto Verified Link",
+      rewardBcp: 350,
+      withdrawableEligible: true,
+      verificationMode: "AUTOMATIC",
+      answerText: "",
+      status: "PENDING",
       createdAt: pastDate(500),
       updatedAt: pastDate(500),
     })
@@ -884,8 +954,8 @@ test("End-to-end referral apply, privacy isolation, anti-circular, duplicate blo
   await assertSucceeds(alice.collection("referrals").doc(ALICE_UID).get());
   await assertSucceeds(alice.collection("transactions").doc(`tx_ref_referee_${ALICE_UID}`).get());
 
-  // Alice applies Bob's code atomically (+20 BCP referee bonus, +100 BCP L1 pending referrer bonus)
-  await assertSucceeds(
+  // Direct client referral, payout, and user referral/earnings mutations are strictly denied (Worker only)
+  await assertFails(
     alice.collection("referrals").doc(ALICE_UID).set({
       referrerUserId: BOB_UID,
       referredUserId: ALICE_UID,
@@ -899,7 +969,7 @@ test("End-to-end referral apply, privacy isolation, anti-circular, duplicate blo
       createdAt: ts,
     })
   );
-  await assertSucceeds(
+  await assertFails(
     alice.collection("referral_payouts").doc(`payout_${ALICE_UID}_L1`).set({
       referrerUserId: BOB_UID,
       referredUserId: ALICE_UID,
@@ -913,7 +983,7 @@ test("End-to-end referral apply, privacy isolation, anti-circular, duplicate blo
       createdAt: ts,
     })
   );
-  await assertSucceeds(
+  await assertFails(
     alice.collection("users").doc(ALICE_UID).update({
       referredBy: BOB_UID,
       referredByCode: "BCPBOB1",
@@ -922,7 +992,7 @@ test("End-to-end referral apply, privacy isolation, anti-circular, duplicate blo
       updatedAt: pastDate(1000),
     })
   );
-  await assertSucceeds(
+  await assertFails(
     alice.collection("wallets").doc(ALICE_UID).update({
       totalBalance: 20,
       eligibleBalance: 0,
@@ -931,7 +1001,7 @@ test("End-to-end referral apply, privacy isolation, anti-circular, duplicate blo
       updatedAt: pastDate(1000),
     })
   );
-  await assertSucceeds(
+  await assertFails(
     alice.collection("transactions").doc(`tx_ref_referee_${ALICE_UID}`).set({
       userId: ALICE_UID,
       type: "CREDIT",
@@ -949,91 +1019,55 @@ test("End-to-end referral apply, privacy isolation, anti-circular, duplicate blo
     })
   );
 
-  // Duplicate referredBy update on Alice's user profile is blocked
-  await assertFails(
-    alice.collection("users").doc(ALICE_UID).update({
-      referredBy: CHARLIE_UID,
-      referredByCode: "BCPCHA1",
-      updatedAt: pastDate(500),
-    })
-  );
-
-  // Direct 2-way circular swap (Bob tries to redeem Alice's code) is blocked server-side
-  await assertFails(
-    bob.collection("referrals").doc(BOB_UID).set({
-      referrerUserId: ALICE_UID,
-      referredUserId: BOB_UID,
-      referredUserName: "Bob",
-      referralCode: "BCPALI1",
-      level: 1,
-      referrerRewardBcp: 100,
-      refereeRewardBcp: 20,
-      withdrawableEligible: false,
-      status: "PENDING_REFERRER_CLAIM",
-      createdAt: pastDate(500),
-    })
-  );
-
-  // Spoofed L1 payout pointing to wrong owner for BCPBOB1 is blocked
-  await assertFails(
-    charlie.collection("referral_payouts").doc(`payout_${CHARLIE_UID}_L1`).set({
-      referrerUserId: ALICE_UID,
-      referredUserId: CHARLIE_UID,
-      referredUserName: "Charlie",
+  // Seed referral docs as backend Worker and verify privacy isolation & client update denial
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("referrals").doc(ALICE_UID).set({
+      referrerUserId: BOB_UID,
+      referredUserId: ALICE_UID,
+      referredUserName: "Alice",
       referralCode: "BCPBOB1",
       level: 1,
       referrerRewardBcp: 100,
       refereeRewardBcp: 20,
       withdrawableEligible: false,
       status: "PENDING_REFERRER_CLAIM",
-      createdAt: pastDate(500),
-    })
-  );
-
-  // Multi-hop circular chain (Bob -> Charlie -> Bob) is blocked server-side
-  await testEnv.withSecurityRulesDisabled(async (ctx) => {
-    await ctx.firestore().collection("users").doc(CHARLIE_UID).update({
+      createdAt: ts,
+    });
+    await db.collection("referral_payouts").doc(`payout_${ALICE_UID}_L1`).set({
+      referrerUserId: BOB_UID,
+      referredUserId: ALICE_UID,
+      referredUserName: "Alice",
+      referralCode: "BCPBOB1",
+      level: 1,
+      referrerRewardBcp: 100,
+      refereeRewardBcp: 20,
+      withdrawableEligible: false,
+      status: "PENDING_REFERRER_CLAIM",
+      createdAt: ts,
+    });
+    await db.collection("users").doc(CHARLIE_UID).update({
       referredBy: ALICE_UID,
       referredByCode: "BCPALI1",
       referralChain: [ALICE_UID, BOB_UID],
       updatedAt: ts,
     });
   });
-  await assertFails(
-    bob.collection("referrals").doc(BOB_UID).set({
-      referrerUserId: CHARLIE_UID,
-      referredUserId: BOB_UID,
-      referredUserName: "Bob",
-      referralCode: "BCPCHA1",
-      level: 1,
-      referrerRewardBcp: 100,
-      refereeRewardBcp: 20,
-      withdrawableEligible: false,
-      status: "PENDING_REFERRER_CLAIM",
-      createdAt: pastDate(500),
-    })
-  );
 
-  // Bob sees Alice in Referral History and settles pending L1 bonus cleanly
+  // Bob reads his own referral history, cannot directly mutate status to CREDITED
   await assertSucceeds(bob.collection("referrals").where("referrerUserId", "==", BOB_UID).get());
   await assertSucceeds(bob.collection("referral_payouts").where("referrerUserId", "==", BOB_UID).get());
   await assertSucceeds(bob.collection("transactions").doc(`tx_ref_L1_${ALICE_UID}_${BOB_UID}`).get());
   await assertSucceeds(bob.collection("transactions").doc(`tx_ref_comm_demo_L1_${BOB_UID}`).get());
   await assertSucceeds(bob.collection("transactions").doc(`tx_ref_host_${BOB_UID}_${ALICE_UID}`).get());
-  await assertSucceeds(
+  await assertFails(
     bob.collection("referral_payouts").doc(`payout_${ALICE_UID}_L1`).update({ status: "CREDITED" })
   );
-  await assertSucceeds(
+  await assertFails(
     bob.collection("referrals").doc(ALICE_UID).update({ status: "CREDITED" })
   );
-  // Re-claiming already CREDITED referral is blocked
-  await assertFails(
-    bob.collection("referral_payouts").doc(`payout_${ALICE_UID}_L1`).update({ status: "CREDITED" })
-  );
-  await assertFails(
-    bob.collection("referrals").doc(ALICE_UID).update({ status: "PENDING_REFERRER_CLAIM" })
-  );
-  // Alice cannot read Bob's pending tx id existence probe
+  // Cross-user referral and tx reads remain denied
+  await assertFails(charlie.collection("referrals").doc(ALICE_UID).get());
   await assertFails(
     alice.collection("transactions").doc(`tx_ref_L1_${ALICE_UID}_${BOB_UID}`).get()
   );
@@ -1095,8 +1129,8 @@ test("Scratch Card claim flow: own non-existent tx pre-read, +30 BCP credit, iso
   await assertFails(unauth.collection("transactions").doc(txId).get());
   await assertFails(alice.collection("transactions").doc(`tx_scratch_${BOB_UID}_${roundId}`).get());
 
-  // Full Scratch Card claim writes (+30 BCP -> 50 BCP total) succeed
-  await assertSucceeds(
+  // Direct client ad_claims, wallet, and transaction writes are denied (backend Worker only)
+  await assertFails(
     alice.collection("users").doc(ALICE_UID).collection("ad_claims").doc(claimId).set({
       userId: ALICE_UID,
       claimId,
@@ -1105,7 +1139,8 @@ test("Scratch Card claim flow: own non-existent tx pre-read, +30 BCP credit, iso
       createdAt: pastDate(1000),
     })
   );
-  await assertSucceeds(
+  // Direct client scratch_sessions, ad_cooldowns, user earnings, wallet, and transaction writes are strictly denied (Worker only)
+  await assertFails(
     alice.collection("users").doc(ALICE_UID).collection("scratch_sessions").doc(idemKey).set({
       userId: ALICE_UID,
       dateKey: "2026-12-16",
@@ -1114,7 +1149,7 @@ test("Scratch Card claim flow: own non-existent tx pre-read, +30 BCP credit, iso
       createdAt: pastDate(1000),
     })
   );
-  await assertSucceeds(
+  await assertFails(
     alice.collection("users").doc(ALICE_UID).collection("ad_cooldowns").doc("scratch").set({
       userId: ALICE_UID,
       featureKey: "scratch",
@@ -1128,7 +1163,7 @@ test("Scratch Card claim flow: own non-existent tx pre-read, +30 BCP credit, iso
       updatedAt: pastDate(1000),
     })
   );
-  await assertSucceeds(
+  await assertFails(
     alice.collection("wallets").doc(ALICE_UID).update({
       totalBalance: 50,
       eligibleBalance: 0,
@@ -1137,13 +1172,13 @@ test("Scratch Card claim flow: own non-existent tx pre-read, +30 BCP credit, iso
       updatedAt: pastDate(1000),
     })
   );
-  await assertSucceeds(
+  await assertFails(
     alice.collection("users").doc(ALICE_UID).update({
       totalBcpEarned: 50,
       updatedAt: pastDate(1000),
     })
   );
-  await assertSucceeds(
+  await assertFails(
     alice.collection("transactions").doc(txId).set({
       userId: ALICE_UID,
       type: "CREDIT",
@@ -1160,17 +1195,26 @@ test("Scratch Card claim flow: own non-existent tx pre-read, +30 BCP credit, iso
     })
   );
 
-  // Replay / duplicate claim and cross-user read of existing tx are strictly denied
-  await assertFails(bob.collection("transactions").doc(txId).get());
-  await assertFails(
-    alice.collection("users").doc(ALICE_UID).collection("ad_claims").doc(claimId).set({
+  // Seed backend-committed tx and verify isolation + immutability
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("transactions").doc(txId).set({
       userId: ALICE_UID,
-      claimId,
-      featureKey: "scratch_card",
-      rewardBcp: 30,
-      createdAt: pastDate(500),
-    })
-  );
+      type: "CREDIT",
+      source: "SCRATCH_CARD",
+      amount: 30,
+      withdrawableEligible: false,
+      status: "COMPLETED",
+      description: "Scratch Card reward (+30 BCP)",
+      referenceId: idemKey,
+      idempotencyKey: idemKey,
+      balanceAfter: 50,
+      createdAt: pastDate(1000),
+      updatedAt: pastDate(1000),
+    });
+  });
+
+  // Replay / duplicate session and cross-user read of existing tx are strictly denied
+  await assertFails(bob.collection("transactions").doc(txId).get());
   await assertFails(
     alice.collection("users").doc(ALICE_UID).collection("scratch_sessions").doc(idemKey).set({
       userId: ALICE_UID,
@@ -1233,8 +1277,8 @@ test("13. Spin Wheel, Daily Check-In, AdMob & Unity Ads pre-reads and claims are
     await assertFails(unauth.collection("transactions").doc(txId).get());
   }
 
-  // Positive: non-cashable ad reward ledger create succeeds once
-  await assertSucceeds(
+  // Direct client ledger creation is denied for both ADMOB_REWARD and UNITY_AD_REWARD
+  await assertFails(
     alice.collection("transactions").doc(admobTx).set({
       userId: ALICE_UID,
       type: "CREDIT",
@@ -1249,7 +1293,6 @@ test("13. Spin Wheel, Daily Check-In, AdMob & Unity Ads pre-reads and claims are
       updatedAt: pastDate(1000),
     })
   );
-  // Negative: withdrawableEligible=true on ADMOB_REWARD & UNITY_AD_REWARD stays blocked
   await assertFails(
     alice.collection("transactions").doc(unityTx).set({
       userId: ALICE_UID,
@@ -1265,7 +1308,24 @@ test("13. Spin Wheel, Daily Check-In, AdMob & Unity Ads pre-reads and claims are
       updatedAt: pastDate(1000),
     })
   );
-  // Negative: replay / overwrite / cross-user read of existing ad tx blocked
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("transactions").doc(admobTx).set({
+      userId: ALICE_UID,
+      type: "CREDIT",
+      source: "ADMOB_REWARD",
+      amount: 10,
+      withdrawableEligible: false,
+      status: "COMPLETED",
+      description: "Watch Ad reward (+10 BCP)",
+      idempotencyKey: `ad_${ALICE_UID}_2026-12-16_deadbeef1234`,
+      balanceAfter: 110,
+      createdAt: pastDate(1000),
+      updatedAt: pastDate(1000),
+    });
+  });
+
+  // Negative: cross-user read / update / delete of existing ad tx blocked
   await assertFails(bob.collection("transactions").doc(admobTx).get());
   await assertFails(alice.collection("transactions").doc(admobTx).update({ amount: 999, updatedAt: pastDate(500) }));
   await assertFails(alice.collection("transactions").doc(admobTx).delete());
@@ -1309,8 +1369,8 @@ test("14. Auto Tasks submission and transaction pre-reads & claim are caller-sco
   await assertFails(unauth.collection("transactions").doc(txId).get());
   await assertFails(alice.collection("transactions").doc(`tx_task_auto_${BOB_UID}_${taskId}`).get());
 
-  // Positive: valid auto task submission + tx create succeed
-  await assertSucceeds(
+  // Client cannot self-approve submissions or write transactions directly
+  await assertFails(
     alice.collection("task_submissions").doc(subId).set({
       userId: ALICE_UID,
       taskId,
@@ -1325,6 +1385,20 @@ test("14. Auto Tasks submission and transaction pre-reads & claim are caller-sco
     })
   );
   await assertSucceeds(
+    alice.collection("task_submissions").doc(subId).set({
+      userId: ALICE_UID,
+      taskId,
+      taskTitle: "Auto Check Task",
+      rewardBcp: 25,
+      withdrawableEligible: false,
+      verificationMode: "AUTOMATIC",
+      answerText: "Completed",
+      status: "PENDING",
+      createdAt: pastDate(1000),
+      updatedAt: pastDate(1000),
+    })
+  );
+  await assertFails(
     alice.collection("transactions").doc(txId).set({
       userId: ALICE_UID,
       type: "CREDIT",
@@ -1341,7 +1415,24 @@ test("14. Auto Tasks submission and transaction pre-reads & claim are caller-sco
     })
   );
 
-  // Negative: cross-user read and replay of existing auto submission/tx fail
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("transactions").doc(txId).set({
+      userId: ALICE_UID,
+      type: "CREDIT",
+      source: "TASK_REWARD",
+      amount: 25,
+      withdrawableEligible: false,
+      status: "COMPLETED",
+      description: "Auto task reward",
+      referenceId: subId,
+      idempotencyKey: `task_auto_${ALICE_UID}_${taskId}`,
+      balanceAfter: 125,
+      createdAt: pastDate(1000),
+      updatedAt: pastDate(1000),
+    });
+  });
+
+  // Negative: cross-user read and tampering fail
   await assertFails(bob.collection("task_submissions").doc(subId).get());
   await assertFails(alice.collection("task_submissions").doc(subId).update({ rewardBcp: 500, updatedAt: pastDate(500) }));
   await assertFails(alice.collection("transactions").doc(txId).update({ amount: 500, updatedAt: pastDate(500) }));
@@ -1369,8 +1460,8 @@ test("15. Mini Games and Quiz transaction pre-reads and non-cashable rules", asy
   await assertFails(alice.collection("transactions").doc(`tx_mg_2048_${BOB_UID}_sess01`).get());
   await assertFails(alice.collection("transactions").doc(`tx_qz_q42_${BOB_UID}_att01`).get());
 
-  // Positive: non-cashable mini game & quiz credits succeed
-  await assertSucceeds(
+  // Direct client mini game & quiz ledger writes are strictly denied
+  await assertFails(
     alice.collection("transactions").doc(mgTx).set({
       userId: ALICE_UID,
       type: "CREDIT",
@@ -1385,7 +1476,6 @@ test("15. Mini Games and Quiz transaction pre-reads and non-cashable rules", asy
       updatedAt: pastDate(1000),
     })
   );
-  // Negative: withdrawable quiz credit stays denied
   await assertFails(
     alice.collection("transactions").doc(qzTx).set({
       userId: ALICE_UID,
@@ -1401,6 +1491,21 @@ test("15. Mini Games and Quiz transaction pre-reads and non-cashable rules", asy
       updatedAt: pastDate(1000),
     })
   );
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("transactions").doc(mgTx).set({
+      userId: ALICE_UID,
+      type: "CREDIT",
+      source: "MINI_GAME_REWARD",
+      amount: 15,
+      withdrawableEligible: false,
+      status: "COMPLETED",
+      description: "Mini game reward",
+      idempotencyKey: `mg_2048_${ALICE_UID}_sess01`,
+      balanceAfter: 15,
+      createdAt: pastDate(1000),
+      updatedAt: pastDate(1000),
+    });
+  });
   await assertFails(bob.collection("transactions").doc(mgTx).get());
 });
 
@@ -1481,8 +1586,8 @@ test("16. Ludo victories, winner ad bonuses, and missing ludo_matches pre-read a
   await assertFails(alice.collection("transactions").doc(`tx_winner_ad_${roomId}_${BOB_UID}`).get());
   await assertFails(alice.collection("transactions").doc(`tx_winner_local_sess01_${BOB_UID}`).get());
 
-  // Positive: non-cashable winner ad bonus tx succeeds
-  await assertSucceeds(
+  // Direct client winner ad bonus tx creation is denied
+  await assertFails(
     alice.collection("transactions").doc(winnerAdTx).set({
       userId: ALICE_UID,
       type: "CREDIT",
@@ -1498,7 +1603,6 @@ test("16. Ludo victories, winner ad bonuses, and missing ludo_matches pre-read a
       updatedAt: pastDate(1000),
     })
   );
-  // Negative: withdrawable winner ad bonus stays denied
   await assertFails(
     alice.collection("transactions").doc(winnerLocalTx).set({
       userId: ALICE_UID,
@@ -1514,6 +1618,22 @@ test("16. Ludo victories, winner ad bonuses, and missing ludo_matches pre-read a
       updatedAt: pastDate(1000),
     })
   );
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("transactions").doc(winnerAdTx).set({
+      userId: ALICE_UID,
+      type: "CREDIT",
+      source: "WINNER_AD_BONUS",
+      amount: 20,
+      withdrawableEligible: false,
+      status: "COMPLETED",
+      description: "Winner ad bonus",
+      referenceId: roomId,
+      idempotencyKey: `winner_ad_${roomId}_${ALICE_UID}`,
+      balanceAfter: 20,
+      createdAt: pastDate(1000),
+      updatedAt: pastDate(1000),
+    });
+  });
   await assertFails(bob.collection("transactions").doc(winnerAdTx).get());
 });
 
@@ -1690,7 +1810,7 @@ test("19. Meta ad non-cashable enforcement, ad_analytics_events, ad_revenue_repo
     })
   );
 
-  // META_AD_REWARD pre-read and non-cashable enforcement
+  // META_AD_REWARD pre-read succeeds for owner, direct client ledger creation denied for all values
   const metaTx = `tx_ad_meta_${ALICE_UID}_2026-12-17_abc123`;
   await assertSucceeds(alice.collection("transactions").doc(metaTx).get());
   await assertFails(bob.collection("transactions").doc(metaTx).get());
@@ -1709,7 +1829,7 @@ test("19. Meta ad non-cashable enforcement, ad_analytics_events, ad_revenue_repo
       updatedAt: pastDate(1000),
     })
   );
-  await assertSucceeds(
+  await assertFails(
     alice.collection("transactions").doc(metaTx).set({
       userId: ALICE_UID,
       type: "CREDIT",
@@ -1820,7 +1940,7 @@ test("20. All-BCP withdrawal allocation pre-reads, exact bucket restoration, and
   await assertFails(bob.collection("withdrawals").doc(wdId).get());
   await assertFails(bob.collection("transactions").doc(resTxId).get());
 
-  // Negative: mismatched split allocation (amountFromEligible + amountFromNonCashable != amountBcp) fails rules
+  // Negative: ALL direct client withdrawal creations & balance mutations are strictly denied (Worker-only)
   await assertFails(
     alice.collection("withdrawals").doc(wdId).set({
       userId: ALICE_UID,
@@ -1829,7 +1949,7 @@ test("20. All-BCP withdrawal allocation pre-reads, exact bucket restoration, and
       feeBcp: 10,
       netBcp: 490,
       amountFromEligible: 200,
-      amountFromNonCashable: 200,
+      amountFromNonCashable: 300,
       eligibleBalanceBefore: 200,
       nonCashableBalanceBefore: 400,
       exchangeRateAtRequest: 0.1,
@@ -1842,32 +1962,15 @@ test("20. All-BCP withdrawal allocation pre-reads, exact bucket restoration, and
       updatedAt: ts,
     })
   );
-
-  // Positive: atomic withdrawal from mixed buckets (200 eligible + 300 nonCashable = 500 BCP)
-  await assertSucceeds(
+  await assertFails(
     alice.runTransaction(async (tx) => {
       const wdRef = alice.collection("withdrawals").doc(wdId);
       const txRef = alice.collection("transactions").doc(resTxId);
       const walletRef = alice.collection("wallets").doc(ALICE_UID);
-
-      const existingWd = await tx.get(wdRef);
-      const existingTx = await tx.get(txRef);
-      const walletSnap = await tx.get(walletRef);
-      assert.equal(existingWd.exists, false);
-      assert.equal(existingTx.exists, false);
-
-      const elig = walletSnap.data().eligibleBalance;
-      const nonCash = walletSnap.data().nonCashableBalance;
-      const fromElig = Math.min(elig, 500);
-      const fromNonCash = 500 - fromElig;
-      const newElig = elig - fromElig;
-      const newNonCash = nonCash - fromNonCash;
-      const newTotal = newElig + newNonCash;
-
       tx.update(walletRef, {
-        totalBalance: newTotal,
-        eligibleBalance: newElig,
-        nonCashableBalance: newNonCash,
+        totalBalance: 100,
+        eligibleBalance: 0,
+        nonCashableBalance: 100,
         pendingReserved: 500,
         updatedAt: pastDate(5000),
       });
@@ -1875,15 +1978,15 @@ test("20. All-BCP withdrawal allocation pre-reads, exact bucket restoration, and
         userId: ALICE_UID,
         method: "UPI",
         amountBcp: 500,
-        feeBcp: 10,
-        netBcp: 490,
-        amountFromEligible: fromElig,
-        amountFromNonCashable: fromNonCash,
-        eligibleBalanceBefore: elig,
-        nonCashableBalanceBefore: nonCash,
+        feeBcp: 1,
+        netBcp: 499,
+        amountFromEligible: 200,
+        amountFromNonCashable: 300,
+        eligibleBalanceBefore: 200,
+        nonCashableBalanceBefore: 400,
         exchangeRateAtRequest: 0.1,
         currencyCode: "INR",
-        estimatedPayoutAmount: 49.0,
+        estimatedPayoutAmount: 49.9,
         paymentDetails: "UPI: Alice | alice@upi",
         status: "REQUESTED",
         idempotencyKey: `wd_res_${wdId}`,
@@ -1897,76 +2000,62 @@ test("20. All-BCP withdrawal allocation pre-reads, exact bucket restoration, and
         amount: 500,
         withdrawableEligible: true,
         status: "PENDING",
-        description: "Reserved 500 BCP for UPI Instant withdrawal",
+        description: "Reserved 500 BCP",
         referenceId: wdId,
         idempotencyKey: `wd_res_${wdId}`,
-        balanceAfter: newTotal,
-        amountFromEligible: fromElig,
-        amountFromNonCashable: fromNonCash,
+        balanceAfter: 100,
+        amountFromEligible: 200,
+        amountFromNonCashable: 300,
         createdAt: pastDate(5000),
         updatedAt: pastDate(5000),
       });
     })
   );
 
-  // Positive: atomic cancellation restores exact split (200 eligible, +300 nonCashable -> 400 nonCashable)
-  await assertSucceeds(
-    alice.runTransaction(async (tx) => {
-      const wdRef = alice.collection("withdrawals").doc(wdId);
-      const relRef = alice.collection("transactions").doc(relTxId);
-      const walletRef = alice.collection("wallets").doc(ALICE_UID);
+  // Seed backend-committed active withdrawal and verify owner read works but direct client cancel is denied
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("withdrawals").doc(wdId).set({
+      userId: ALICE_UID,
+      method: "UPI",
+      amountBcp: 500,
+      feeBcp: 1,
+      netBcp: 499,
+      amountFromEligible: 200,
+      amountFromNonCashable: 300,
+      eligibleBalanceBefore: 200,
+      nonCashableBalanceBefore: 400,
+      exchangeRateAtRequest: 0.1,
+      currencyCode: "INR",
+      estimatedPayoutAmount: 49.9,
+      paymentDetails: "UPI: Alice | alice@upi",
+      status: "REQUESTED",
+      idempotencyKey: `wd_res_${wdId}`,
+      createdAt: ts,
+      updatedAt: ts,
+    });
+  });
 
-      const wdSnap = await tx.get(wdRef);
-      const relSnap = await tx.get(relRef);
-      const walletSnap = await tx.get(walletRef);
-      assert.equal(relSnap.exists, false);
-
-      const d = wdSnap.data();
-      const newElig = walletSnap.data().eligibleBalance + d.amountFromEligible;
-      const newNonCash = walletSnap.data().nonCashableBalance + d.amountFromNonCashable;
-      const newTotal = newElig + newNonCash;
-
-      tx.update(wdRef, {
-        status: "CANCELLED",
-        updatedAt: pastDate(2000),
-      });
-      tx.update(walletRef, {
-        totalBalance: newTotal,
-        eligibleBalance: newElig,
-        nonCashableBalance: newNonCash,
-        pendingReserved: 0,
-        updatedAt: pastDate(2000),
-      });
-      tx.set(relRef, {
-        userId: ALICE_UID,
-        type: "WITHDRAWAL_RELEASE",
-        source: "WITHDRAWAL",
-        amount: d.amountBcp,
-        withdrawableEligible: d.amountFromEligible > 0,
-        status: "COMPLETED",
-        description: "Released 500 BCP from cancelled withdrawal",
-        referenceId: wdId,
-        idempotencyKey: `wd_rel_${wdId}`,
-        balanceAfter: newTotal,
-        amountFromEligible: d.amountFromEligible,
-        amountFromNonCashable: d.amountFromNonCashable,
-        createdAt: pastDate(2000),
-        updatedAt: pastDate(2000),
-      });
-    })
-  );
-
-  const restoredWallet = (await alice.collection("wallets").doc(ALICE_UID).get()).data();
-  assert.equal(restoredWallet.eligibleBalance, 200);
-  assert.equal(restoredWallet.nonCashableBalance, 400);
-  assert.equal(restoredWallet.totalBalance, 600);
-  assert.equal(restoredWallet.pendingReserved, 0);
-
-  // Negative: cannot transition out of CANCELLED terminal state
+  await assertSucceeds(alice.collection("withdrawals").doc(wdId).get());
   await assertFails(
     alice.collection("withdrawals").doc(wdId).update({
-      status: "REQUESTED",
-      updatedAt: pastDate(1000),
+      status: "CANCELLED",
+      updatedAt: pastDate(2000),
+    })
+  );
+  await assertFails(
+    alice.collection("transactions").doc(relTxId).set({
+      userId: ALICE_UID,
+      type: "WITHDRAWAL_RELEASE",
+      source: "WITHDRAWAL",
+      amount: 500,
+      withdrawableEligible: true,
+      status: "COMPLETED",
+      description: "Forged release",
+      referenceId: wdId,
+      idempotencyKey: `wd_rel_${wdId}`,
+      balanceAfter: 600,
+      createdAt: pastDate(2000),
+      updatedAt: pastDate(2000),
     })
   );
 });
@@ -2142,8 +2231,8 @@ test("21. Admin approval/payout/rejection/failed transitions, terminal locks, an
     })
   );
 
-  // Positive: Legacy v1.0.1 withdrawal creation without new allocation fields remains valid
-  await assertSucceeds(
+  // Direct client withdrawal creation (even legacy shape) is strictly denied (Worker-only)
+  await assertFails(
     alice.collection("withdrawals").doc(wdLegacyId).set({
       userId: ALICE_UID,
       method: "UPI",
@@ -2172,8 +2261,8 @@ test("22. v1.1.0 withdrawal_daily counters, tx_task_claim pre-read, APPROVED->CL
   const ts = pastDate(10000);
   const dateKey = "2026-12-18";
 
-  // 1) withdrawal_daily owner write & isolation
-  await assertSucceeds(
+  // 1) withdrawal_daily is strictly server-controlled (clients cannot create/modify/delete)
+  await assertFails(
     alice.collection("users").doc(ALICE_UID).collection("withdrawal_daily").doc(dateKey).set({
       userId: ALICE_UID,
       dateKey,
@@ -2183,6 +2272,30 @@ test("22. v1.1.0 withdrawal_daily counters, tx_task_claim pre-read, APPROVED->CL
       methodBcp: { UPI: 500 },
       updatedAt: ts,
     })
+  );
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("users").doc(ALICE_UID).collection("withdrawal_daily").doc(dateKey).set({
+      userId: ALICE_UID,
+      dateKey,
+      count: 1,
+      totalBcp: 500,
+      methodCounts: { UPI: 1 },
+      methodBcp: { UPI: 500 },
+      updatedAt: ts,
+    });
+  });
+  await assertSucceeds(
+    alice.collection("users").doc(ALICE_UID).collection("withdrawal_daily").doc(dateKey).get()
+  );
+  await assertFails(
+    alice.collection("users").doc(ALICE_UID).collection("withdrawal_daily").doc(dateKey).update({
+      count: 0,
+      totalBcp: 0,
+      updatedAt: pastDate(1000),
+    })
+  );
+  await assertFails(
+    alice.collection("users").doc(ALICE_UID).collection("withdrawal_daily").doc(dateKey).delete()
   );
   await assertFails(
     bob.collection("users").doc(ALICE_UID).collection("withdrawal_daily").doc(dateKey).get()
@@ -2205,7 +2318,7 @@ test("22. v1.1.0 withdrawal_daily counters, tx_task_claim pre-read, APPROVED->CL
   await assertSucceeds(alice.collection("transactions").doc(aliceClaimTx).get());
   await assertFails(bob.collection("transactions").doc(aliceClaimTx).get());
 
-  // 3) task_submissions APPROVED -> CLAIMED owner-only transition (no reward tampering)
+  // 3) task_submissions APPROVED -> CLAIMED is strictly server-controlled (clients cannot self-claim)
   await testEnv.withSecurityRulesDisabled(async (ctx) => {
     await ctx.firestore().collection("task_submissions").doc("sub_claim_1").set({
       userId: ALICE_UID,
@@ -2219,7 +2332,6 @@ test("22. v1.1.0 withdrawal_daily counters, tx_task_claim pre-read, APPROVED->CL
       updatedAt: ts,
     });
   });
-  // Bob cannot claim Alice's submission
   await assertFails(
     bob.collection("task_submissions").doc("sub_claim_1").update({
       status: "CLAIMED",
@@ -2227,7 +2339,6 @@ test("22. v1.1.0 withdrawal_daily counters, tx_task_claim pre-read, APPROVED->CL
       updatedAt: pastDate(1000),
     })
   );
-  // Alice cannot tamper with rewardBcp while claiming
   await assertFails(
     alice.collection("task_submissions").doc("sub_claim_1").update({
       status: "CLAIMED",
@@ -2236,23 +2347,21 @@ test("22. v1.1.0 withdrawal_daily counters, tx_task_claim pre-read, APPROVED->CL
       updatedAt: pastDate(1000),
     })
   );
-  // Alice cleanly transitions APPROVED -> CLAIMED
-  await assertSucceeds(
+  await assertFails(
     alice.collection("task_submissions").doc("sub_claim_1").update({
       status: "CLAIMED",
       claimTransactionId: `tx_task_claim_${ALICE_UID}_sub_claim_1`,
       claimAdNetwork: "ADMOB",
-      verifiedAdClaimId: "ad_claim_123",
+      verifiedAdClaimId: "forged_claim_123",
       claimedAt: pastDate(1000),
       updatedAt: pastDate(1000),
     })
   );
-  // Cannot re-claim once CLAIMED
   await assertFails(
-    alice.collection("task_submissions").doc("sub_claim_1").update({
+    admin.collection("task_submissions").doc("sub_claim_1").update({
       status: "CLAIMED",
-      claimTransactionId: "tx_replay",
-      updatedAt: pastDate(500),
+      claimTransactionId: `tx_task_claim_${ALICE_UID}_sub_claim_1`,
+      updatedAt: pastDate(1000),
     })
   );
 
@@ -2297,3 +2406,296 @@ test("22. v1.1.0 withdrawal_daily counters, tx_task_claim pre-read, APPROVED->CL
     })
   );
 });
+
+test("23. Server-only SSV verification and ad_claims registry deny all client mutations and cross-user reads", async () => {
+  const alice = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bob = testEnv.authenticatedContext(BOB_UID).firestore();
+  const admin = testEnv.authenticatedContext(ADMIN_UID, {
+    email: ADMIN_EMAIL,
+    email_verified: true,
+  }).firestore();
+  const ts = pastDate(5000);
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("ssv_verifications").doc("tx_ssv_1").set({
+      transactionId: "tx_ssv_1",
+      userId: ALICE_UID,
+      verified: true,
+      consumed: false,
+      createdAt: ts,
+    });
+    await db.collection("ssv_custom_claims").doc("tc_sub_1_nonce").set({
+      transactionId: "tx_ssv_1",
+      userId: ALICE_UID,
+      submissionId: "sub_1",
+      createdAt: ts,
+    });
+    await db.collection("ad_claims").doc("admob_tx_ssv_1").set({
+      userId: ALICE_UID,
+      submissionId: "sub_1",
+      adNetwork: "ADMOB",
+      ssvTransactionId: "tx_ssv_1",
+      createdAt: ts,
+    });
+  });
+
+  // ssv_verifications & ssv_custom_claims deny ALL reads and writes (even Admin)
+  for (const ctxDb of [alice, bob, admin]) {
+    await assertFails(ctxDb.collection("ssv_verifications").doc("tx_ssv_1").get());
+    await assertFails(ctxDb.collection("ssv_verifications").doc("tx_ssv_2").set({ verified: true }));
+    await assertFails(ctxDb.collection("ssv_custom_claims").doc("tc_sub_1_nonce").get());
+    await assertFails(ctxDb.collection("ssv_custom_claims").doc("tc_sub_2").set({ userId: ALICE_UID }));
+  }
+
+  // ad_claims registry: owner/admin get allowed, bob get denied, alice list denied, admin list allowed, all writes denied
+  await assertSucceeds(alice.collection("ad_claims").doc("admob_tx_ssv_1").get());
+  await assertSucceeds(admin.collection("ad_claims").doc("admob_tx_ssv_1").get());
+  await assertFails(bob.collection("ad_claims").doc("admob_tx_ssv_1").get());
+  await assertFails(alice.collection("ad_claims").get());
+  await assertSucceeds(admin.collection("ad_claims").get());
+  await assertFails(alice.collection("ad_claims").doc("forged").set({ userId: ALICE_UID }));
+  await assertFails(admin.collection("ad_claims").doc("forged").set({ userId: ALICE_UID }));
+  await assertFails(alice.collection("ad_claims").doc("admob_tx_ssv_1").update({ consumed: false }));
+  await assertFails(admin.collection("ad_claims").doc("admob_tx_ssv_1").delete());
+});
+
+test("24. Server-only ludo_claims denies client/admin writes and cross-user reads; client auto task APPROVED creation denied", async () => {
+  const alice = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bob = testEnv.authenticatedContext(BOB_UID).firestore();
+  const admin = testEnv.authenticatedContext(ADMIN_UID, {
+    email: ADMIN_EMAIL,
+    email_verified: true,
+  }).firestore();
+  const ts = pastDate(5000);
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("users").doc(ALICE_UID).collection("ludo_claims").doc("bot_win_alice_m1").set({
+      userId: ALICE_UID,
+      claimType: "LOCAL_BOT_WIN",
+      contestId: "c1",
+      dateKey: "2026-12-19",
+      rewardBcp: 50,
+      createdAt: ts,
+    });
+    await db.collection("tasks").doc("task_auto_1").set({
+      title: "Auto Check Task",
+      description: "Complete automatically",
+      instructions: "Tap submit",
+      category: "SURVEY",
+      rewardBcp: 50,
+      withdrawableEligible: true,
+      verificationMode: "AUTOMATIC",
+      active: true,
+      createdAt: ts,
+      updatedAt: ts,
+    });
+  });
+
+  // ludo_claims read/write isolation
+  await assertSucceeds(alice.collection("users").doc(ALICE_UID).collection("ludo_claims").doc("bot_win_alice_m1").get());
+  await assertSucceeds(admin.collection("users").doc(ALICE_UID).collection("ludo_claims").doc("bot_win_alice_m1").get());
+  await assertFails(bob.collection("users").doc(ALICE_UID).collection("ludo_claims").doc("bot_win_alice_m1").get());
+  await assertFails(alice.collection("users").doc(ALICE_UID).collection("ludo_claims").doc("forged").set({ userId: ALICE_UID, rewardBcp: 500 }));
+  await assertFails(admin.collection("users").doc(ALICE_UID).collection("ludo_claims").doc("forged").set({ userId: ALICE_UID, rewardBcp: 500 }));
+  await assertFails(alice.collection("users").doc(ALICE_UID).collection("ludo_claims").doc("bot_win_alice_m1").delete());
+
+  // Client cannot directly create APPROVED or CLAIMED task submission (must go through POST /api/tasks/submit-auto)
+  await assertFails(
+    alice.collection("task_submissions").doc(`auto_${ALICE_UID}_task_auto_1`).set({
+      userId: ALICE_UID,
+      taskId: "task_auto_1",
+      taskTitle: "Auto Check Task",
+      rewardBcp: 50,
+      withdrawableEligible: true,
+      verificationMode: "AUTOMATIC",
+      answerText: "done",
+      status: "APPROVED",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertFails(
+    alice.collection("task_submissions").doc(`auto_${ALICE_UID}_task_auto_1`).set({
+      userId: ALICE_UID,
+      taskId: "task_auto_1",
+      taskTitle: "Auto Check Task",
+      rewardBcp: 50,
+      withdrawableEligible: true,
+      verificationMode: "AUTOMATIC",
+      answerText: "done",
+      status: "CLAIMED",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+});
+
+test("v1.1.0 Final hardening: removeAdsUnlocked self-grant and paid Ludo room tampering are denied", async () => {
+  const alice = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bob = testEnv.authenticatedContext(BOB_UID).firestore();
+  const carol = testEnv.authenticatedContext("carol_uid").firestore();
+  const admin = testEnv.authenticatedContext(ADMIN_UID, {
+    email: ADMIN_EMAIL,
+    email_verified: true,
+  }).firestore();
+  const ts = pastDate(5000);
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("users").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      displayName: "Alice",
+      accountStatus: "ACTIVE",
+      ludoWins: 0,
+      ludoMatchesPlayed: 0,
+      totalBcpEarned: 0,
+      removeAdsUnlocked: false,
+      createdAt: ts,
+      updatedAt: ts,
+    });
+    await db.collection("ludo_rooms").doc("paid_room_1").set({
+      roomCode: "PAID01",
+      hostUserId: ALICE_UID,
+      mode: "TWO_PLAYER",
+      visibility: "PUBLIC",
+      entryFeeBcp: 25,
+      rewardBcp: 40,
+      winnerAdBonusBcp: 10,
+      winnerAdBonusClaimed: false,
+      freePlay: false,
+      status: "WAITING",
+      playerUids: [ALICE_UID],
+      playerNames: { [ALICE_UID]: "Alice" },
+      currentTurnIndex: 0,
+      lastDiceValue: 0,
+      awaitingMove: false,
+      consecutiveSixes: 0,
+      tokensJson: "{}",
+      createdAt: ts,
+      updatedAt: ts,
+    });
+    await db.collection("ludo_rooms").doc("finished_room_1").set({
+      roomCode: "FIN001",
+      hostUserId: ALICE_UID,
+      mode: "TWO_PLAYER",
+      visibility: "PUBLIC",
+      entryFeeBcp: 25,
+      rewardBcp: 40,
+      winnerAdBonusBcp: 10,
+      winnerAdBonusClaimed: false,
+      freePlay: false,
+      status: "FINISHED",
+      winnerUserId: ALICE_UID,
+      playerUids: [ALICE_UID, BOB_UID],
+      playerNames: { [ALICE_UID]: "Alice", [BOB_UID]: "Bob" },
+      currentTurnIndex: 0,
+      lastDiceValue: 6,
+      awaitingMove: false,
+      consecutiveSixes: 0,
+      tokensJson: "{}",
+      createdAt: ts,
+      updatedAt: ts,
+    });
+  });
+
+  // Regular user cannot self-grant removeAdsUnlocked
+  await assertFails(
+    alice.collection("users").doc(ALICE_UID).update({
+      removeAdsUnlocked: true,
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  // Admin CAN update removeAdsUnlocked
+  await assertSucceeds(
+    admin.collection("users").doc(ALICE_UID).update({
+      removeAdsUnlocked: true,
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  // Client cannot directly create a paid or reward-bearing Ludo room
+  await assertFails(
+    alice.collection("ludo_rooms").doc("forged_paid_room").set({
+      roomCode: "MINT99",
+      hostUserId: ALICE_UID,
+      mode: "TWO_PLAYER",
+      visibility: "PRIVATE",
+      entryFeeBcp: 10,
+      rewardBcp: 400000,
+      winnerAdBonusBcp: 500,
+      freePlay: false,
+      status: "WAITING",
+      playerUids: [ALICE_UID],
+      playerNames: { [ALICE_UID]: "Alice" },
+      currentTurnIndex: 0,
+      lastDiceValue: 0,
+      awaitingMove: false,
+      consecutiveSixes: 0,
+      tokensJson: "{}",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Client cannot create a "freePlay" room with non-zero rewardBcp
+  await assertFails(
+    alice.collection("ludo_rooms").doc("forged_free_room").set({
+      roomCode: "FREE99",
+      hostUserId: ALICE_UID,
+      mode: "TWO_PLAYER",
+      visibility: "PRIVATE",
+      entryFeeBcp: 0,
+      rewardBcp: 400000,
+      winnerAdBonusBcp: 0,
+      freePlay: true,
+      status: "WAITING",
+      playerUids: [ALICE_UID],
+      playerNames: { [ALICE_UID]: "Alice" },
+      currentTurnIndex: 0,
+      lastDiceValue: 0,
+      awaitingMove: false,
+      consecutiveSixes: 0,
+      tokensJson: "{}",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Non-member cannot mutate a paid WAITING room directly
+  await assertFails(
+    bob.collection("ludo_rooms").doc("paid_room_1").update({
+      playerUids: [ALICE_UID, BOB_UID],
+      playerNames: { [ALICE_UID]: "Alice", [BOB_UID]: "Bob" },
+      status: "ACTIVE",
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  // Host cannot tamper with rewardBcp or entryFeeBcp on an existing room
+  await assertFails(
+    alice.collection("ludo_rooms").doc("paid_room_1").update({
+      rewardBcp: 400000,
+      updatedAt: pastDate(1000),
+    })
+  );
+  await assertFails(
+    carol.collection("ludo_rooms").doc("paid_room_1").update({
+      entryFeeBcp: 0,
+      freePlay: true,
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  // Client cannot mark winnerAdBonusClaimed directly on a FINISHED room (Worker-only)
+  await assertFails(
+    alice.collection("ludo_rooms").doc("finished_room_1").update({
+      winnerAdBonusClaimed: true,
+      updatedAt: pastDate(1000),
+    })
+  );
+});
+
+

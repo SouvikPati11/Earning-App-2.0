@@ -191,13 +191,16 @@ fun AdminPaymentRailsEditor(
             onCheckedChange = { dailyEligibilityEnabled = it }
         )
         Spacer(Modifier.height(8.dp))
+        val configuredGlobalLimit = globalDailyCountText.toIntOrNull() ?: 0
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Arena3dTextField(
                 value = globalDailyCountText,
                 onValueChange = { if (it.all(Char::isDigit)) globalDailyCountText = it },
-                label = "Daily Count Limit (0=∞)",
+                label = "Daily Total Withdrawal Count Limit (0 = Unlimited)",
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                modifier = Modifier.weight(1f)
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("admin_daily_total_withdrawal_limit_input")
             )
             Arena3dTextField(
                 value = globalDailyBcpText,
@@ -207,6 +210,19 @@ fun AdminPaymentRailsEditor(
                 modifier = Modifier.weight(1f)
             )
         }
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = (if (configuredGlobalLimit <= 0) {
+                "Active limit: Unlimited/day across all methods (UTC). "
+            } else {
+                "Active limit: $configuredGlobalLimit/day across all methods (UTC). "
+            }) +
+                "Works independently alongside per-method daily limits. " +
+                "REQUESTED, PENDING, UNDER_REVIEW, APPROVED, PAID, REJECTED, and FAILED count toward the UTC daily limit; " +
+                "CANCELLED restores count once when cancelled on the same server UTC day.",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
 
         Spacer(Modifier.height(12.dp))
         Row(

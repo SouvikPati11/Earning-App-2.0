@@ -16,7 +16,10 @@ import com.example.data.model.TransactionSource
 import com.example.data.model.TransactionStatus
 import com.example.data.model.TransactionType
 import com.example.data.remote.BackendClientProvider
+import com.example.data.remote.CancelLudoRoomRequest
+import com.example.data.remote.CreateLudoRoomRequest
 import com.example.data.remote.IdempotentActionRequest
+import com.example.data.remote.JoinLudoRoomRequest
 import com.example.domain.GamePointsPolicy
 import com.example.domain.WalletLedgerPolicy
 import com.example.ludo.LudoEngine
@@ -120,14 +123,40 @@ class LudoRepository(
 
         val effectiveFee = if (freePlay) 0L else entryFeeBcp.coerceAtLeast(0L)
         if (effectiveFee > 0L) {
-            walletRepository.atomicDebitBcp(
-                userId = uid,
-                amount = effectiveFee,
-                type = TransactionType.LUDO_ENTRY,
-                source = TransactionSource.LUDO_MATCH,
-                description = "Game ${mode.label} contest entry ($effectiveFee BCP)",
-                referenceId = contestId.ifBlank { null }
-            ).onFailure { return Result.failure(it) }
+            if (contestId.isBlank()) {
+                return Result.failure(IllegalStateException("A valid contest configuration is required for paid rooms."))
+            }
+            val backendApi = BackendClientProvider.createOrNull(auth)
+                ?: return Result.failure(
+                    IllegalStateException("Game contest backend is not configured. Paid rooms require server settlement.")
+                )
+            val idemKey = UUID.randomUUID().toString().replace("-", "").take(16)
+            return try {
+                val resp = backendApi.createLudoRoom(
+                    CreateLudoRoomRequest(
+                        displayName = displayName.take(40),
+                        mode = mode.name,
+                        visibility = visibility.name,
+                        freePlay = false,
+                        contestId = contestId.take(80),
+                        idempotencyKey = idemKey
+                    )
+                )
+                val body = resp.body()
+                if (resp.isSuccessful && body?.success == true && body.roomId.isNotBlank()) {
+                    Result.success(body.roomId)
+                } else {
+                    val msg = BackendClientProvider.parseErrorMessage(
+                        resp,
+                        body?.message ?: "Could not create contest room."
+                    )
+                    Result.failure(IllegalStateException(msg))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(IllegalStateException("Network error creating room. No balance was permanently debited.", e))
+            }
         }
 
         val roomId = "room_${UUID.randomUUID().toString().replace("-", "").take(12)}"
@@ -141,11 +170,11 @@ class LudoRepository(
                 "hostUserId" to uid,
                 "mode" to mode.name,
                 "visibility" to visibility.name,
-                "entryFeeBcp" to effectiveFee,
-                "rewardBcp" to rewardBcp.coerceAtLeast(0L),
-                "winnerAdBonusBcp" to winnerAdBonusBcp.coerceIn(0L, 500L),
+                "entryFeeBcp" to 0L,
+                "rewardBcp" to 0L,
+                "winnerAdBonusBcp" to 0L,
                 "winnerAdBonusClaimed" to false,
-                "freePlay" to (freePlay || effectiveFee == 0L),
+                "freePlay" to true,
                 "status" to LudoRoomStatus.WAITING.name,
                 "playerUids" to listOf(uid),
                 "playerNames" to mapOf(uid to displayName.take(40)),
@@ -194,14 +223,32 @@ class LudoRepository(
             return Result.failure(IllegalStateException("Room is already full."))
         }
         if (room.entryFeeBcp > 0L && !room.freePlay) {
-            walletRepository.atomicDebitBcp(
-                userId = uid,
-                amount = room.entryFeeBcp,
-                type = TransactionType.LUDO_ENTRY,
-                source = TransactionSource.LUDO_MATCH,
-                description = "Joined Game contest ${room.roomCode} (${room.entryFeeBcp} BCP)",
-                referenceId = room.id
-            ).onFailure { return Result.failure(it) }
+            val backendApi = BackendClientProvider.createOrNull(auth)
+                ?: return Result.failure(
+                    IllegalStateException("Game contest backend is not configured. Paid rooms require server settlement.")
+                )
+            return try {
+                val resp = backendApi.joinLudoRoom(
+                    JoinLudoRoomRequest(
+                        roomId = room.id,
+                        displayName = displayName.take(40)
+                    )
+                )
+                val body = resp.body()
+                if (resp.isSuccessful && body?.success == true) {
+                    Result.success(Unit)
+                } else {
+                    val msg = BackendClientProvider.parseErrorMessage(
+                        resp,
+                        body?.message ?: "Could not join contest room."
+                    )
+                    Result.failure(IllegalStateException(msg))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(IllegalStateException("Network error joining room. Please refresh and try again.", e))
+            }
         }
 
         val roomRef = db.collection("ludo_rooms").document(room.id)
@@ -234,6 +281,52 @@ class LudoRepository(
             Result.success(Unit)
         } catch (e: CancellationException) { throw e } catch (e: Exception) {
             handleFirestoreError(e, OperationType.UPDATE, roomRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun cancelWaitingRoom(room: LudoRoom): Result<Int> {
+        val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
+        if (room.hostUserId != uid) {
+            return Result.failure(IllegalStateException("Only the host can cancel this waiting room."))
+        }
+        if (room.status != LudoRoomStatus.WAITING.name) {
+            return Result.failure(IllegalStateException("Only WAITING rooms can be cancelled."))
+        }
+        if (room.entryFeeBcp > 0L && !room.freePlay) {
+            val backendApi = BackendClientProvider.createOrNull(auth)
+                ?: return Result.failure(
+                    IllegalStateException("Game contest backend is not configured. Please try again later.")
+                )
+            return try {
+                val resp = backendApi.cancelLudoRoom(CancelLudoRoomRequest(roomId = room.id))
+                val body = resp.body()
+                if (resp.isSuccessful && body?.success == true) {
+                    Result.success(body.refundedCount)
+                } else {
+                    val msg = BackendClientProvider.parseErrorMessage(
+                        resp,
+                        body?.message ?: "Could not cancel contest room."
+                    )
+                    Result.failure(IllegalStateException(msg))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(IllegalStateException("Network error cancelling room. Please retry.", e))
+            }
+        }
+        val ref = db.collection("ludo_rooms").document(room.id)
+        return try {
+            ref.update(
+                mapOf(
+                    "status" to LudoRoomStatus.CANCELLED.name,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(0)
+        } catch (e: CancellationException) { throw e } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, ref.path)
             Result.failure(e)
         }
     }
@@ -394,7 +487,11 @@ class LudoRepository(
             }.await()
 
             if (outcome.playerWon) {
-                recordWinStatsAndReward(uid, room)
+                val claimRes = recordWinStatsAndReward(uid, room)
+                if (claimRes.isFailure) {
+                    val reason = claimRes.exceptionOrNull()?.localizedMessage ?: "Please retry reward claim."
+                    return Result.failure(IllegalStateException("Match finished, but reward claim failed: $reason"))
+                }
             }
             Result.success(Unit)
         } catch (e: CancellationException) { throw e } catch (e: Exception) {
@@ -403,7 +500,46 @@ class LudoRepository(
         }
     }
 
-    private suspend fun recordWinStatsAndReward(winnerUid: String, room: LudoRoom) {
+    suspend fun retryClaimOnlineLudoWin(room: LudoRoom): Result<Long> {
+        val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
+        if (room.status != LudoRoomStatus.FINISHED.name || room.winnerUserId != uid) {
+            return Result.failure(IllegalStateException("Only the match winner can claim this victory reward."))
+        }
+        return claimOnlineLudoWinReward(uid, room)
+    }
+
+    private suspend fun claimOnlineLudoWinReward(winnerUid: String, room: LudoRoom): Result<Long> {
+        if (room.rewardBcp <= 0L) return Result.success(0L)
+        val backendApi = BackendClientProvider.createOrNull(auth)
+            ?: return Result.failure(
+                IllegalStateException("Game reward backend is not configured. Please try again later.")
+            )
+        return try {
+            val idem = WalletLedgerPolicy.sanitizeKey("ludo_win_${room.id}_$winnerUid")
+            val resp = backendApi.claimOnlineLudoWin(
+                IdempotentActionRequest(
+                    idempotencyKey = idem,
+                    payload = mapOf("roomId" to room.id)
+                )
+            )
+            val body = resp.body()
+            if (resp.isSuccessful && body?.success == true) {
+                Result.success(body.rewardBcp)
+            } else {
+                val msg = BackendClientProvider.parseErrorMessage(
+                    resp,
+                    body?.message ?: "Could not claim online victory reward."
+                )
+                Result.failure(IllegalStateException(msg))
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(IllegalStateException("Network error claiming victory reward. Please retry.", e))
+        }
+    }
+
+    private suspend fun recordWinStatsAndReward(winnerUid: String, room: LudoRoom): Result<Long> {
         try {
             val userRef = db.collection("users").document(winnerUid)
             val lbRef = db.collection("leaderboard").document(winnerUid)
@@ -434,19 +570,15 @@ class LudoRepository(
                 ).filterValues { it != null } as Map<String, Any>
                 tx.set(lbRef, lbPayload)
             }.await()
-
-            if (room.rewardBcp > 0L) {
-                walletRepository.atomicCreditBcp(
-                    userId = winnerUid,
-                    amount = room.rewardBcp,
-                    source = TransactionSource.LUDO_MATCH,
-                    withdrawableEligible = false,
-                    description = "Ludo Contest Victory (+${room.rewardBcp} BCP • Room ${room.roomCode})",
-                    idempotencyKey = "ludo_win_${room.id}_$winnerUid",
-                    referenceId = room.id
-                )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, "users/$winnerUid")
+            if (room.rewardBcp <= 0L) {
+                return Result.failure(e)
             }
-        } catch (_: Exception) { }
+        }
+        return claimOnlineLudoWinReward(winnerUid, room)
     }
 
     /**
@@ -468,152 +600,42 @@ class LudoRepository(
         ).onFailure { return Result.failure(it) }
 
         val safeKey = WalletLedgerPolicy.sanitizeKey("winner_ad_${room.id}_$uid")
-        val safeClaimId = WalletLedgerPolicy.sanitizeKey(verifiedAdClaimId)
         val backendApi = BackendClientProvider.createOrNull(auth)
-        if (backendApi != null) {
-            return try {
-                val resp = backendApi.claimWinnerAdBonus(
-                    IdempotentActionRequest(
-                        idempotencyKey = safeKey,
-                        payload = mapOf(
-                            "roomId" to room.id,
-                            "adNetwork" to adNetwork.name,
-                            "adClaimId" to verifiedAdClaimId
-                        )
-                    )
-                )
-                val body = resp.body()
-                if (resp.isSuccessful && body?.success == true) {
-                    Result.success(body.rewardBcp.coerceAtLeast(1L))
-                } else {
-                    val raw = resp.errorBody()?.string()
-                    val msg = try {
-                        if (!raw.isNullOrBlank()) JSONObject(raw).optString("message").ifBlank { body?.message ?: "Winner Ad Bonus rejected." }
-                        else body?.message ?: "Winner Ad Bonus rejected."
-                    } catch (_: Exception) {
-                        body?.message ?: "Winner Ad Bonus rejected."
-                    }
-                    Result.failure(IllegalStateException(msg))
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Result.failure(IllegalStateException("Network error claiming Winner Ad Bonus. Please retry.", e))
-            }
-        }
-
-        val roomRef = db.collection("ludo_rooms").document(room.id)
-        val matchRef = db.collection("ludo_matches").document("match_${room.id}")
-        val claimRef = db.collection("users").document(uid).collection("winner_ad_claims").document(room.id)
-        val adClaimRef = db.collection("users").document(uid).collection("ad_claims").document(safeClaimId)
-        val txRef = db.collection("transactions").document(WalletLedgerPolicy.txDocId(safeKey))
-        val walletRef = db.collection("wallets").document(uid)
-        val userRef = db.collection("users").document(uid)
-        val bonusBcp = room.winnerAdBonusBcp.coerceIn(1L, 500L)
-
+            ?: return Result.failure(
+                IllegalStateException("Reward verification backend is not configured. Please try again later.")
+            )
         return try {
-            db.runTransaction { tx ->
-                val roomSnap = tx.get(roomRef)
-                val matchSnap = tx.get(matchRef)
-                val claimSnap = tx.get(claimRef)
-                val adClaimSnap = tx.get(adClaimRef)
-                val txSnap = tx.get(txRef)
-                val walletSnap = tx.get(walletRef)
-                val userSnap = tx.get(userRef)
-
-                if (claimSnap.exists() || txSnap.exists() || (roomSnap.getBoolean("winnerAdBonusClaimed") == true)) {
-                    throw IllegalStateException("Winner Ad Bonus for this match has already been claimed.")
-                }
-                if (adClaimSnap.exists()) {
-                    throw IllegalStateException("Rewarded ad claim was already redeemed.")
-                }
-                if (roomSnap.getString("status") != LudoRoomStatus.FINISHED.name || roomSnap.getString("winnerUserId") != uid) {
-                    throw IllegalStateException("Only the verified match winner can claim Winner Ad Bonus.")
-                }
-
-                val eligible = walletSnap.getLong("eligibleBalance") ?: 0L
-                val nonCashable = walletSnap.getLong("nonCashableBalance") ?: 0L
-                val lifetimeEarned = walletSnap.getLong("lifetimeEarned") ?: 0L
-                val newNonCashable = nonCashable + bonusBcp
-                val newTotal = eligible + newNonCashable
-
-                tx.set(
-                    adClaimRef,
-                    mapOf(
-                        "userId" to uid,
-                        "claimId" to safeClaimId,
-                        "featureKey" to "winner_ad_bonus",
-                        "rewardBcp" to bonusBcp,
-                        "createdAt" to FieldValue.serverTimestamp()
-                    )
-                )
-                tx.set(
-                    claimRef,
-                    mapOf(
-                        "userId" to uid,
+            val resp = backendApi.claimWinnerAdBonus(
+                IdempotentActionRequest(
+                    idempotencyKey = safeKey,
+                    payload = mapOf(
+                        "matchType" to "online",
                         "roomId" to room.id,
-                        "rewardBcp" to bonusBcp,
                         "adNetwork" to adNetwork.name,
-                        "idempotencyKey" to safeKey,
-                        "createdAt" to FieldValue.serverTimestamp()
+                        "adClaimId" to verifiedAdClaimId
                     )
                 )
-                tx.update(
-                    roomRef,
-                    mapOf(
-                        "winnerAdBonusClaimed" to true,
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
+            )
+            val body = resp.body()
+            if (resp.isSuccessful && body?.success == true) {
+                Result.success(body.rewardBcp.coerceAtLeast(1L))
+            } else {
+                val msg = BackendClientProvider.parseErrorMessage(
+                    resp,
+                    body?.message ?: "Winner Ad Bonus rejected."
                 )
-                if (matchSnap.exists()) {
-                    tx.update(matchRef, mapOf("winnerAdBonusClaimed" to true))
-                }
-                tx.update(
-                    walletRef,
-                    mapOf(
-                        "totalBalance" to newTotal,
-                        "nonCashableBalance" to newNonCashable,
-                        "lifetimeEarned" to lifetimeEarned + bonusBcp,
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                )
-                if (userSnap.exists()) {
-                    val prevEarned = userSnap.getLong("totalBcpEarned") ?: 0L
-                    tx.update(
-                        userRef,
-                        mapOf("totalBcpEarned" to prevEarned + bonusBcp, "updatedAt" to FieldValue.serverTimestamp())
-                    )
-                }
-                tx.set(
-                    txRef,
-                    mapOf(
-                        "userId" to uid,
-                        "type" to TransactionType.CREDIT.name,
-                        "source" to TransactionSource.WINNER_AD_BONUS.name,
-                        "amount" to bonusBcp,
-                        "withdrawableEligible" to false,
-                        "currencyBucket" to "BCP",
-                        "status" to TransactionStatus.COMPLETED.name,
-                        "description" to "Winner Ad Bonus • Room ${room.roomCode}",
-                        "referenceId" to room.id,
-                        "idempotencyKey" to safeKey,
-                        "balanceAfter" to newTotal,
-                        "createdAt" to FieldValue.serverTimestamp(),
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                )
-                bonusBcp
-            }.await().let { Result.success(it) }
+                Result.failure(IllegalStateException(msg))
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, claimRef.path)
-            Result.failure(e)
+            Result.failure(IllegalStateException("Network error claiming Winner Ad Bonus. Please retry.", e))
         }
     }
 
     /**
-     * Records a local vs Bot match victory/completion reward cleanly in unified BCP Points.
+     * Records a local vs Bot match victory reward strictly through the authenticated backend Worker.
+     * Reward amount is resolved server-side from app_settings/contests (never trusted from client).
      */
     suspend fun recordLocalBotWin(
         userId: String,
@@ -624,18 +646,37 @@ class LudoRepository(
     ): Result<Long> {
         val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
         if (uid != userId) return Result.failure(IllegalStateException("User mismatch"))
-        val safeReward = rewardBcp.coerceIn(0L, 500L)
-        if (safeReward <= 0L) return Result.success(0L)
+        if (contestId.isBlank() || matchKey.isBlank()) return Result.success(0L)
+        val backendApi = BackendClientProvider.createOrNull(auth)
+            ?: return Result.failure(
+                IllegalStateException("Game reward backend is not configured. Please try again later.")
+            )
         val idem = WalletLedgerPolicy.sanitizeKey("bot_win_${uid}_$matchKey")
-        return walletRepository.atomicCreditBcp(
-            userId = uid,
-            amount = safeReward,
-            source = TransactionSource.LUDO_MATCH,
-            withdrawableEligible = false,
-            description = "Game Victory: $contestTitle (+$safeReward BCP)",
-            idempotencyKey = idem,
-            referenceId = contestId.ifBlank { null }
-        )
+        return try {
+            val resp = backendApi.claimLocalBotWin(
+                IdempotentActionRequest(
+                    idempotencyKey = idem,
+                    payload = mapOf(
+                        "contestId" to contestId,
+                        "matchSessionId" to matchKey
+                    )
+                )
+            )
+            val body = resp.body()
+            if (resp.isSuccessful && body?.success == true) {
+                Result.success(body.rewardBcp.coerceAtLeast(0L))
+            } else {
+                val msg = BackendClientProvider.parseErrorMessage(
+                    resp,
+                    body?.message ?: "Game victory reward rejected."
+                )
+                Result.failure(IllegalStateException(msg))
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(IllegalStateException("Network error claiming game reward. Please retry.", e))
+        }
     }
 
     suspend fun claimLocalWinnerAdBonus(
@@ -645,123 +686,46 @@ class LudoRepository(
         bonusBcp: Long,
         adNetwork: AdNetworkType,
         adUnitId: String,
-        verifiedAdClaimId: String
+        verifiedAdClaimId: String,
+        contestId: String = ""
     ): Result<Long> {
         val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
         if (uid != userId) return Result.failure(IllegalStateException("User mismatch"))
         if (verifiedAdClaimId.isBlank()) {
             return Result.failure(IllegalStateException("Complete the rewarded ad before claiming bonus."))
         }
-        val safeBonus = bonusBcp.coerceIn(1L, 500L)
-        val safeMatchId = WalletLedgerPolicy.sanitizeKey("local_$matchSessionId")
-        val safeClaimId = WalletLedgerPolicy.sanitizeKey(verifiedAdClaimId)
+        val backendApi = BackendClientProvider.createOrNull(auth)
+            ?: return Result.failure(
+                IllegalStateException("Reward verification backend is not configured. Please try again later.")
+            )
         val safeKey = WalletLedgerPolicy.sanitizeKey("winner_local_${matchSessionId}_$uid")
-
-        val claimRef = db.collection("users").document(uid).collection("winner_ad_claims").document(safeMatchId)
-        val adClaimRef = db.collection("users").document(uid).collection("ad_claims").document(safeClaimId)
-        val txRef = db.collection("transactions").document(WalletLedgerPolicy.txDocId(safeKey))
-        val walletRef = db.collection("wallets").document(uid)
-        val userRef = db.collection("users").document(uid)
-
         return try {
-            db.runTransaction { tx ->
-                val claimSnap = tx.get(claimRef)
-                val adClaimSnap = tx.get(adClaimRef)
-                val txSnap = tx.get(txRef)
-                val walletSnap = tx.get(walletRef)
-                val userSnap = tx.get(userRef)
-
-                if (claimSnap.exists() || txSnap.exists()) {
-                    throw IllegalStateException("Winner Ad Bonus for this match has already been claimed.")
-                }
-                if (adClaimSnap.exists()) {
-                    throw IllegalStateException("Rewarded ad claim was already redeemed.")
-                }
-
-                val eligible = walletSnap.getLong("eligibleBalance") ?: 0L
-                val nonCashable = walletSnap.getLong("nonCashableBalance") ?: 0L
-                val lifetimeEarned = walletSnap.getLong("lifetimeEarned") ?: 0L
-                val newNonCashable = nonCashable + safeBonus
-                val newTotal = eligible + newNonCashable
-
-                tx.set(
-                    adClaimRef,
-                    mapOf(
-                        "userId" to uid,
-                        "claimId" to safeClaimId,
-                        "featureKey" to "winner_ad_bonus",
-                        "rewardBcp" to safeBonus,
-                        "createdAt" to FieldValue.serverTimestamp()
-                    )
+            val payload = buildMap {
+                put("matchType", "local")
+                put("matchSessionId", matchSessionId)
+                put("contestId", contestId)
+                put("contestTitle", contestTitle.take(60))
+                put("adNetwork", adNetwork.name)
+                put("adUnitId", adUnitId.take(128))
+                put("adClaimId", verifiedAdClaimId)
+            }
+            val resp = backendApi.claimWinnerAdBonus(
+                IdempotentActionRequest(idempotencyKey = safeKey, payload = payload)
+            )
+            val body = resp.body()
+            if (resp.isSuccessful && body?.success == true) {
+                Result.success(body.rewardBcp.coerceAtLeast(1L))
+            } else {
+                val msg = BackendClientProvider.parseErrorMessage(
+                    resp,
+                    body?.message ?: "Winner Ad Bonus rejected."
                 )
-                tx.set(
-                    claimRef,
-                    mapOf(
-                        "userId" to uid,
-                        "roomId" to safeMatchId,
-                        "rewardBcp" to safeBonus,
-                        "adNetwork" to adNetwork.name,
-                        "idempotencyKey" to safeKey,
-                        "createdAt" to FieldValue.serverTimestamp()
-                    )
-                )
-                if (!walletSnap.exists()) {
-                    tx.set(
-                        walletRef,
-                        mapOf(
-                            "userId" to uid,
-                            "totalBalance" to newTotal,
-                            "eligibleBalance" to eligible,
-                            "nonCashableBalance" to newNonCashable,
-                            "pendingReserved" to 0L,
-                            "lifetimeEarned" to lifetimeEarned + safeBonus,
-                            "lifetimeWithdrawn" to 0L,
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
-                    )
-                } else {
-                    tx.update(
-                        walletRef,
-                        mapOf(
-                            "totalBalance" to newTotal,
-                            "nonCashableBalance" to newNonCashable,
-                            "lifetimeEarned" to lifetimeEarned + safeBonus,
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
-                    )
-                }
-                if (userSnap.exists()) {
-                    val prevEarned = userSnap.getLong("totalBcpEarned") ?: 0L
-                    tx.update(
-                        userRef,
-                        mapOf("totalBcpEarned" to prevEarned + safeBonus, "updatedAt" to FieldValue.serverTimestamp())
-                    )
-                }
-                tx.set(
-                    txRef,
-                    mapOf(
-                        "userId" to uid,
-                        "type" to TransactionType.CREDIT.name,
-                        "source" to TransactionSource.WINNER_AD_BONUS.name,
-                        "amount" to safeBonus,
-                        "withdrawableEligible" to false,
-                        "currencyBucket" to "BCP",
-                        "status" to TransactionStatus.COMPLETED.name,
-                        "description" to "Winner Ad Bonus • ${contestTitle.ifBlank { "Game Match" }}",
-                        "referenceId" to adUnitId.take(128),
-                        "idempotencyKey" to safeKey,
-                        "balanceAfter" to newTotal,
-                        "createdAt" to FieldValue.serverTimestamp(),
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                )
-                safeBonus
-            }.await().let { Result.success(it) }
+                Result.failure(IllegalStateException(msg))
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, claimRef.path)
-            Result.failure(e)
+            Result.failure(IllegalStateException("Network error claiming Winner Ad Bonus. Please retry.", e))
         }
     }
 
@@ -769,16 +733,78 @@ class LudoRepository(
         userId: String,
         amountBcp: Long,
         contestTitle: String,
-        contestId: String
+        contestId: String,
+        sessionKey: String = UUID.randomUUID().toString().replace("-", "").take(12)
     ): Result<Long> {
+        val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
+        if (uid != userId) return Result.failure(IllegalStateException("User mismatch"))
         if (amountBcp <= 0L) return Result.success(0L)
-        return walletRepository.atomicDebitBcp(
-            userId = userId,
-            amount = amountBcp,
-            type = TransactionType.LUDO_ENTRY,
-            source = TransactionSource.LUDO_MATCH,
-            description = "Game contest entry: $contestTitle (-$amountBcp BCP)",
-            referenceId = contestId.ifBlank { null }
-        )
+        if (contestId.isBlank()) {
+            return Result.failure(IllegalArgumentException("contestId is required to settle entry fee."))
+        }
+        val backendApi = BackendClientProvider.createOrNull(auth)
+            ?: return Result.failure(
+                IllegalStateException("Game entry backend is not configured. Please try again later.")
+            )
+        val idem = WalletLedgerPolicy.sanitizeKey("contest_entry_${uid}_${contestId}_$sessionKey")
+        return try {
+            val resp = backendApi.settleContestEntryFee(
+                IdempotentActionRequest(
+                    idempotencyKey = idem,
+                    payload = mapOf(
+                        "contestId" to contestId,
+                        "sessionKey" to sessionKey
+                    )
+                )
+            )
+            val body = resp.body()
+            if (resp.isSuccessful && body?.success == true) {
+                Result.success(body.newBalance)
+            } else {
+                val msg = BackendClientProvider.parseErrorMessage(
+                    resp,
+                    body?.message ?: "Contest entry settlement failed."
+                )
+                Result.failure(IllegalStateException(msg))
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(IllegalStateException("Network error settling entry fee. Please retry.", e))
+        }
+    }
+
+    private suspend fun settleRoomEntryFee(uid: String, roomId: String): Result<Long> {
+        val backendApi = BackendClientProvider.createOrNull(auth)
+            ?: return Result.failure(
+                IllegalStateException("Game entry backend is not configured. Please try again later.")
+            )
+        val sessionKey = UUID.randomUUID().toString().replace("-", "").take(12)
+        val idem = WalletLedgerPolicy.sanitizeKey("contest_entry_${uid}_${roomId}_$sessionKey")
+        return try {
+            val resp = backendApi.settleContestEntryFee(
+                IdempotentActionRequest(
+                    idempotencyKey = idem,
+                    payload = mapOf(
+                        "roomId" to roomId,
+                        "sessionKey" to sessionKey
+                    )
+                )
+            )
+            val body = resp.body()
+            if (resp.isSuccessful && body?.success == true) {
+                Result.success(body.newBalance)
+            } else {
+                val msg = BackendClientProvider.parseErrorMessage(
+                    resp,
+                    body?.message ?: "Room entry settlement failed."
+                )
+                Result.failure(IllegalStateException(msg))
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(IllegalStateException("Network error settling room entry fee. Please retry.", e))
+        }
     }
 }

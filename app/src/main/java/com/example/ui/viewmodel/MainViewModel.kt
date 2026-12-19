@@ -152,6 +152,9 @@ class MainViewModel(
     private val _localLudo = MutableStateFlow(LocalLudoState())
     val localLudo: StateFlow<LocalLudoState> = _localLudo.asStateFlow()
 
+    private val _onlineWinClaimErrors = MutableStateFlow<Map<String, String>>(emptyMap())
+    val onlineWinClaimErrors: StateFlow<Map<String, String>> = _onlineWinClaimErrors.asStateFlow()
+
     private val _serverClockOffsetMillis = MutableStateFlow(0L)
     val serverClockOffsetMillis: StateFlow<Long> = _serverClockOffsetMillis.asStateFlow()
 
@@ -254,6 +257,39 @@ class MainViewModel(
             .catch { unwrapFirestoreError(it); emit(emptyList()) }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_MS), emptyList())
 
+    private val _authoritativeQuotaUsage =
+        MutableStateFlow<com.example.data.repository.WithdrawalDailyUsage?>(null)
+
+    val todayWithdrawalDaily: StateFlow<com.example.data.repository.WithdrawalDailyUsage> =
+        combine(
+            withdrawalRepo.observeTodayWithdrawalDaily(currentUserId),
+            _authoritativeQuotaUsage
+        ) { observed, serverQuota ->
+            if (serverQuota != null && serverQuota.dateKey >= observed.dateKey) {
+                serverQuota
+            } else {
+                observed
+            }
+        }
+            .catch { unwrapFirestoreError(it); emit(com.example.data.repository.WithdrawalDailyUsage()) }
+            .stateIn(
+                viewModelScope,
+                SharingStarted.WhileSubscribed(STOP_MS),
+                com.example.data.repository.WithdrawalDailyUsage()
+            )
+
+    fun refreshWithdrawalQuota() = viewModelScope.launch {
+        withdrawalRepo.fetchWithdrawalQuota().onSuccess { q ->
+            _authoritativeQuotaUsage.value = com.example.data.repository.WithdrawalDailyUsage(
+                dateKey = q.utcDateKey.ifBlank { com.example.data.repository.WithdrawalRepository.utcDateKeyNow() },
+                count = q.globalUsedCount.coerceAtLeast(0),
+                totalBcp = q.globalUsedBcp.coerceAtLeast(0L),
+                methodCounts = q.methodCounts,
+                methodBcp = q.methodBcp
+            )
+        }
+    }
+
     val adMobSettings: StateFlow<AdMobSettingsPayload> =
         db.collection("app_settings").document("admob").snapshots()
             .map { snap ->
@@ -353,6 +389,7 @@ class MainViewModel(
                 }
                 .onFailure { _toastEvents.tryEmit("Profile sync warning: ${it.localizedMessage}") }
             _serverClockOffsetMillis.value = earningRepo.fetchServerClockOffsetMillis()
+            refreshWithdrawalQuota()
             try {
                 val token = FirebaseMessaging.getInstance().token.await()
                 if (!token.isNullOrBlank()) authRepo.syncFcmToken(currentUserId, token)
@@ -777,7 +814,8 @@ class MainViewModel(
         attemptId: String,
         isCorrect: Boolean,
         verifiedAdClaimId: String?,
-        onResult: (Result<Long>) -> Unit
+        onResult: (Result<Long>) -> Unit,
+        selectedOptionIndex: Int? = null
     ) = viewModelScope.launch {
         val rule = miniGamesConfig.value.ruleFor(com.example.data.model.MiniGameKeys.QUIZ)
         val lockKey = "qz_${questionId}_$attemptId"
@@ -789,7 +827,8 @@ class MainViewModel(
                 attemptId = attemptId,
                 isCorrect = isCorrect,
                 rule = rule,
-                verifiedAdClaimId = verifiedAdClaimId
+                verifiedAdClaimId = verifiedAdClaimId,
+                selectedOptionIndex = selectedOptionIndex
             )
             res.onSuccess { credited ->
                 walletRepo.fetchWalletSnapshot(currentUserId)
@@ -904,7 +943,7 @@ class MainViewModel(
         try {
             earningRepo.submitTask(currentUserId, task, mySubmissions.value, answer, referenceNumber, proofUrl)
                 .onSuccess { status ->
-                    if (status == SubmissionStatus.APPROVED) {
+                    if (status == SubmissionStatus.APPROVED || status == SubmissionStatus.CLAIMED) {
                         walletRepo.fetchWalletSnapshot(currentUserId)
                         emitMessage("Task verified! +${task.rewardBcp} BCP Points credited!")
                     } else {
@@ -960,9 +999,11 @@ class MainViewModel(
             val res = withdrawalRepo.requestWithdrawal(currentUserId, withdrawalSettings.value, methodRule, amountBcp, paymentDetails)
             res.onSuccess {
                 preferencesManager.setWithdrawalReviewPriority(true)
+                refreshWithdrawalQuota()
                 emitMessage("Withdrawal request submitted (${it.amountBcp} BCP reserved).")
                 onDone()
             }.onFailure {
+                refreshWithdrawalQuota()
                 emitMessage(it.localizedMessage ?: "Withdrawal request failed.")
             }
         } finally {
@@ -975,7 +1016,10 @@ class MainViewModel(
         if (!acquireActionLock(lockKey)) return@launch
         try {
             withdrawalRepo.cancelWithdrawal(currentUserId, request)
-                .onSuccess { emitMessage("Withdrawal cancelled and ${request.amountBcp} BCP returned.") }
+                .onSuccess {
+                    refreshWithdrawalQuota()
+                    emitMessage("Withdrawal cancelled and ${request.amountBcp} BCP returned.")
+                }
                 .onFailure { emitMessage(it.localizedMessage ?: "Cannot cancel withdrawal.") }
         } finally {
             releaseActionLock(lockKey)
@@ -1110,6 +1154,24 @@ class MainViewModel(
             .onFailure { emitMessage(it.localizedMessage ?: "Cannot start room.") }
     }
 
+    fun cancelWaitingRoom(room: LudoRoom, onCancelled: () -> Unit = {}) = viewModelScope.launch {
+        if (!acquireActionLock("cancel_room_${room.id}")) return@launch
+        try {
+            ludoRepo.cancelWaitingRoom(room)
+                .onSuccess { refundedCount ->
+                    walletRepo.fetchWalletSnapshot(currentUserId)
+                    emitMessage(
+                        if (refundedCount > 0) "Room cancelled and entry fee refunded."
+                        else "Room cancelled."
+                    )
+                    onCancelled()
+                }
+                .onFailure { emitMessage(it.localizedMessage ?: "Could not cancel room.") }
+        } finally {
+            releaseActionLock("cancel_room_${room.id}")
+        }
+    }
+
     fun rollDiceOnline(room: LudoRoom) = viewModelScope.launch {
         ludoRepo.rollDiceInRoom(room)
             .onFailure { emitMessage(it.localizedMessage ?: "Roll rejected.") }
@@ -1117,7 +1179,36 @@ class MainViewModel(
 
     fun moveTokenOnline(room: LudoRoom, tokenIndex: Int) = viewModelScope.launch {
         ludoRepo.moveTokenInRoom(room, tokenIndex, ludoSettings.value)
-            .onFailure { emitMessage(it.localizedMessage ?: "Invalid move.") }
+            .onSuccess {
+                _onlineWinClaimErrors.value = _onlineWinClaimErrors.value - room.id
+                walletRepo.fetchWalletSnapshot(currentUserId)
+            }
+            .onFailure { err ->
+                val msg = err.localizedMessage ?: "Invalid move."
+                if (msg.contains("reward claim failed", ignoreCase = true)) {
+                    _onlineWinClaimErrors.value = _onlineWinClaimErrors.value + (room.id to msg)
+                }
+                emitMessage(msg)
+            }
+    }
+
+    fun retryClaimOnlineLudoWin(room: LudoRoom) = viewModelScope.launch {
+        if (!acquireActionLock("retry_win_${room.id}")) return@launch
+        try {
+            ludoRepo.retryClaimOnlineLudoWin(room)
+                .onSuccess { bonus ->
+                    _onlineWinClaimErrors.value = _onlineWinClaimErrors.value - room.id
+                    walletRepo.fetchWalletSnapshot(currentUserId)
+                    emitMessage("Victory reward claimed! +$bonus BCP Points")
+                }
+                .onFailure { err ->
+                    val msg = err.localizedMessage ?: "Could not claim victory reward. Please retry."
+                    _onlineWinClaimErrors.value = _onlineWinClaimErrors.value + (room.id to msg)
+                    emitMessage(msg)
+                }
+        } finally {
+            releaseActionLock("retry_win_${room.id}")
+        }
     }
 
     fun claimOnlineWinnerAdBonus(
@@ -1151,8 +1242,15 @@ class MainViewModel(
             emitMessage(it.localizedMessage ?: "Insufficient BCP Points.")
             return@launch
         }
+        val matchSessionId = UUID.randomUUID().toString().replace("-", "").take(12)
         if (contest.entryFeeBcp > 0L) {
-            ludoRepo.settleContestEntryFee(currentUserId, contest.entryFeeBcp, contest.title, contest.id)
+            ludoRepo.settleContestEntryFee(
+                userId = currentUserId,
+                amountBcp = contest.entryFeeBcp,
+                contestTitle = contest.title,
+                contestId = contest.id,
+                sessionKey = matchSessionId
+            )
                 .onFailure {
                     emitMessage(it.localizedMessage ?: "Entry settlement failed.")
                     return@launch
@@ -1176,7 +1274,7 @@ class MainViewModel(
             isPassAndPlay = false,
             contestId = contest.id,
             contestTitle = contest.title,
-            matchSessionId = UUID.randomUUID().toString().replace("-", "").take(12),
+            matchSessionId = matchSessionId,
             entryFeeBcp = contest.entryFeeBcp,
             rewardBcp = contest.winningPrizeBcp,
             winnerAdBonusBcp = contest.winnerAdBonusBcp,
@@ -1259,7 +1357,8 @@ class MainViewModel(
                 bonusBcp = st.winnerAdBonusBcp,
                 adNetwork = adNetwork,
                 adUnitId = adUnitId,
-                verifiedAdClaimId = verifiedAdClaimId
+                verifiedAdClaimId = verifiedAdClaimId,
+                contestId = st.contestId
             ).onSuccess { credited ->
                 _localLudo.update { it.copy(winnerAdBonusClaimed = true) }
                 walletRepo.fetchWalletSnapshot(currentUserId)
@@ -1406,6 +1505,8 @@ class MainViewModel(
                 ).onSuccess {
                     walletRepo.fetchWalletSnapshot(currentUserId)
                     emitMessage("Victory! +${st.rewardBcp} BCP Points won.")
+                }.onFailure { err ->
+                    emitMessage(err.localizedMessage ?: "Match won, but reward claim failed. Please check connection.")
                 }
             }
         } else if (!outcome.playerWon) {

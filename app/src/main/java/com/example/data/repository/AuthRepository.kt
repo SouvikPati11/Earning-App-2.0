@@ -251,204 +251,42 @@ class AuthRepository(
         if (uid != userId) return Result.failure(IllegalStateException("User mismatch"))
 
         val backendApi = BackendClientProvider.createOrNull(auth)
-        if (backendApi != null) {
-            return try {
-                val resp = backendApi.claimMultiLevelReferral(
-                    IdempotentActionRequest(
-                        idempotencyKey = WalletLedgerPolicy.sanitizeKey("ref_claim_$uid"),
-                        payload = mapOf("referralCode" to code)
-                    )
-                )
-                val body = resp.body()
-                if (resp.isSuccessful && body?.success == true) {
-                    Result.success(
-                        ReferralRecord(
-                            id = uid,
-                            referredUserId = uid,
-                            referredUserName = referredUserName,
-                            referralCode = code,
-                            level = 1L,
-                            refereeRewardBcp = body.rewardBcp,
-                            withdrawableEligible = settings.rewardWithdrawableEligible,
-                            status = "CREDITED"
-                        )
-                    )
-                } else {
-                    val raw = resp.errorBody()?.string()
-                    val msg = try {
-                        if (!raw.isNullOrBlank()) JSONObject(raw).optString("message").ifBlank { body?.message ?: "Referral rejected." }
-                        else body?.message ?: "Referral rejected."
-                    } catch (_: Exception) {
-                        body?.message ?: "Referral rejected."
-                    }
-                    Result.failure(IllegalStateException(msg))
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Result.failure(IllegalStateException("Network error applying referral code. Please retry.", e))
-            }
-        }
-
-        val codeRef = db.collection("referral_codes").document(code)
-        val userRef = db.collection("users").document(uid)
-        val referralRef = db.collection("referrals").document(uid)
-        val walletRef = db.collection("wallets").document(uid)
-        val txKey = WalletLedgerPolicy.sanitizeKey("ref_referee_$uid")
-        val txRef = db.collection("transactions").document(WalletLedgerPolicy.txDocId(txKey))
+            ?: return Result.failure(
+                IllegalStateException("Reward verification backend is not configured. Please try again later.")
+            )
 
         return try {
-            val codeSnap = codeRef.get().await()
-            val ownerUid = codeSnap.getString("userId")
-            val fullChain = if (!ownerUid.isNullOrBlank() && ownerUid != uid) {
-                listOf(ownerUid)
-            } else emptyList()
-
-            val record = db.runTransaction { tx ->
-                val userSnap = tx.get(userRef)
-                val existingRefSnap = tx.get(referralRef)
-                val walletSnap = tx.get(walletRef)
-                val txSnap = tx.get(txRef)
-
-                if (existingRefSnap.exists()) {
-                    throw IllegalStateException("You have already redeemed a referral code.")
-                }
-
-                val alreadyReferred = userSnap.getString("referredBy")
-                ReferralPolicy.validateReferralClaim(
-                    requesterUid = uid,
-                    codeOwnerUid = ownerUid,
-                    alreadyReferredBy = alreadyReferred,
-                    referrerCount = 0L,
-                    settings = settings
-                ).getOrThrow()
-
-                val safeOwnerUid = ownerUid!!
-                val refereeReward = settings.refereeRewardBcp.coerceIn(0L, 10000L)
-                val multiPayouts = ReferralPolicy.resolveMultiLevelRewards(uid, fullChain, settings)
-                val level1Reward = multiPayouts.firstOrNull { it.first == 1 }?.second?.second
-                    ?: settings.referrerRewardBcp.coerceIn(0L, 10000L)
-                val eligibleFlag = settings.rewardWithdrawableEligible
-
-                tx.set(
-                    referralRef,
-                    mapOf(
-                        "referrerUserId" to safeOwnerUid,
-                        "referredUserId" to uid,
-                        "referredUserName" to referredUserName.ifBlank { "Student" }.take(80),
-                        "referralCode" to code,
-                        "level" to 1L,
-                        "referrerRewardBcp" to level1Reward,
-                        "refereeRewardBcp" to refereeReward,
-                        "withdrawableEligible" to eligibleFlag,
-                        "status" to "PENDING_REFERRER_CLAIM",
-                        "createdAt" to FieldValue.serverTimestamp()
-                    )
+            val resp = backendApi.applyReferralCode(
+                IdempotentActionRequest(
+                    idempotencyKey = WalletLedgerPolicy.sanitizeKey("ref_apply_$uid"),
+                    payload = mapOf("referralCode" to code)
                 )
-
-                multiPayouts.forEach { (lvl, pair) ->
-                    val (ancestorUid, rewardAmt) = pair
-                    val payoutRef = db.collection("referral_payouts").document("payout_${uid}_L${lvl}")
-                    tx.set(
-                        payoutRef,
-                        mapOf(
-                            "referrerUserId" to ancestorUid,
-                            "referredUserId" to uid,
-                            "referredUserName" to referredUserName.ifBlank { "Student" }.take(80),
-                            "referralCode" to code,
-                            "level" to lvl.toLong(),
-                            "referrerRewardBcp" to rewardAmt,
-                            "refereeRewardBcp" to refereeReward,
-                            "withdrawableEligible" to eligibleFlag,
-                            "status" to "PENDING_REFERRER_CLAIM",
-                            "createdAt" to FieldValue.serverTimestamp()
-                        )
-                    )
-                }
-
-                val userUpdateMap = mutableMapOf<String, Any>(
-                    "referredBy" to safeOwnerUid,
-                    "referredByCode" to code,
-                    "referralChain" to fullChain,
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-
-                if (refereeReward > 0L && !txSnap.exists()) {
-                    val eligible = walletSnap.getLong("eligibleBalance") ?: 0L
-                    val nonCashable = walletSnap.getLong("nonCashableBalance") ?: 0L
-                    val lifetimeEarned = walletSnap.getLong("lifetimeEarned") ?: 0L
-                    val newEligible = if (eligibleFlag) eligible + refereeReward else eligible
-                    val newNonCashable = if (!eligibleFlag) nonCashable + refereeReward else nonCashable
-                    val newTotal = newEligible + newNonCashable
-
-                    tx.update(
-                        walletRef,
-                        mapOf(
-                            "totalBalance" to newTotal,
-                            "eligibleBalance" to newEligible,
-                            "nonCashableBalance" to newNonCashable,
-                            "lifetimeEarned" to lifetimeEarned + refereeReward,
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
-                    )
-                    if (userSnap.exists()) {
-                        val prevEarned = userSnap.getLong("totalBcpEarned") ?: 0L
-                        userUpdateMap["totalBcpEarned"] = prevEarned + refereeReward
-                    }
-                    tx.update(userRef, userUpdateMap)
-                    tx.set(
-                        txRef,
-                        mapOf(
-                            "userId" to uid,
-                            "type" to TransactionType.CREDIT.name,
-                            "source" to TransactionSource.REFERRAL_BONUS.name,
-                            "amount" to refereeReward,
-                            "withdrawableEligible" to eligibleFlag,
-                            "currencyBucket" to "BCP",
-                            "status" to TransactionStatus.COMPLETED.name,
-                            "description" to "Welcome referral bonus (code $code)",
-                            "referenceId" to code,
-                            "idempotencyKey" to txKey,
-                            "balanceAfter" to newTotal,
-                            "createdAt" to FieldValue.serverTimestamp(),
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
-                    )
-                } else {
-                    tx.update(userRef, userUpdateMap)
-                }
-
-                ReferralRecord(
-                    id = uid,
-                    referrerUserId = safeOwnerUid,
-                    referredUserId = uid,
-                    referredUserName = referredUserName,
-                    referralCode = code,
-                    level = 1L,
-                    referrerRewardBcp = level1Reward,
-                    refereeRewardBcp = refereeReward,
-                    withdrawableEligible = eligibleFlag,
-                    status = "PENDING_REFERRER_CLAIM"
-                )
-            }.await()
-            Result.success(record)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: com.google.firebase.firestore.FirebaseFirestoreException) {
-            handleFirestoreError(e, OperationType.WRITE, referralRef.path)
-            if (e.code == com.google.firebase.firestore.FirebaseFirestoreException.Code.PERMISSION_DENIED) {
-                Result.failure(
-                    IllegalStateException(
-                        "Unable to apply this referral code. Self-referrals, circular invites, duplicate claims, or invalid codes are blocked.",
-                        e
+            )
+            val body = resp.body()
+            if (resp.isSuccessful && body?.success == true) {
+                Result.success(
+                    ReferralRecord(
+                        id = uid,
+                        referredUserId = uid,
+                        referredUserName = referredUserName,
+                        referralCode = code,
+                        level = 1L,
+                        refereeRewardBcp = body.rewardBcp,
+                        withdrawableEligible = settings.rewardWithdrawableEligible,
+                        status = "CREDITED"
                     )
                 )
             } else {
-                Result.failure(e)
+                val msg = BackendClientProvider.parseErrorMessage(
+                    resp,
+                    body?.message ?: "Referral rejected."
+                )
+                Result.failure(IllegalStateException(msg))
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, referralRef.path)
-            Result.failure(e)
+            Result.failure(IllegalStateException("Network error applying referral code. Please retry.", e))
         }
     }
 
@@ -475,186 +313,32 @@ class AuthRepository(
 
         if (pendingPayoutDocs.isEmpty() && pendingLegacyRefs.isEmpty()) return Result.success(0L)
 
-        var totalCredited = 0L
+        val backendApi = BackendClientProvider.createOrNull(auth)
+            ?: return Result.failure(
+                IllegalStateException("Reward verification backend is not configured. Please try again later.")
+            )
+
         return try {
-            for (item in pendingPayoutDocs) {
-                val payoutDocId = item.id.ifBlank { "payout_${item.referredUserId}_L${item.level}" }
-                val isCommission = payoutDocId.startsWith("comm_")
-                val payoutRef = db.collection("referral_payouts").document(payoutDocId)
-                val legacyRef = db.collection("referrals").document(item.referredUserId)
-                val walletRef = db.collection("wallets").document(uid)
-                val userRef = db.collection("users").document(uid)
-                val uidSuffix = WalletLedgerPolicy.sanitizeKey(uid)
-                val maxPrefixLen = (100 - uidSuffix.length - 1).coerceAtLeast(10)
-                val idem = if (isCommission) {
-                    val prefix = WalletLedgerPolicy.sanitizeKey("ref_${payoutDocId}").take(maxPrefixLen)
-                    "${prefix}_$uidSuffix"
-                } else {
-                    val prefix = WalletLedgerPolicy.sanitizeKey("ref_L${item.level}_${item.referredUserId}").take(maxPrefixLen)
-                    "${prefix}_$uidSuffix"
-                }
-                val txRef = db.collection("transactions").document(WalletLedgerPolicy.txDocId(idem))
-
-                val credited = db.runTransaction { tx ->
-                    val payoutSnap = tx.get(payoutRef)
-                    val legacySnap = if (!isCommission && item.level == 1L) tx.get(legacyRef) else null
-                    val txSnap = tx.get(txRef)
-                    val walletSnap = tx.get(walletRef)
-                    val userSnap = tx.get(userRef)
-
-                    if (payoutSnap.getString("status") != "PENDING_REFERRER_CLAIM" || txSnap.exists()) {
-                        return@runTransaction 0L
-                    }
-                    val bonus = payoutSnap.getLong("referrerRewardBcp") ?: item.referrerRewardBcp
-                    val withdrawable = payoutSnap.getBoolean("withdrawableEligible") ?: item.withdrawableEligible
-                    val eligible = walletSnap.getLong("eligibleBalance") ?: 0L
-                    val nonCashable = walletSnap.getLong("nonCashableBalance") ?: 0L
-                    val lifetimeEarned = walletSnap.getLong("lifetimeEarned") ?: 0L
-                    val newEligible = if (withdrawable) eligible + bonus else eligible
-                    val newNonCashable = if (!withdrawable) nonCashable + bonus else nonCashable
-                    val newTotal = newEligible + newNonCashable
-
-                    tx.update(payoutRef, mapOf("status" to "CREDITED"))
-                    if (legacySnap != null && legacySnap.exists() && legacySnap.getString("status") == "PENDING_REFERRER_CLAIM") {
-                        tx.update(legacyRef, mapOf("status" to "CREDITED"))
-                    }
-                    if (bonus > 0L) {
-                        tx.update(
-                            walletRef,
-                            mapOf(
-                                "totalBalance" to newTotal,
-                                "eligibleBalance" to newEligible,
-                                "nonCashableBalance" to newNonCashable,
-                                "lifetimeEarned" to lifetimeEarned + bonus,
-                                "updatedAt" to FieldValue.serverTimestamp()
-                            )
-                        )
-                        if (userSnap.exists()) {
-                            val prevCount = userSnap.getLong("referralCount") ?: 0L
-                            val prevEarned = userSnap.getLong("totalBcpEarned") ?: 0L
-                            val updates = mutableMapOf<String, Any>(
-                                "totalBcpEarned" to (prevEarned + bonus),
-                                "updatedAt" to FieldValue.serverTimestamp()
-                            )
-                            if (!isCommission && item.level == 1L) updates["referralCount"] = prevCount + 1L
-                            tx.update(userRef, updates)
-                        }
-                        val txDesc = if (isCommission) {
-                            "Level ${item.level} Commission from ${item.referredUserName.ifBlank { "invitee" }}"
-                        } else {
-                            "Level ${item.level} Referral reward from ${item.referredUserName.ifBlank { "invitee" }}"
-                        }
-                        tx.set(
-                            txRef,
-                            mapOf(
-                                "userId" to uid,
-                                "type" to TransactionType.CREDIT.name,
-                                "source" to TransactionSource.REFERRAL_BONUS.name,
-                                "amount" to bonus,
-                                "withdrawableEligible" to withdrawable,
-                                "currencyBucket" to "BCP",
-                                "status" to TransactionStatus.COMPLETED.name,
-                                "description" to txDesc.take(240),
-                                "referenceId" to item.referredUserId,
-                                "idempotencyKey" to idem,
-                                "balanceAfter" to newTotal,
-                                "createdAt" to FieldValue.serverTimestamp(),
-                                "updatedAt" to FieldValue.serverTimestamp()
-                            )
-                        )
-                    }
-                    bonus
-                }.await()
-                totalCredited += credited
+            val resp = backendApi.claimMultiLevelReferral(
+                IdempotentActionRequest(
+                    idempotencyKey = WalletLedgerPolicy.sanitizeKey("ref_settle_${uid}_${System.currentTimeMillis() / 1000}"),
+                    payload = mapOf("settlePending" to "true")
+                )
+            )
+            val body = resp.body()
+            if (resp.isSuccessful && body?.success == true) {
+                Result.success(body.rewardBcp.coerceAtLeast(0L))
+            } else {
+                val msg = BackendClientProvider.parseErrorMessage(
+                    resp,
+                    body?.message ?: "Failed to claim referral rewards."
+                )
+                Result.failure(IllegalStateException(msg))
             }
-
-            for (item in pendingLegacyRefs) {
-                val referralRef = db.collection("referrals").document(item.referredUserId)
-                val walletRef = db.collection("wallets").document(uid)
-                val userRef = db.collection("users").document(uid)
-                val idem = WalletLedgerPolicy.sanitizeKey("ref_host_${uid}_${item.referredUserId}")
-                val txRef = db.collection("transactions").document(WalletLedgerPolicy.txDocId(idem))
-
-                val credited = db.runTransaction { tx ->
-                    val refSnap = tx.get(referralRef)
-                    val txSnap = tx.get(txRef)
-                    val walletSnap = tx.get(walletRef)
-                    val userSnap = tx.get(userRef)
-
-                    if (refSnap.getString("status") != "PENDING_REFERRER_CLAIM" || txSnap.exists()) {
-                        return@runTransaction 0L
-                    }
-                    val bonus = refSnap.getLong("referrerRewardBcp") ?: item.referrerRewardBcp
-                    val withdrawable = refSnap.getBoolean("withdrawableEligible") ?: item.withdrawableEligible
-                    val eligible = walletSnap.getLong("eligibleBalance") ?: 0L
-                    val nonCashable = walletSnap.getLong("nonCashableBalance") ?: 0L
-                    val lifetimeEarned = walletSnap.getLong("lifetimeEarned") ?: 0L
-                    val newEligible = if (withdrawable) eligible + bonus else eligible
-                    val newNonCashable = if (!withdrawable) nonCashable + bonus else nonCashable
-                    val newTotal = newEligible + newNonCashable
-
-                    tx.update(referralRef, mapOf("status" to "CREDITED"))
-                    if (bonus > 0L) {
-                        tx.update(
-                            walletRef,
-                            mapOf(
-                                "totalBalance" to newTotal,
-                                "eligibleBalance" to newEligible,
-                                "nonCashableBalance" to newNonCashable,
-                                "lifetimeEarned" to lifetimeEarned + bonus,
-                                "updatedAt" to FieldValue.serverTimestamp()
-                            )
-                        )
-                        if (userSnap.exists()) {
-                            val prevCount = userSnap.getLong("referralCount") ?: 0L
-                            val prevEarned = userSnap.getLong("totalBcpEarned") ?: 0L
-                            tx.update(
-                                userRef,
-                                mapOf(
-                                    "referralCount" to prevCount + 1L,
-                                    "totalBcpEarned" to prevEarned + bonus,
-                                    "updatedAt" to FieldValue.serverTimestamp()
-                                )
-                            )
-                        }
-                        tx.set(
-                            txRef,
-                            mapOf(
-                                "userId" to uid,
-                                "type" to TransactionType.CREDIT.name,
-                                "source" to TransactionSource.REFERRAL_BONUS.name,
-                                "amount" to bonus,
-                                "withdrawableEligible" to withdrawable,
-                                "currencyBucket" to "BCP",
-                                "status" to TransactionStatus.COMPLETED.name,
-                                "description" to "Referral reward from ${item.referredUserName.ifBlank { "invitee" }}",
-                                "referenceId" to item.referredUserId,
-                                "idempotencyKey" to idem,
-                                "balanceAfter" to newTotal,
-                                "createdAt" to FieldValue.serverTimestamp(),
-                                "updatedAt" to FieldValue.serverTimestamp()
-                            )
-                        )
-                    } else if (userSnap.exists()) {
-                        val prevCount = userSnap.getLong("referralCount") ?: 0L
-                        tx.update(
-                            userRef,
-                            mapOf(
-                                "referralCount" to prevCount + 1L,
-                                "updatedAt" to FieldValue.serverTimestamp()
-                            )
-                        )
-                    }
-                    bonus
-                }.await()
-                totalCredited += credited
-            }
-            Result.success(totalCredited)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, "referrals")
-            Result.failure(e)
+            Result.failure(IllegalStateException("Network error claiming referral rewards. Please retry.", e))
         }
     }
 

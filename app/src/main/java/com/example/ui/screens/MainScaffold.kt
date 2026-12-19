@@ -181,6 +181,7 @@ fun AuthenticatedAppScaffold(
     val campaigns by mainViewModel.campaigns.collectAsState()
     val withdrawalSettings by mainViewModel.withdrawalSettings.collectAsState()
     val withdrawals by mainViewModel.withdrawals.collectAsState()
+    val todayWithdrawalDaily by mainViewModel.todayWithdrawalDaily.collectAsState()
     val adMobSettings by mainViewModel.adMobSettings.collectAsState()
     val ludoSettings by mainViewModel.ludoSettings.collectAsState()
     val gameContests by mainViewModel.gameContests.collectAsState()
@@ -793,6 +794,8 @@ fun AuthenticatedAppScaffold(
                                                 settings = adMobSettings,
                                                 placementTag = "task_claim",
                                                 isCashRewardPlacement = true,
+                                                submissionId = sub.id,
+                                                verifiedOnly = true,
                                                 onEarnedReward = { network, _, claimId ->
                                                     mainViewModel.claimApprovedTaskReward(
                                                         submission = sub,
@@ -848,6 +851,9 @@ fun AuthenticatedAppScaffold(
                             }
 
                             composable<AppRoute.Wallet> {
+                                LaunchedEffect(Unit) {
+                                    mainViewModel.refreshWithdrawalQuota()
+                                }
                                 WalletWithdrawScreen(
                                     initialShowWithdraw = openWalletInWithdrawMode,
                                     withdrawTrigger = walletWithdrawTrigger,
@@ -856,6 +862,7 @@ fun AuthenticatedAppScaffold(
                                     transactionsState = transactionsState,
                                     withdrawalSettings = withdrawalSettings,
                                     withdrawals = withdrawals,
+                                    todayWithdrawalDaily = todayWithdrawalDaily,
                                     withdrawalsEnabled = appConfig.withdrawalsEnabled,
                                     isSubmittingWithdrawal = "withdraw" in inFlightActions,
                                     onNavigateEarn = {
@@ -927,6 +934,7 @@ fun AuthenticatedAppScaffold(
                                 val room by remember(args.roomId) {
                                     mainViewModel.observeRoom(args.roomId)
                                 }.collectAsState(initial = null)
+                                val winClaimErrors by mainViewModel.onlineWinClaimErrors.collectAsState()
                                 OnlineLudoMatchScreen(
                                     currentUserId = currentUserId,
                                     room = room,
@@ -938,11 +946,16 @@ fun AuthenticatedAppScaffold(
                                     onToggleSound = { mainViewModel.setSoundEffectsEnabled(it) },
                                     onToggleHaptics = { mainViewModel.setHapticsEnabled(it) },
                                     onStartRoom = { r -> mainViewModel.startWaitingRoom(r) },
+                                    onCancelRoom = { r ->
+                                        mainViewModel.cancelWaitingRoom(r) { navController.popBackStack() }
+                                    },
                                     onRollDice = { r -> mainViewModel.rollDiceOnline(r) },
                                     onMoveToken = { r, idx -> mainViewModel.moveTokenOnline(r, idx) },
                                     onClaimWinnerAdBonus = { r, net, claimId ->
                                         mainViewModel.claimOnlineWinnerAdBonus(r, net, claimId)
                                     },
+                                    winClaimError = winClaimErrors[args.roomId],
+                                    onRetryWinClaim = { r -> mainViewModel.retryClaimOnlineLudoWin(r) },
                                     onShowMessage = { msg -> mainViewModel.emitMessage(msg) },
                                     onBack = { navController.popBackStack() }
                                 )

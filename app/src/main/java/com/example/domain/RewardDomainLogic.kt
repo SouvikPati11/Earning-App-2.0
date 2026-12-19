@@ -820,7 +820,7 @@ object WithdrawalPolicy {
 
     /**
      * Enforces daily withdrawal eligibility, global daily count/amount caps,
-     * and optional per-method daily caps. Limit <= 0 means unlimited.
+     * and independent per-method daily caps. Limit <= 0 means unlimited.
      */
     fun checkDailyWithdrawalLimit(
         amountBcp: Long,
@@ -830,30 +830,33 @@ object WithdrawalPolicy {
         globalDailyLimitCount: Int,
         globalDailyLimitBcp: Long,
         methodDailyLimitCount: Int = 0,
-        methodDailyLimitBcp: Long = 0L
+        methodDailyLimitBcp: Long = 0L,
+        methodUsedCountToday: Int = usedCountToday,
+        methodUsedBcpToday: Long = usedBcpToday
     ): Result<Unit> {
         if (!dailyEligibilityEnabled) {
             return Result.failure(IllegalStateException("Daily withdrawals are currently paused by Admin."))
         }
-        val effectiveCountLimit = when {
-            methodDailyLimitCount > 0 && globalDailyLimitCount > 0 -> minOf(methodDailyLimitCount, globalDailyLimitCount)
-            methodDailyLimitCount > 0 -> methodDailyLimitCount
-            else -> globalDailyLimitCount
-        }
-        if (effectiveCountLimit > 0 && usedCountToday >= effectiveCountLimit) {
+        if (globalDailyLimitCount > 0 && usedCountToday >= globalDailyLimitCount) {
             return Result.failure(
-                IllegalStateException("Daily withdrawal limit reached ($usedCountToday/$effectiveCountLimit today). Try again tomorrow.")
+                IllegalStateException("Daily withdrawal limit reached ($usedCountToday/$globalDailyLimitCount today). Try again tomorrow.")
             )
         }
-        val effectiveBcpLimit = when {
-            methodDailyLimitBcp > 0L && globalDailyLimitBcp > 0L -> minOf(methodDailyLimitBcp, globalDailyLimitBcp)
-            methodDailyLimitBcp > 0L -> methodDailyLimitBcp
-            else -> globalDailyLimitBcp
-        }
-        if (effectiveBcpLimit > 0L && (usedBcpToday + amountBcp) > effectiveBcpLimit) {
-            val remaining = (effectiveBcpLimit - usedBcpToday).coerceAtLeast(0L)
+        if (globalDailyLimitBcp > 0L && (usedBcpToday + amountBcp) > globalDailyLimitBcp) {
+            val remaining = (globalDailyLimitBcp - usedBcpToday).coerceAtLeast(0L)
             return Result.failure(
                 IllegalStateException("Daily withdrawal amount cap exceeded ($remaining BCP remaining today).")
+            )
+        }
+        if (methodDailyLimitCount > 0 && methodUsedCountToday >= methodDailyLimitCount) {
+            return Result.failure(
+                IllegalStateException("Daily method limit reached ($methodUsedCountToday/$methodDailyLimitCount today). Try again tomorrow.")
+            )
+        }
+        if (methodDailyLimitBcp > 0L && (methodUsedBcpToday + amountBcp) > methodDailyLimitBcp) {
+            val remaining = (methodDailyLimitBcp - methodUsedBcpToday).coerceAtLeast(0L)
+            return Result.failure(
+                IllegalStateException("Daily method amount cap exceeded ($remaining BCP remaining today).")
             )
         }
         return Result.success(Unit)

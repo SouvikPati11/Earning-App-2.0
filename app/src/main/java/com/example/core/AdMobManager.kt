@@ -78,6 +78,7 @@ class AdMobManager(
         val resolvedUnitId: String,
         val placementTag: String,
         val useTestIds: Boolean,
+        val customClaimData: String? = null,
         val onEarnedReward: (resolvedUnitId: String, claimId: String) -> Unit,
         val onDismissedWithoutReward: () -> Unit,
         val onFailedToShow: (String) -> Unit
@@ -280,6 +281,7 @@ class AdMobManager(
             resolvedUnitId = pending.resolvedUnitId,
             placementTag = pending.placementTag,
             useTestIds = pending.useTestIds,
+            customClaimData = pending.customClaimData,
             onEarnedReward = pending.onEarnedReward,
             onDismissedWithoutReward = pending.onDismissedWithoutReward,
             onFailedToShow = pending.onFailedToShow
@@ -301,6 +303,7 @@ class AdMobManager(
         configuredUnitId: String,
         useTestIds: Boolean = false,
         placementTag: String = "watch_ad",
+        customClaimData: String? = null,
         onEarnedReward: (resolvedUnitId: String, claimId: String) -> Unit,
         onDismissedWithoutReward: () -> Unit,
         onFailedToShow: (String) -> Unit
@@ -326,6 +329,7 @@ class AdMobManager(
                     resolvedUnitId = resolvedUnitId,
                     placementTag = placementTag,
                     useTestIds = useTestIds,
+                    customClaimData = customClaimData,
                     onEarnedReward = onEarnedReward,
                     onDismissedWithoutReward = onDismissedWithoutReward,
                     onFailedToShow = onFailedToShow
@@ -350,6 +354,7 @@ class AdMobManager(
                 resolvedUnitId = resolvedUnitId,
                 placementTag = placementTag,
                 useTestIds = useTestIds,
+                customClaimData = customClaimData,
                 onEarnedReward = onEarnedReward,
                 onDismissedWithoutReward = onDismissedWithoutReward,
                 onFailedToShow = onFailedToShow
@@ -383,6 +388,7 @@ class AdMobManager(
         resolvedUnitId: String,
         placementTag: String = "watch_ad",
         useTestIds: Boolean,
+        customClaimData: String? = null,
         onEarnedReward: (resolvedUnitId: String, claimId: String) -> Unit,
         onDismissedWithoutReward: () -> Unit,
         onFailedToShow: (String) -> Unit
@@ -393,7 +399,8 @@ class AdMobManager(
         }
         rewardedAd = null
         val dateKey = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
-        val claimId = "ad_${userId}_${dateKey}_${UUID.randomUUID().toString().replace("-", "").take(12)}"
+        val claimId = customClaimData?.trim()?.takeIf { it.isNotEmpty() }
+            ?: "ad_${userId}_${dateKey}_${UUID.randomUUID().toString().replace("-", "").take(12)}"
 
         val ssvOptions = ServerSideVerificationOptions.Builder()
             .setUserId(userId)

@@ -190,7 +190,7 @@ class MetaAudienceNetworkAdapter(
                             network = AdNetworkType.META.name,
                             format = AdFormatType.REWARDED.name,
                             placementKey = placementTag,
-                            isTestMode = BuildConfig.DEBUG
+                            isTestMode = BuildConfig.DEBUG || testMode
                         )
                     }
 

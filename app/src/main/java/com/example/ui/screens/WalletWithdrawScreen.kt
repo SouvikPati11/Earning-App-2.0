@@ -122,6 +122,7 @@ fun WalletWithdrawScreen(
     transactionsState: UiState<List<WalletTransaction>>,
     withdrawalSettings: WithdrawalSettingsPayload,
     withdrawals: List<WithdrawalRequest>,
+    todayWithdrawalDaily: com.example.data.repository.WithdrawalDailyUsage = com.example.data.repository.WithdrawalDailyUsage(),
     withdrawalsEnabled: Boolean = true,
     isSubmittingWithdrawal: Boolean = false,
     onNavigateEarn: () -> Unit,
@@ -408,17 +409,21 @@ fun WalletWithdrawScreen(
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier.weight(1f)
                         ) {
+                            val globalLimit = withdrawalSettings.dailyWithdrawalLimitCount
+                            val usedToday = todayWithdrawalDaily.count
+                            val remainingToday = if (globalLimit > 0) (globalLimit - usedToday).coerceAtLeast(0) else -1
                             Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
                                 Text(
-                                    text = "Requests Logged",
+                                    text = "Daily Left (UTC)",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                                 Text(
-                                    text = "${withdrawals.size} Total",
+                                    text = if (globalLimit <= 0) "Unlimited" else "$remainingToday / $globalLimit",
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onSurface
+                                    color = if (globalLimit > 0 && remainingToday == 0) CoralDanger else MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.testTag("wallet_daily_withdrawal_remaining")
                                 )
                             }
                         }
@@ -431,6 +436,7 @@ fun WalletWithdrawScreen(
                     WithdrawalRequestForm(
                         totalBalance = wallet.totalBalance,
                         withdrawalSettings = withdrawalSettings,
+                        todayWithdrawalDaily = todayWithdrawalDaily,
                         withdrawalsEnabled = withdrawalsEnabled,
                         isSubmitting = isSubmittingWithdrawal,
                         onRequestWithdrawal = { rule, amt, details, onDone ->
@@ -471,6 +477,7 @@ fun WalletWithdrawScreen(
 private fun WithdrawalRequestForm(
     totalBalance: Long,
     withdrawalSettings: WithdrawalSettingsPayload,
+    todayWithdrawalDaily: com.example.data.repository.WithdrawalDailyUsage,
     withdrawalsEnabled: Boolean,
     isSubmitting: Boolean,
     onRequestWithdrawal: (PaymentMethodRule, Long, String, () -> Unit) -> Unit
@@ -811,7 +818,13 @@ private fun WithdrawalRequestForm(
                     LimitStatColumn("Min", "${formatBcp(effectiveMinBcp)} pts")
                     LimitStatColumn("Max", "${formatBcp(effectiveMaxBcp)} pts")
                     LimitStatColumn("Fee", selectedFeeSummary)
-                    LimitStatColumn("Speed", processingTime)
+                    if (selectedMethod.dailyLimitCount > 0) {
+                        val methodUsed = todayWithdrawalDaily.methodCounts[selectedMethod.method.uppercase()] ?: 0
+                        val methodRem = (selectedMethod.dailyLimitCount - methodUsed).coerceAtLeast(0)
+                        LimitStatColumn("Left", "$methodRem/${selectedMethod.dailyLimitCount}")
+                    } else {
+                        LimitStatColumn("Speed", processingTime)
+                    }
                 }
             }
 

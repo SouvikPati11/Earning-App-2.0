@@ -1,12 +1,15 @@
 package com.example.data.remote
 
 import com.example.BuildConfig
+import com.google.android.gms.tasks.Tasks
+import com.google.firebase.appcheck.FirebaseAppCheck
 import com.google.firebase.auth.FirebaseAuth
 import com.squareup.moshi.JsonClass
 import kotlinx.coroutines.tasks.await
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.logging.HttpLoggingInterceptor
+import org.json.JSONObject
 import retrofit2.Response
 import retrofit2.Retrofit
 import retrofit2.converter.moshi.MoshiConverterFactory
@@ -41,6 +44,26 @@ data class ServerTimeResponse(
 )
 
 @JsonClass(generateAdapter = true)
+data class TaskClaimRequest(
+    val submissionId: String,
+    val adNetwork: String,
+    val verifiedAdClaimId: String,
+    val ssvTransactionId: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class TaskClaimResponse(
+    val success: Boolean,
+    val alreadyClaimed: Boolean = false,
+    val rewardBcp: Long = 0L,
+    val newBalance: Long = 0L,
+    val claimTransactionId: String = "",
+    val verifiedSsvTransactionId: String = "",
+    val code: String = "",
+    val message: String = ""
+)
+
+@JsonClass(generateAdapter = true)
 data class TrustedWithdrawalRequest(
     val method: String,
     val amountBcp: Long,
@@ -49,12 +72,93 @@ data class TrustedWithdrawalRequest(
 )
 
 @JsonClass(generateAdapter = true)
+data class CancelWithdrawalRequest(
+    val withdrawalId: String
+)
+
+@JsonClass(generateAdapter = true)
+data class TrustedWithdrawalResponse(
+    val success: Boolean,
+    val withdrawalId: String = "",
+    val method: String = "",
+    val amountBcp: Long = 0L,
+    val feeBcp: Long = 0L,
+    val netBcp: Long = 0L,
+    val exchangeRateAtRequest: Double = 0.0,
+    val currencyCode: String = "",
+    val estimatedPayoutAmount: Double = 0.0,
+    val amountFromEligible: Long = 0L,
+    val amountFromNonCashable: Long = 0L,
+    val eligibleBalanceBefore: Long = 0L,
+    val nonCashableBalanceBefore: Long = 0L,
+    val newBalance: Long = 0L,
+    val status: String = "",
+    val idempotencyKey: String = "",
+    val utcDateKey: String = "",
+    val quotaRestored: Boolean = false,
+    val serverTimeMillis: Long = 0L,
+    val message: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class WithdrawalQuotaResponse(
+    val success: Boolean,
+    val utcDateKey: String = "",
+    val serverTimeMillis: Long = 0L,
+    val dailyEligibilityEnabled: Boolean = true,
+    val globalLimitCount: Int = 1,
+    val globalUsedCount: Int = 0,
+    val globalRemainingCount: Int = -1,
+    val globalLimitBcp: Long = 0L,
+    val globalUsedBcp: Long = 0L,
+    val methodCounts: Map<String, Int> = emptyMap(),
+    val methodBcp: Map<String, Long> = emptyMap(),
+    val countingPolicy: String = ""
+)
+
+@JsonClass(generateAdapter = true)
 data class TrustedNotificationRequest(
     val targetUserId: String,
     val title: String,
     val body: String,
     val category: String,
-    val deepLinkRoute: String = ""
+    val deepLinkRoute: String = "",
+    val eventId: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class CreateLudoRoomRequest(
+    val displayName: String,
+    val mode: String,
+    val visibility: String,
+    val freePlay: Boolean,
+    val contestId: String = "",
+    val idempotencyKey: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class JoinLudoRoomRequest(
+    val roomId: String,
+    val displayName: String
+)
+
+@JsonClass(generateAdapter = true)
+data class CancelLudoRoomRequest(
+    val roomId: String
+)
+
+@JsonClass(generateAdapter = true)
+data class LudoRoomActionResponse(
+    val success: Boolean,
+    val roomId: String = "",
+    val roomCode: String = "",
+    val status: String = "",
+    val newBalance: Long = 0L,
+    val entryFeeBcp: Long = 0L,
+    val rewardBcp: Long = 0L,
+    val refundedCount: Int = 0,
+    val serverTimeMillis: Long = 0L,
+    val message: String = ""
 )
 
 interface CloudflareBackendApi {
@@ -76,11 +180,50 @@ interface CloudflareBackendApi {
     @POST("api/rewards/winner-ad-bonus")
     suspend fun claimWinnerAdBonus(@Body body: IdempotentActionRequest): Response<TrustedRewardResponse>
 
+    @POST("api/rewards/minigame")
+    suspend fun claimMiniGameReward(@Body body: IdempotentActionRequest): Response<TrustedRewardResponse>
+
+    @POST("api/rewards/quiz")
+    suspend fun claimQuizQuestionReward(@Body body: IdempotentActionRequest): Response<TrustedRewardResponse>
+
+    @POST("api/tasks/submit-auto")
+    suspend fun submitAutoTask(@Body body: IdempotentActionRequest): Response<TrustedRewardResponse>
+
+    @POST("api/tasks/claim")
+    suspend fun claimApprovedTaskReward(@Body body: TaskClaimRequest): Response<TaskClaimResponse>
+
+    @POST("api/ludo/local-win")
+    suspend fun claimLocalBotWin(@Body body: IdempotentActionRequest): Response<TrustedRewardResponse>
+
+    @POST("api/ludo/contest-entry")
+    suspend fun settleContestEntryFee(@Body body: IdempotentActionRequest): Response<TrustedRewardResponse>
+
+    @POST("api/ludo/create-room")
+    suspend fun createLudoRoom(@Body body: CreateLudoRoomRequest): Response<LudoRoomActionResponse>
+
+    @POST("api/ludo/join-room")
+    suspend fun joinLudoRoom(@Body body: JoinLudoRoomRequest): Response<LudoRoomActionResponse>
+
+    @POST("api/ludo/cancel-room")
+    suspend fun cancelLudoRoom(@Body body: CancelLudoRoomRequest): Response<LudoRoomActionResponse>
+
+    @POST("api/ludo/online-win")
+    suspend fun claimOnlineLudoWin(@Body body: IdempotentActionRequest): Response<TrustedRewardResponse>
+
+    @POST("api/referrals/apply")
+    suspend fun applyReferralCode(@Body body: IdempotentActionRequest): Response<TrustedRewardResponse>
+
     @POST("api/referrals/claim")
     suspend fun claimMultiLevelReferral(@Body body: IdempotentActionRequest): Response<TrustedRewardResponse>
 
     @POST("api/withdrawals/request")
-    suspend fun requestWithdrawal(@Body body: TrustedWithdrawalRequest): Response<TrustedRewardResponse>
+    suspend fun requestWithdrawal(@Body body: TrustedWithdrawalRequest): Response<TrustedWithdrawalResponse>
+
+    @POST("api/withdrawals/cancel")
+    suspend fun cancelWithdrawal(@Body body: CancelWithdrawalRequest): Response<TrustedWithdrawalResponse>
+
+    @GET("api/withdrawals/quota")
+    suspend fun getWithdrawalQuota(): Response<WithdrawalQuotaResponse>
 
     @POST("api/admin/notify")
     suspend fun sendAdminPush(@Body body: TrustedNotificationRequest): Response<TrustedRewardResponse>
@@ -88,6 +231,20 @@ interface CloudflareBackendApi {
 
 object BackendClientProvider {
     fun isConfigured(): Boolean = BuildConfig.BACKEND_BASE_URL.isNotBlank()
+
+    fun parseErrorMessage(response: Response<*>, fallback: String): String {
+        return try {
+            val raw = response.errorBody()?.string().orEmpty()
+            if (raw.isNotBlank()) {
+                val parsed = JSONObject(raw).optString("message").trim()
+                if (parsed.isNotEmpty()) parsed else fallback
+            } else {
+                fallback
+            }
+        } catch (_: Exception) {
+            fallback
+        }
+    }
 
     fun createOrNull(auth: FirebaseAuth): CloudflareBackendApi? {
         val baseUrl = BuildConfig.BACKEND_BASE_URL.trim()
@@ -99,17 +256,24 @@ object BackendClientProvider {
             val token = try {
                 val user = auth.currentUser
                 if (user != null) {
-                    com.google.android.gms.tasks.Tasks.await(user.getIdToken(false)).token
+                    Tasks.await(user.getIdToken(false)).token
                 } else null
             } catch (_: Exception) {
                 null
             }
-            val req = if (!token.isNullOrBlank()) {
-                original.newBuilder()
-                    .header("Authorization", "Bearer $token")
-                    .build()
-            } else original
-            chain.proceed(req)
+            val appCheckToken = try {
+                Tasks.await(FirebaseAppCheck.getInstance().getAppCheckToken(false)).token
+            } catch (_: Exception) {
+                null
+            }
+            val builder = original.newBuilder()
+            if (!token.isNullOrBlank()) {
+                builder.header("Authorization", "Bearer $token")
+            }
+            if (!appCheckToken.isNullOrBlank()) {
+                builder.header("X-Firebase-AppCheck", appCheckToken)
+            }
+            chain.proceed(builder.build())
         }
 
         val logging = HttpLoggingInterceptor().apply {

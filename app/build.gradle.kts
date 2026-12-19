@@ -10,28 +10,52 @@ plugins {
 }
 
 fun resolveBackendBaseUrl(): String {
-  val fromEnv = providers.environmentVariable("BACKEND_BASE_URL").orNull?.trim().orEmpty()
-  if (fromEnv.isNotEmpty()) return fromEnv
+  val resolved = run {
+    val fromEnv = providers.environmentVariable("BACKEND_BASE_URL").orNull?.trim().orEmpty()
+    if (fromEnv.isNotEmpty()) return@run fromEnv
 
-  val fromProp = providers.gradleProperty("BACKEND_BASE_URL").orNull?.trim().orEmpty()
-  if (fromProp.isNotEmpty()) return fromProp
+    val fromProp = providers.gradleProperty("BACKEND_BASE_URL").orNull?.trim().orEmpty()
+    if (fromProp.isNotEmpty()) return@run fromProp
 
-  val dotEnvFile = rootProject.layout.projectDirectory.file(".env").asFile
-  if (dotEnvFile.exists()) {
-    dotEnvFile.readLines().forEach { line ->
-      val trimmed = line.trim()
-      if (trimmed.isNotEmpty() && !trimmed.startsWith("#")) {
-        val idx = trimmed.indexOf('=')
-        if (idx > 0 && trimmed.substring(0, idx).trim() == "BACKEND_BASE_URL") {
-          return trimmed.substring(idx + 1).trim()
-            .removeSurrounding("\"")
-            .removeSurrounding("'")
-            .trim()
+    val dotEnvFile = rootProject.layout.projectDirectory.file(".env").asFile
+    if (dotEnvFile.exists()) {
+      dotEnvFile.readLines().forEach { line ->
+        val trimmed = line.trim()
+        if (trimmed.isNotEmpty() && !trimmed.startsWith("#")) {
+          val idx = trimmed.indexOf('=')
+          if (idx > 0 && trimmed.substring(0, idx).trim() == "BACKEND_BASE_URL") {
+            return@run trimmed.substring(idx + 1).trim()
+              .removeSurrounding("\"")
+              .removeSurrounding("'")
+              .trim()
+          }
         }
       }
     }
+    ""
   }
-  return ""
+  val isReleasePackageTask = gradle.startParameter.taskNames.any { task ->
+    val lower = task.lowercase()
+    lower.contains("assemblerelease") ||
+      lower.contains("bundlerelease") ||
+      lower.contains("packagerelease") ||
+      lower.contains("signrelease") ||
+      lower.contains("publishrelease")
+  }
+  if (isReleasePackageTask) {
+    if (resolved.isEmpty()) {
+      throw GradleException(
+        "Production release build blocked: BACKEND_BASE_URL is missing or empty. " +
+          "Set your production HTTPS Cloudflare Worker URL before building a Release APK/AAB."
+      )
+    }
+    if (!resolved.startsWith("https://", ignoreCase = true)) {
+      throw GradleException(
+        "Production release build blocked: BACKEND_BASE_URL must use HTTPS for release builds."
+      )
+    }
+  }
+  return resolved
 }
 
 fun resolveAdMobAppId(): String {
@@ -228,7 +252,7 @@ dependencies {
   implementation(libs.androidx.credentials.play.services)
   implementation(libs.googleid)
   implementation(libs.firebase.appcheck.playintegrity)
-  implementation(libs.firebase.appcheck.debug)
+  debugImplementation(libs.firebase.appcheck.debug)
   implementation(libs.play.services.ads)
   implementation(libs.unity.ads)
   implementation(libs.meta.audience.network)

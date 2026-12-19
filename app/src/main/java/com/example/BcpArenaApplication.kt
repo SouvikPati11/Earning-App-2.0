@@ -20,8 +20,6 @@ import com.facebook.ads.AudienceNetworkAds
 import com.google.android.gms.ads.MobileAds
 import com.google.firebase.FirebaseApp
 import com.google.firebase.appcheck.FirebaseAppCheck
-import com.google.firebase.appcheck.debug.DebugAppCheckProviderFactory
-import com.google.firebase.appcheck.playintegrity.PlayIntegrityAppCheckProviderFactory
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.CoroutineScope
@@ -76,7 +74,7 @@ class BcpArenaApplication : Application(), Application.ActivityLifecycleCallback
                 format = format.name,
                 placementKey = placement,
                 failureReason = errMsg,
-                isTestMode = BuildConfig.DEBUG
+                isTestMode = BuildConfig.DEBUG || appOpenAdManager.latestSettings.admobTestMode
             )
         }
         registerActivityLifecycleCallbacks(this)
@@ -101,11 +99,7 @@ class BcpArenaApplication : Application(), Application.ActivityLifecycleCallback
         try {
             FirebaseApp.initializeApp(this)
             val appCheck = FirebaseAppCheck.getInstance()
-            if (BuildConfig.DEBUG) {
-                appCheck.installAppCheckProviderFactory(DebugAppCheckProviderFactory.getInstance())
-            } else {
-                appCheck.installAppCheckProviderFactory(PlayIntegrityAppCheckProviderFactory.getInstance())
-            }
+            AppCheckInstaller.install(appCheck)
         } catch (e: Exception) {
             Log.w(TAG, "Firebase/AppCheck initialization skipped or deferred: ${e.message}")
         }
