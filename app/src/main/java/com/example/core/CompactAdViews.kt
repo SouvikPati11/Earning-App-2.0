@@ -84,9 +84,33 @@ fun ArenaCompactAdSlot(
     userRemoveAdsUnlocked: Boolean = false,
     modifier: Modifier = Modifier
 ) {
-    val candidates = remember(settings, placementKey, userRemoveAdsUnlocked) {
+    val normalizedKey = AdMobSettingsPayload.normalizePlacementKey(placementKey)
+    val candidates = remember(
+        normalizedKey,
+        settings.adsEnabled,
+        settings.bannerEnabled,
+        settings.homeBannerEnabled,
+        settings.earnBannerEnabled,
+        settings.admobEnabled,
+        settings.admobTestMode,
+        settings.bannerUnitId,
+        settings.admobNativeUnitId,
+        settings.unityEnabled,
+        settings.unityTestMode,
+        settings.unityGameId,
+        settings.unityBannerPlacement,
+        settings.metaEnabled,
+        settings.metaTestMode,
+        settings.metaPlacementBanner,
+        settings.metaPlacementNative,
+        settings.metaPlacementNativeBanner,
+        settings.fallbackEnabled,
+        settings.priorityOrder,
+        settings.placementConfigs[normalizedKey],
+        userRemoveAdsUnlocked
+    ) {
         AdsWaterfallPolicy.resolvePlacementCandidates(
-            placementKey = placementKey,
+            placementKey = normalizedKey,
             settings = settings,
             formatOverride = null,
             isCashRewardPlacement = false,
@@ -102,11 +126,15 @@ fun ArenaCompactAdSlot(
     val activity = remember(context) { context.findActivity() }
     val lifecycleOwner = LocalLifecycleOwner.current
 
-    var attemptIndex by remember(placementKey, candidates) { mutableIntStateOf(0) }
+    val candidateListKey = remember(normalizedKey, candidates) {
+        candidates.joinToString("|") { "${it.network.name}:${it.format.name}:${it.unitId}:${it.useTestMode}" }
+    }
+    var attemptIndex by remember(candidateListKey) { mutableIntStateOf(0) }
     val candidate = candidates.getOrNull(attemptIndex) ?: return
+    val stableSlotKey = "$normalizedKey|${candidate.network.name}|${candidate.format.name}|${candidate.unitId}|${candidate.useTestMode}"
 
-    var adLoaded by remember(placementKey, candidate) { mutableStateOf(false) }
-    var adFailed by remember(placementKey, candidate) { mutableStateOf(false) }
+    var adLoaded by remember(stableSlotKey) { mutableStateOf(false) }
+    var adFailed by remember(stableSlotKey) { mutableStateOf(false) }
 
     val advanceOrCollapse: () -> Unit = {
         if (attemptIndex + 1 < candidates.size) {
@@ -141,20 +169,20 @@ fun ArenaCompactAdSlot(
             ),
         contentAlignment = Alignment.Center
     ) {
-        val widthDp = maxWidth.value.toInt().coerceAtLeast(320)
-        val hostContainer = remember(placementKey, candidate, widthDp) {
+        val widthDp = AdIdSafetyPolicy.bucketWidthDp(maxWidth.value.toInt())
+        val hostContainer = remember(stableSlotKey, widthDp) {
             FrameLayout(context).apply {
                 clipToPadding = true
                 clipChildren = true
             }
         }
 
-        var activeAdMobView by remember(placementKey, candidate, widthDp) { mutableStateOf<AdView?>(null) }
-        var activeAdMobNative by remember(placementKey, candidate) { mutableStateOf<AdMobNativeAd?>(null) }
-        var activeUnityView by remember(placementKey, candidate) { mutableStateOf<BannerView?>(null) }
-        var activeMetaView by remember(placementKey, candidate) { mutableStateOf<com.facebook.ads.AdView?>(null) }
-        var activeMetaNative by remember(placementKey, candidate) { mutableStateOf<MetaNativeAd?>(null) }
-        var activeMetaNativeBanner by remember(placementKey, candidate) { mutableStateOf<MetaNativeBannerAd?>(null) }
+        var activeAdMobView by remember(stableSlotKey, widthDp) { mutableStateOf<AdView?>(null) }
+        var activeAdMobNative by remember(stableSlotKey) { mutableStateOf<AdMobNativeAd?>(null) }
+        var activeUnityView by remember(stableSlotKey) { mutableStateOf<BannerView?>(null) }
+        var activeMetaView by remember(stableSlotKey) { mutableStateOf<com.facebook.ads.AdView?>(null) }
+        var activeMetaNative by remember(stableSlotKey) { mutableStateOf<MetaNativeAd?>(null) }
+        var activeMetaNativeBanner by remember(stableSlotKey) { mutableStateOf<MetaNativeBannerAd?>(null) }
 
         DisposableEffect(lifecycleOwner, activeAdMobView) {
             val observer = LifecycleEventObserver { _, event ->
@@ -168,7 +196,7 @@ fun ArenaCompactAdSlot(
             onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
         }
 
-        DisposableEffect(placementKey, candidate, widthDp, settings.unityGameId) {
+        DisposableEffect(stableSlotKey, widthDp, settings.unityGameId) {
             adLoaded = false
             adFailed = false
             var disposed = false
@@ -183,7 +211,10 @@ fun ArenaCompactAdSlot(
                                 candidate.unitId,
                                 candidate.useTestMode
                             )
-                            if (unitId.isBlank()) {
+                            val slotKey = AdLoadCoordinator.slotKey(AdNetworkType.ADMOB, candidate.format, "$normalizedKey:$unitId")
+                            if (unitId.isBlank() ||
+                                unifiedAdsManager.coordinator.canStartLoad(slotKey, AdLoadCoordinator.DEFAULT_MIN_RELOAD_MS, maxAutoRetries = 3) != LoadGateDecision.Allowed
+                            ) {
                                 advanceOrCollapse()
                             } else {
                                 val size = if (isMrec) {
@@ -191,6 +222,10 @@ fun ArenaCompactAdSlot(
                                 } else {
                                     AdSize.getCurrentOrientationAnchoredAdaptiveBannerAdSize(context, widthDp)
                                 }
+                                unifiedAdsManager.coordinator.onLoadStarted(slotKey)
+                                unifiedAdsManager.adMobManager.reportSlotStatus(
+                                    candidate.format, normalizedKey, AdRuntimeStatus.LOADING, testMode = candidate.useTestMode
+                                )
                                 unifiedAdsManager.recordAnalytics(
                                     AdNetworkType.ADMOB, candidate.format, placementKey,
                                     AdAnalyticsEventType.REQUEST, unitId
@@ -201,6 +236,10 @@ fun ArenaCompactAdSlot(
                                     adListener = object : AdListener() {
                                         override fun onAdLoaded() {
                                             if (disposed) return
+                                            unifiedAdsManager.coordinator.onLoadSucceeded(slotKey)
+                                            unifiedAdsManager.adMobManager.reportSlotStatus(
+                                                candidate.format, normalizedKey, AdRuntimeStatus.LOADED, testMode = candidate.useTestMode
+                                            )
                                             adLoaded = true
                                             adFailed = false
                                             unifiedAdsManager.recordAnalytics(
@@ -211,6 +250,9 @@ fun ArenaCompactAdSlot(
 
                                         override fun onAdImpression() {
                                             if (disposed) return
+                                            unifiedAdsManager.adMobManager.reportSlotStatus(
+                                                candidate.format, normalizedKey, AdRuntimeStatus.SHOWING, testMode = candidate.useTestMode
+                                            )
                                             unifiedAdsManager.recordAnalytics(
                                                 AdNetworkType.ADMOB, candidate.format, placementKey,
                                                 AdAnalyticsEventType.IMPRESSION, unitId
@@ -219,6 +261,13 @@ fun ArenaCompactAdSlot(
 
                                         override fun onAdFailedToLoad(error: LoadAdError) {
                                             if (disposed) return
+                                            val isNoFill = AdLoadCoordinator.isAdMobNoFill(error.code)
+                                            unifiedAdsManager.coordinator.onLoadFailed(slotKey, error.code.toString(), error.message, isNoFill = isNoFill)
+                                            unifiedAdsManager.adMobManager.reportSlotStatus(
+                                                candidate.format, normalizedKey,
+                                                if (isNoFill) AdRuntimeStatus.NO_FILL else AdRuntimeStatus.FAILED,
+                                                error.code.toString(), error.message, candidate.useTestMode
+                                            )
                                             unifiedAdsManager.recordAnalytics(
                                                 AdNetworkType.ADMOB, candidate.format, placementKey,
                                                 AdAnalyticsEventType.FAILURE, unitId,
@@ -241,7 +290,9 @@ fun ArenaCompactAdSlot(
                                 hostContainer.post {
                                     if (!disposed) {
                                         adView.loadAd(AdRequest.Builder().build())
-                                        adView.resume()
+                                        if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                                            adView.resume()
+                                        }
                                     }
                                 }
                             }
@@ -249,8 +300,12 @@ fun ArenaCompactAdSlot(
 
                         AdNetworkType.UNITY -> {
                             val unityGameId = settings.unityGameId.trim().ifBlank { UnifiedAdsManager.DEFAULT_UNITY_GAME_ID }
-                            val unityPlacement = candidate.unitId.trim().ifBlank { UnifiedAdsManager.DEFAULT_UNITY_BANNER_PLACEMENT }
-                            if (activity == null || unifiedAdsManager.hasUnityModeConflict(unityGameId, candidate.useTestMode)) {
+                            val unityPlacement = candidate.unitId.trim()
+                            val slotKey = AdLoadCoordinator.slotKey(AdNetworkType.UNITY, candidate.format, "$normalizedKey:$unityPlacement")
+                            if (activity == null || unityPlacement.isBlank() ||
+                                unifiedAdsManager.hasUnityModeConflict(unityGameId, candidate.useTestMode) ||
+                                unifiedAdsManager.coordinator.canStartLoad(slotKey, AdLoadCoordinator.DEFAULT_MIN_RELOAD_MS, maxAutoRetries = 3) != LoadGateDecision.Allowed
+                            ) {
                                 advanceOrCollapse()
                             } else {
                                 val bannerSize = if (isMrec) UnityBannerSize(300, 250) else UnityBannerSize(320, 50)
@@ -261,6 +316,8 @@ fun ArenaCompactAdSlot(
                                         if (disposed) return@ensureUnityInitialized
                                         activity.runOnUiThread {
                                             if (disposed) return@runOnUiThread
+                                            unifiedAdsManager.coordinator.onLoadStarted(slotKey)
+                                            unifiedAdsManager.updateUnityStatus(AdRuntimeStatus.LOADING, candidate.format, normalizedKey, testMode = candidate.useTestMode)
                                             unifiedAdsManager.recordAnalytics(
                                                 AdNetworkType.UNITY, candidate.format, placementKey,
                                                 AdAnalyticsEventType.REQUEST, unityPlacement
@@ -270,6 +327,8 @@ fun ArenaCompactAdSlot(
                                                     override fun onBannerLoaded(view: BannerView) {
                                                         activity.runOnUiThread {
                                                             if (!disposed) {
+                                                                unifiedAdsManager.coordinator.onLoadSucceeded(slotKey)
+                                                                unifiedAdsManager.updateUnityStatus(AdRuntimeStatus.LOADED, candidate.format, normalizedKey, testMode = candidate.useTestMode)
                                                                 adLoaded = true
                                                                 adFailed = false
                                                                 unifiedAdsManager.recordAnalytics(
@@ -281,10 +340,13 @@ fun ArenaCompactAdSlot(
                                                     }
 
                                                     override fun onBannerShown(view: BannerView) {
-                                                        unifiedAdsManager.recordAnalytics(
-                                                            AdNetworkType.UNITY, candidate.format, placementKey,
-                                                            AdAnalyticsEventType.IMPRESSION, unityPlacement
-                                                        )
+                                                        activity.runOnUiThread {
+                                                            unifiedAdsManager.updateUnityStatus(AdRuntimeStatus.SHOWING, candidate.format, normalizedKey, testMode = candidate.useTestMode)
+                                                            unifiedAdsManager.recordAnalytics(
+                                                                AdNetworkType.UNITY, candidate.format, placementKey,
+                                                                AdAnalyticsEventType.IMPRESSION, unityPlacement
+                                                            )
+                                                        }
                                                     }
 
                                                     override fun onBannerClick(view: BannerView) {}
@@ -292,10 +354,23 @@ fun ArenaCompactAdSlot(
                                                     override fun onBannerFailedToLoad(view: BannerView, errorInfo: BannerErrorInfo) {
                                                         activity.runOnUiThread {
                                                             if (!disposed) {
+                                                                val code = errorInfo.errorCode.name
+                                                                val msg = errorInfo.errorMessage.orEmpty()
+                                                                val isNoFill = AdLoadCoordinator.isUnityNoFill(code, msg)
+                                                                unifiedAdsManager.coordinator.onLoadFailed(slotKey, code, msg, isNoFill = isNoFill)
+                                                                unifiedAdsManager.updateUnityStatus(
+                                                                    status = if (isNoFill) AdRuntimeStatus.NO_FILL else AdRuntimeStatus.FAILED,
+                                                                    format = candidate.format,
+                                                                    placement = normalizedKey,
+                                                                    errorCode = code,
+                                                                    errorMessage = msg,
+                                                                    testMode = candidate.useTestMode,
+                                                                    nextRetryAtMillis = unifiedAdsManager.coordinator.nextAllowedLoadAtMs(slotKey)
+                                                                )
                                                                 unifiedAdsManager.recordAnalytics(
                                                                     AdNetworkType.UNITY, candidate.format, placementKey,
                                                                     AdAnalyticsEventType.FAILURE, unityPlacement,
-                                                                    errorInfo.errorCode.name, errorInfo.errorMessage
+                                                                    code, msg
                                                                 )
                                                                 advanceOrCollapse()
                                                             }

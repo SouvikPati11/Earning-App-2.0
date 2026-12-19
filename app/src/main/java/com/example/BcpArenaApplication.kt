@@ -6,39 +6,45 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
+import com.example.core.AdLoadCoordinator
 import com.example.core.AdMobConfigHelper
+import com.example.core.AdMobManager
 import com.example.core.AnalyticsManager
 import com.example.core.AppOpenAdManager
 import com.example.core.PreferencesManager
+import com.example.core.UnifiedAdsManager
 import com.example.data.model.AdAnalyticsEventType
 import com.example.data.model.AdMobAppIdValidator
 import com.example.data.repository.AdAnalyticsRepository
 import com.example.notifications.NotificationPolicy
-import com.facebook.ads.AdSettings
-import com.facebook.ads.AudienceNetworkAds
 import com.google.android.gms.ads.MobileAds
+import com.google.android.gms.ads.RequestConfiguration
 import com.google.firebase.FirebaseApp
 import com.google.firebase.appcheck.FirebaseAppCheck
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.launch
 import java.lang.ref.WeakReference
+import java.util.concurrent.atomic.AtomicBoolean
 
 class BcpArenaApplication : Application(), Application.ActivityLifecycleCallbacks {
-
-    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     lateinit var preferencesManager: PreferencesManager
         private set
     lateinit var adAnalyticsRepository: AdAnalyticsRepository
         private set
+    lateinit var adLoadCoordinator: AdLoadCoordinator
+        private set
+    lateinit var adMobManager: AdMobManager
+        private set
+    lateinit var unifiedAdsManager: UnifiedAdsManager
+        private set
     lateinit var appOpenAdManager: AppOpenAdManager
         private set
 
+    private val mobileAdsInitStarted = AtomicBoolean(false)
     private var startedActivityCount = 0
     private var currentActivityRef: WeakReference<Activity>? = null
 
@@ -51,7 +57,20 @@ class BcpArenaApplication : Application(), Application.ActivityLifecycleCallback
         preferencesManager = PreferencesManager(this)
         val db = FirebaseFirestore.getInstance(getString(R.string.firestore_database_id))
         adAnalyticsRepository = AdAnalyticsRepository(db, com.google.firebase.Firebase.auth)
-        appOpenAdManager = AppOpenAdManager(this, preferencesManager) { network, format, placement, eventType, unitId, errCode, errMsg ->
+        adLoadCoordinator = AdLoadCoordinator()
+        adMobManager = AdMobManager(this, adLoadCoordinator) { network, format, placement, eventType, unitId, errCode, errMsg ->
+            adAnalyticsRepository.logEvent(
+                network = network,
+                format = format,
+                placement = placement,
+                eventType = eventType,
+                unitId = unitId,
+                errorCode = errCode,
+                errorMessage = errMsg
+            )
+        }
+        unifiedAdsManager = UnifiedAdsManager(this, adMobManager, adAnalyticsRepository, adLoadCoordinator)
+        appOpenAdManager = AppOpenAdManager(this, preferencesManager, adLoadCoordinator) { network, format, placement, eventType, unitId, errCode, errMsg ->
             adAnalyticsRepository.logEvent(
                 network = network,
                 format = format,
@@ -78,8 +97,8 @@ class BcpArenaApplication : Application(), Application.ActivityLifecycleCallback
             )
         }
         registerActivityLifecycleCallbacks(this)
-        initMobileAds()
-        initMetaAudienceNetwork()
+        initMobileAdsOnceOnMain()
+        initMetaAudienceNetworkOnceOnMain()
         createNotificationChannels()
     }
 
@@ -105,44 +124,41 @@ class BcpArenaApplication : Application(), Application.ActivityLifecycleCallback
         }
     }
 
-    private fun initMobileAds() {
-        appScope.launch {
+    private fun initMobileAdsOnceOnMain() {
+        if (!mobileAdsInitStarted.compareAndSet(false, true)) return
+        Handler(Looper.getMainLooper()).post {
             try {
                 val manifestAppId = AdMobConfigHelper.readManifestAppId(this@BcpArenaApplication)
                 if (!AdMobAppIdValidator.isValid(manifestAppId)) {
+                    mobileAdsInitStarted.set(false)
+                    adMobManager.markInitFailed("INVALID_APP_ID", "Manifest AdMob APPLICATION_ID missing or invalid")
                     Log.w(TAG, "Skipping MobileAds.initialize: manifest APPLICATION_ID is missing or invalid.")
-                    return@launch
+                    return@post
                 }
                 val isTestId = AdMobAppIdValidator.isTestAppId(manifestAppId)
+                adMobManager.markInitializing()
+                if (BuildConfig.DEBUG) {
+                    MobileAds.setRequestConfiguration(RequestConfiguration.Builder().build())
+                }
                 MobileAds.initialize(this@BcpArenaApplication) { status ->
+                    adMobManager.markReady(isTestAppId = isTestId)
                     Log.d(
                         TAG,
                         "AdMob initialized (manifestTestId=$isTestId, adapters=${status.adapterStatusMap.keys})"
                     )
                 }
             } catch (e: Exception) {
+                mobileAdsInitStarted.set(false)
+                adMobManager.markInitFailed("INIT_EXC", e.message ?: "AdMob init error")
                 Log.w(TAG, "AdMob initialization warning: ${e.message}")
             }
         }
     }
 
-    private fun initMetaAudienceNetwork() {
-        appScope.launch {
-            try {
-                if (BuildConfig.DEBUG) {
-                    AdSettings.setTestMode(true)
-                }
-                if (!AudienceNetworkAds.isInitialized(this@BcpArenaApplication)) {
-                    AudienceNetworkAds.buildInitSettings(this@BcpArenaApplication)
-                        .withInitListener { result ->
-                            Log.d(TAG, "Meta FAN init (debugTest=${BuildConfig.DEBUG}): ${result.isSuccess} (${result.message})")
-                        }
-                        .initialize()
-                }
-            } catch (e: Exception) {
-                Log.w(TAG, "Meta Audience Network init warning: ${e.message}")
-            }
-        }
+    private fun initMetaAudienceNetworkOnceOnMain() {
+        // Delegate exclusively to MetaAudienceNetworkAdapter so Meta SDK is initialized exactly once
+        // with test mode applied BEFORE AudienceNetworkAds.buildInitSettings(...).initialize().
+        unifiedAdsManager.metaAdapter.ensureInitialized(testMode = BuildConfig.DEBUG)
     }
 
     private fun createNotificationChannels() {

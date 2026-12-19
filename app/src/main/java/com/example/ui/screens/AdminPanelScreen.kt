@@ -183,6 +183,9 @@ fun AdminPanelScreen(
     val networkHealth by remember(unifiedAdsManager) {
         unifiedAdsManager?.networkHealth ?: MutableStateFlow(emptyMap<AdNetworkType, String>())
     }.collectAsState()
+    val networkStatus by remember(unifiedAdsManager) {
+        unifiedAdsManager?.networkStatus ?: MutableStateFlow(emptyMap<AdNetworkType, com.example.core.AdNetworkStatusSnapshot>())
+    }.collectAsState()
 
     val usersById = remember(users) { users.associateBy { it.userId } }
 
@@ -970,6 +973,7 @@ fun AdminPanelScreen(
                         adMobAppIdConfig = adMobAppIdConfig,
                         adCooldownConfig = adCooldownConfig,
                         networkHealth = networkHealth,
+                        networkStatus = networkStatus,
                         inFlightActions = inFlightActions,
                         onSaveAdMob = { adminViewModel.saveAdMobSettings(it) },
                         onSaveAdMobAppId = { adminViewModel.saveAdMobAppIdConfig(it) },

@@ -49,7 +49,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.BuildConfig
 import com.example.core.AdMobConfigHelper
+import com.example.core.AdNetworkStatusSnapshot
+import com.example.core.AdRuntimeStatus
 import com.example.data.model.AdFormatType
 import com.example.data.model.AdMobAppIdConfigPayload
 import com.example.data.model.AdMobAppIdValidator
@@ -115,6 +118,7 @@ internal fun AdminAdsNetworksAndPlacementsContent(
     adMobSettings: AdMobSettingsPayload,
     adMobAppIdConfig: AdMobAppIdConfigPayload,
     networkHealth: Map<AdNetworkType, String>,
+    networkStatus: Map<AdNetworkType, AdNetworkStatusSnapshot> = emptyMap(),
     inFlightActions: Set<String>,
     onSaveAdMob: (AdMobSettingsPayload) -> Unit,
     onSaveAdMobAppId: (String) -> Unit
@@ -267,6 +271,7 @@ internal fun AdminAdsNetworksAndPlacementsContent(
                 enabled = unityEnabled,
                 testMode = unityTestMode,
                 health = networkHealth[AdNetworkType.UNITY] ?: "Idle",
+                snapshot = networkStatus[AdNetworkType.UNITY],
                 accent = EmeraldPrimary,
                 onEnabledChange = { unityEnabled = it },
                 onTestModeChange = { unityTestMode = it }
@@ -276,6 +281,7 @@ internal fun AdminAdsNetworksAndPlacementsContent(
                 enabled = admobEnabled,
                 testMode = admobTestMode,
                 health = networkHealth[AdNetworkType.ADMOB] ?: "Idle",
+                snapshot = networkStatus[AdNetworkType.ADMOB],
                 accent = MaterialTheme.colorScheme.primary,
                 onEnabledChange = { admobEnabled = it },
                 onTestModeChange = { admobTestMode = it }
@@ -285,6 +291,7 @@ internal fun AdminAdsNetworksAndPlacementsContent(
                 enabled = metaEnabled,
                 testMode = metaTestMode,
                 health = networkHealth[AdNetworkType.META] ?: "Idle",
+                snapshot = networkStatus[AdNetworkType.META],
                 accent = IndigoAccent,
                 onEnabledChange = { metaEnabled = it },
                 onTestModeChange = { metaTestMode = it }
@@ -658,21 +665,50 @@ private fun NetworkToggleCard(
     enabled: Boolean,
     testMode: Boolean,
     health: String,
+    snapshot: AdNetworkStatusSnapshot? = null,
     accent: Color,
     onEnabledChange: (Boolean) -> Unit,
     onTestModeChange: (Boolean) -> Unit
 ) {
-    val pillColor = when {
-        !enabled -> MaterialTheme.colorScheme.onSurfaceVariant
-        health.contains("Fail", ignoreCase = true) || health.contains("Error", ignoreCase = true) -> CoralDanger
-        health.contains("Ready", ignoreCase = true) || health.contains("Load", ignoreCase = true) -> EmeraldPrimary
-        else -> accent
+    val effectiveStatus = when {
+        !enabled -> AdRuntimeStatus.DISABLED
+        snapshot != null -> snapshot.status
+        else -> when {
+            health.contains("Fail", ignoreCase = true) || health.contains("Error", ignoreCase = true) -> AdRuntimeStatus.FAILED
+            health.contains("No Fill", ignoreCase = true) -> AdRuntimeStatus.NO_FILL
+            health.contains("Show", ignoreCase = true) -> AdRuntimeStatus.SHOWING
+            health.contains("Loaded", ignoreCase = true) -> AdRuntimeStatus.LOADED
+            health.contains("Loading", ignoreCase = true) -> AdRuntimeStatus.LOADING
+            health.contains("Init", ignoreCase = true) -> AdRuntimeStatus.INITIALIZING
+            health.contains("Ready", ignoreCase = true) -> AdRuntimeStatus.READY
+            else -> AdRuntimeStatus.IDLE
+        }
     }
+    val pillLabel = when {
+        !enabled -> AdRuntimeStatus.DISABLED.label
+        snapshot != null -> snapshot.pillText()
+        else -> health
+    }
+    val pillColor = when (effectiveStatus) {
+        AdRuntimeStatus.DISABLED -> MaterialTheme.colorScheme.onSurfaceVariant
+        AdRuntimeStatus.IDLE -> MaterialTheme.colorScheme.onSurfaceVariant
+        AdRuntimeStatus.INITIALIZING -> accent
+        AdRuntimeStatus.READY -> EmeraldPrimary
+        AdRuntimeStatus.LOADING -> GoldAccent
+        AdRuntimeStatus.LOADED -> EmeraldPrimary
+        AdRuntimeStatus.SHOWING -> IndigoAccent
+        AdRuntimeStatus.NO_FILL -> GoldAccent
+        AdRuntimeStatus.FAILED -> CoralDanger
+    }
+    val diagnostic = if (enabled) snapshot?.diagnosticLine() else null
+
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = if (enabled) accent.copy(alpha = 0.08f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
         border = BorderStroke(1.dp, if (enabled) accent.copy(alpha = 0.3f) else MaterialTheme.colorScheme.outlineVariant),
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("admin_network_card_${network.name.lowercase()}")
     ) {
         Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
             Row(
@@ -680,13 +716,35 @@ private fun NetworkToggleCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(network.label, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                    Spacer(Modifier.height(2.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(network.label, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                        if (enabled && BuildConfig.DEBUG) {
+                            StatusPill(
+                                text = "DEBUG TEST",
+                                containerColor = GoldAccent.copy(alpha = 0.16f),
+                                contentColor = GoldAccent
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(4.dp))
                     StatusPill(
-                        text = if (enabled) health else "OFF",
+                        text = pillLabel,
                         containerColor = pillColor.copy(alpha = 0.14f),
                         contentColor = pillColor
                     )
+                    if (!diagnostic.isNullOrBlank()) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = diagnostic,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (effectiveStatus == AdRuntimeStatus.FAILED) CoralDanger else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
                 Switch(
                     checked = enabled,

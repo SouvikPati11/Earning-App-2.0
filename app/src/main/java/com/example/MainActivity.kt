@@ -58,7 +58,7 @@ class MainActivity : ComponentActivity() {
         val preferencesManager = bcpApp?.preferencesManager ?: PreferencesManager(applicationContext)
         InstallReferrerHelper.captureIfNeededAsync(applicationContext, preferencesManager)
         val analyticsRepo = bcpApp?.adAnalyticsRepository
-        val adMobManager = AdMobManager(applicationContext) { network, format, placement, eventType, unitId, errCode, errMsg ->
+        val adMobManager = bcpApp?.adMobManager ?: AdMobManager(applicationContext) { network, format, placement, eventType, unitId, errCode, errMsg ->
             analyticsRepo?.logEvent(
                 network = network,
                 format = format,
@@ -69,7 +69,7 @@ class MainActivity : ComponentActivity() {
                 errorMessage = errMsg
             )
         }
-        val unifiedAdsManager = UnifiedAdsManager(applicationContext, adMobManager, analyticsRepo)
+        val unifiedAdsManager = bcpApp?.unifiedAdsManager ?: UnifiedAdsManager(applicationContext, adMobManager, analyticsRepo)
         val appOpenAdManager = bcpApp?.appOpenAdManager
         val firestoreDbId = getString(R.string.firestore_database_id)
         val db = FirebaseFirestore.getInstance(firestoreDbId)

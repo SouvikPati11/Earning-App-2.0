@@ -339,10 +339,10 @@ fun EarnScreen(
                     config = cfg,
                     checkinConfig = checkinConfig,
                     checkins = checkins,
-                    onReloadAd = { unifiedAdsManager.loadRewardedAd(adMobSettings, forceReload = true, placementTag = AdPlacementKeys.WATCH_AD) },
+                    onReloadAd = { unifiedAdsManager.loadRewardedAd(adMobSettings, forceReload = false, placementTag = AdPlacementKeys.WATCH_AD) },
                     onClaimCheckin = {
                         if (requireAd && adState !is AdLoadState.Ready) {
-                            unifiedAdsManager.loadRewardedAd(adMobSettings, forceReload = true, placementTag = AdPlacementKeys.WATCH_AD)
+                            unifiedAdsManager.loadRewardedAd(adMobSettings, forceReload = false, placementTag = AdPlacementKeys.WATCH_AD)
                             onShowMessage("Loading rewarded ad...")
                         } else {
                             runWithOptionalAdGate(requireAd, AdPlacementKeys.WATCH_AD, true, {}) { claimId ->
@@ -369,7 +369,7 @@ fun EarnScreen(
                     config = cfg,
                     sessions = scratchSessions,
                     onPreviewRewardBcp = onPreviewScratchReward,
-                    onReloadAd = { unifiedAdsManager.loadRewardedAd(adMobSettings, forceReload = true, placementTag = "scratch") },
+                    onReloadAd = { unifiedAdsManager.loadRewardedAd(adMobSettings, forceReload = false, placementTag = "scratch") },
                     onShowMessage = onShowMessage,
                     onVerifyAndClaimScratch = { roundId, fixedBcp, onAdAborted, cb ->
                         if (scratchCooldownSec > 0L) {
@@ -381,7 +381,7 @@ fun EarnScreen(
                             onShowMessage(msg)
                             onAdAborted(msg)
                         } else if (adState !is AdLoadState.Ready) {
-                            unifiedAdsManager.loadRewardedAd(adMobSettings, forceReload = true, placementTag = "scratch")
+                            unifiedAdsManager.loadRewardedAd(adMobSettings, forceReload = false, placementTag = "scratch")
                             val msg = "Loading rewarded ad... Tap again in a moment."
                             onShowMessage(msg)
                             onAdAborted(msg)
@@ -420,7 +420,7 @@ fun EarnScreen(
                     segments = spinSegments,
                     sessions = spinSessions,
                     onPreviewSpinOutcome = onPreviewSpinOutcome,
-                    onReloadAd = { unifiedAdsManager.loadRewardedAd(adMobSettings, forceReload = true, placementTag = "spin") },
+                    onReloadAd = { unifiedAdsManager.loadRewardedAd(adMobSettings, forceReload = false, placementTag = "spin") },
                     onShowMessage = onShowMessage,
                     onSpinCompletedVerifyAndCredit = { chosenSegIndex, roundId, fixedBcp, onAdAborted, cb ->
                         if (spinCooldownSec > 0L) {
@@ -432,7 +432,7 @@ fun EarnScreen(
                             onShowMessage(msg)
                             onAdAborted(msg)
                         } else if (adState !is AdLoadState.Ready) {
-                            unifiedAdsManager.loadRewardedAd(adMobSettings, forceReload = true, placementTag = "spin")
+                            unifiedAdsManager.loadRewardedAd(adMobSettings, forceReload = false, placementTag = "spin")
                             val msg = "Loading rewarded ad... Tap again in a moment."
                             onShowMessage(msg)
                             onAdAborted(msg)
@@ -471,7 +471,7 @@ fun EarnScreen(
                     onLoadAd = {
                         onResetAdVerification()
                         unifiedAdsManager.resetAdShowPhase()
-                        unifiedAdsManager.loadRewardedAd(adMobSettings, forceReload = true, placementTag = AdPlacementKeys.WATCH_AD)
+                        unifiedAdsManager.loadRewardedAd(adMobSettings, forceReload = false, placementTag = AdPlacementKeys.WATCH_AD)
                     },
                     onWatchAd = {
                         if (watchCooldownSec > 0L) {

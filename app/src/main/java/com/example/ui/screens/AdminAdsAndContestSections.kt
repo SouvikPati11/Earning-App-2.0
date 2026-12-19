@@ -38,6 +38,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.example.core.AdNetworkStatusSnapshot
 import com.example.data.model.AdCooldownConfigPayload
 import com.example.data.model.AdCooldownTier
 import com.example.data.model.AdMobAppIdConfigPayload
@@ -75,6 +76,7 @@ fun AdminAdsMediationSection(
     adMobAppIdConfig: AdMobAppIdConfigPayload = AdMobAppIdConfigPayload(),
     adCooldownConfig: AdCooldownConfigPayload,
     networkHealth: Map<AdNetworkType, String> = emptyMap(),
+    networkStatus: Map<AdNetworkType, AdNetworkStatusSnapshot> = emptyMap(),
     inFlightActions: Set<String> = emptySet(),
     onSaveAdMob: (AdMobSettingsPayload) -> Unit,
     onSaveAdMobAppId: (String) -> Unit = {},
@@ -87,6 +89,7 @@ fun AdminAdsMediationSection(
             adMobSettings = adMobSettings,
             adMobAppIdConfig = adMobAppIdConfig,
             networkHealth = networkHealth,
+            networkStatus = networkStatus,
             inFlightActions = inFlightActions,
             onSaveAdMob = onSaveAdMob,
             onSaveAdMobAppId = onSaveAdMobAppId

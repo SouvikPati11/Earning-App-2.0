@@ -31,6 +31,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 class AppOpenAdManager(
     context: Context,
     private val preferencesManager: PreferencesManager,
+    private val coordinator: AdLoadCoordinator = AdLoadCoordinator(),
     private val onAnalytics: (
         network: AdNetworkType,
         format: AdFormatType,
@@ -65,9 +66,13 @@ class AppOpenAdManager(
     private fun effectiveTestMode(settings: AdMobSettingsPayload): Boolean =
         BuildConfig.DEBUG || settings.admobTestMode
 
-    fun resolveUnitId(settings: AdMobSettingsPayload): String {
-        return if (effectiveTestMode(settings)) TEST_APP_OPEN_ID else settings.admobAppOpenUnitId.trim()
-    }
+    fun resolveUnitId(settings: AdMobSettingsPayload): String =
+        AdIdSafetyPolicy.resolveAdMobUnitId(
+            configuredId = settings.admobAppOpenUnitId,
+            useTestIds = settings.admobTestMode,
+            isDebugBuild = BuildConfig.DEBUG,
+            testUnitId = TEST_APP_OPEN_ID
+        )
 
     fun preloadIfEligible(settings: AdMobSettingsPayload) {
         latestSettings = settings
@@ -87,8 +92,17 @@ class AppOpenAdManager(
     }
 
     private fun loadAd(unitId: String, testMode: Boolean) {
-        if (isLoading || isAdAvailable(unitId, testMode)) return
+        if (isLoading || isAdAvailable(unitId, testMode) || !appContext.isNetworkAvailable()) return
+        val slotKey = AdLoadCoordinator.slotKey(AdNetworkType.ADMOB, AdFormatType.APP_OPEN, unitId)
+        val gate = coordinator.canStartLoad(
+            key = slotKey,
+            minReloadIntervalMs = AdLoadCoordinator.DEFAULT_MIN_RELOAD_MS,
+            maxAutoRetries = 3
+        )
+        if (gate != LoadGateDecision.Allowed) return
+
         isLoading = true
+        coordinator.onLoadStarted(slotKey)
         onAnalytics(AdNetworkType.ADMOB, AdFormatType.APP_OPEN, "app_open", AdAnalyticsEventType.REQUEST, unitId, "", "")
 
         try {
@@ -99,6 +113,7 @@ class AppOpenAdManager(
                 object : AppOpenAd.AppOpenAdLoadCallback() {
                     override fun onAdLoaded(ad: AppOpenAd) {
                         isLoading = false
+                        coordinator.onLoadSucceeded(slotKey)
                         appOpenAd = ad
                         loadedUnitId = unitId
                         loadedIsTestMode = testMode
@@ -109,6 +124,8 @@ class AppOpenAdManager(
                     override fun onAdFailedToLoad(error: LoadAdError) {
                         isLoading = false
                         appOpenAd = null
+                        val isNoFill = AdLoadCoordinator.isAdMobNoFill(error.code)
+                        coordinator.onLoadFailed(slotKey, error.code.toString(), error.message, isNoFill = isNoFill)
                         onAnalytics(
                             AdNetworkType.ADMOB,
                             AdFormatType.APP_OPEN,
@@ -124,6 +141,7 @@ class AppOpenAdManager(
         } catch (e: Exception) {
             isLoading = false
             appOpenAd = null
+            coordinator.onLoadFailed(slotKey, "EXC", e.message.orEmpty())
             Log.d(TAG, "AppOpen load exception: ${e.message}")
         }
     }
@@ -153,7 +171,9 @@ class AppOpenAdManager(
         }
 
         if (!isShowing.compareAndSet(false, true)) return
+        val slotKey = AdLoadCoordinator.slotKey(AdNetworkType.ADMOB, AdFormatType.APP_OPEN, unitId)
         appOpenAd = null
+        coordinator.onAdShown(slotKey)
         ad.fullScreenContentCallback = object : FullScreenContentCallback() {
             override fun onAdShowedFullScreenContent() {
                 onAnalytics(AdNetworkType.ADMOB, AdFormatType.APP_OPEN, "app_open", AdAnalyticsEventType.IMPRESSION, unitId, "", "")
@@ -162,11 +182,12 @@ class AppOpenAdManager(
 
             override fun onAdDismissedFullScreenContent() {
                 isShowing.set(false)
-                loadAd(unitId, useTest)
+                coordinator.onAdDismissed(slotKey, AdLoadCoordinator.DEFAULT_MIN_RELOAD_MS)
             }
 
             override fun onAdFailedToShowFullScreenContent(error: AdError) {
                 isShowing.set(false)
+                coordinator.onLoadFailed(slotKey, error.code.toString(), error.message)
                 onAnalytics(
                     AdNetworkType.ADMOB,
                     AdFormatType.APP_OPEN,
@@ -176,7 +197,6 @@ class AppOpenAdManager(
                     error.code.toString(),
                     error.message
                 )
-                loadAd(unitId, useTest)
             }
         }
         try {

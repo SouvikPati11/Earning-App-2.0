@@ -135,7 +135,7 @@ fun OnlineLudoMatchScreen(
 
     LaunchedEffect(room.status, allowLudoInterstitial) {
         if (allowLudoInterstitial && room.status == LudoRoomStatus.ACTIVE.name) {
-            unifiedAdsManager?.preloadConfiguredAds(adMobSettings)
+            unifiedAdsManager?.preloadPlacementInterstitial(adMobSettings, "ludo")
         }
     }
 
