@@ -50,9 +50,14 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.BuildConfig
+import com.example.core.AdDiagnosticEntry
+import com.example.core.AdDiagnosticStage
 import com.example.core.AdMobConfigHelper
 import com.example.core.AdNetworkStatusSnapshot
 import com.example.core.AdRuntimeStatus
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import com.example.data.model.AdFormatType
 import com.example.data.model.AdMobAppIdConfigPayload
 import com.example.data.model.AdMobAppIdValidator
@@ -119,9 +124,12 @@ internal fun AdminAdsNetworksAndPlacementsContent(
     adMobAppIdConfig: AdMobAppIdConfigPayload,
     networkHealth: Map<AdNetworkType, String>,
     networkStatus: Map<AdNetworkType, AdNetworkStatusSnapshot> = emptyMap(),
+    diagnostics: List<AdDiagnosticEntry> = emptyList(),
     inFlightActions: Set<String>,
     onSaveAdMob: (AdMobSettingsPayload) -> Unit,
-    onSaveAdMobAppId: (String) -> Unit
+    onSaveAdMobAppId: (String) -> Unit,
+    onClearDiagnostics: () -> Unit = {},
+    onDebugPreviewRewarded: ((AdNetworkType, (String) -> Unit) -> Unit)? = null
 ) {
     var adsEnabled by remember(adMobSettings) { mutableStateOf(adMobSettings.adsEnabled) }
 
@@ -178,6 +186,8 @@ internal fun AdminAdsNetworksAndPlacementsContent(
     var expandedPlacementKey by remember { mutableStateOf<String?>(null) }
     var showNetworkDefaults by remember { mutableStateOf(false) }
     var showAdvanced by remember { mutableStateOf(false) }
+    var showDiagnostics by remember { mutableStateOf(BuildConfig.DEBUG) }
+    var debugPreviewResult by remember { mutableStateOf<Map<AdNetworkType, String>>(emptyMap()) }
 
     var admobAppIdInput by remember(adMobAppIdConfig.admobAppId) {
         mutableStateOf(adMobAppIdConfig.admobAppId)
@@ -274,7 +284,15 @@ internal fun AdminAdsNetworksAndPlacementsContent(
                 snapshot = networkStatus[AdNetworkType.UNITY],
                 accent = EmeraldPrimary,
                 onEnabledChange = { unityEnabled = it },
-                onTestModeChange = { unityTestMode = it }
+                onTestModeChange = { unityTestMode = it },
+                debugPreviewMessage = debugPreviewResult[AdNetworkType.UNITY],
+                onDebugPreview = onDebugPreviewRewarded?.let { preview ->
+                    {
+                        preview(AdNetworkType.UNITY) { msg ->
+                            debugPreviewResult = debugPreviewResult + (AdNetworkType.UNITY to msg)
+                        }
+                    }
+                }
             )
             NetworkToggleCard(
                 network = AdNetworkType.ADMOB,
@@ -284,7 +302,15 @@ internal fun AdminAdsNetworksAndPlacementsContent(
                 snapshot = networkStatus[AdNetworkType.ADMOB],
                 accent = MaterialTheme.colorScheme.primary,
                 onEnabledChange = { admobEnabled = it },
-                onTestModeChange = { admobTestMode = it }
+                onTestModeChange = { admobTestMode = it },
+                debugPreviewMessage = debugPreviewResult[AdNetworkType.ADMOB],
+                onDebugPreview = onDebugPreviewRewarded?.let { preview ->
+                    {
+                        preview(AdNetworkType.ADMOB) { msg ->
+                            debugPreviewResult = debugPreviewResult + (AdNetworkType.ADMOB to msg)
+                        }
+                    }
+                }
             )
             NetworkToggleCard(
                 network = AdNetworkType.META,
@@ -294,8 +320,126 @@ internal fun AdminAdsNetworksAndPlacementsContent(
                 snapshot = networkStatus[AdNetworkType.META],
                 accent = IndigoAccent,
                 onEnabledChange = { metaEnabled = it },
-                onTestModeChange = { metaTestMode = it }
+                onTestModeChange = { metaTestMode = it },
+                debugPreviewMessage = debugPreviewResult[AdNetworkType.META],
+                onDebugPreview = onDebugPreviewRewarded?.let { preview ->
+                    {
+                        preview(AdNetworkType.META) { msg ->
+                            debugPreviewResult = debugPreviewResult + (AdNetworkType.META to msg)
+                        }
+                    }
+                }
             )
+        }
+    }
+
+    // Collapsible Live Ad Diagnostics (non-PII runtime events)
+    Arena3dCard(accentColor = MaterialTheme.colorScheme.primary, contentPadding = PaddingValues(14.dp)) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .clickable { showDiagnostics = !showDiagnostics }
+                .padding(vertical = 6.dp, horizontal = 4.dp)
+                .testTag("admin_toggle_ad_diagnostics"),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Arena3dIconBadge(
+                icon = Icons.Filled.Shield,
+                accent = MaterialTheme.colorScheme.primary,
+                contentDescription = null,
+                size = 38.dp,
+                iconSize = 20.dp
+            )
+            Spacer(Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Live Ad Diagnostics", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                Text(
+                    if (diagnostics.isEmpty()) "No runtime ad events recorded yet"
+                    else "${diagnostics.size} recent SDK events (non-PII)",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Icon(
+                imageVector = if (showDiagnostics) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                contentDescription = if (showDiagnostics) "Collapse diagnostics" else "Expand diagnostics"
+            )
+        }
+
+        AnimatedVisibility(visible = showDiagnostics) {
+            val timeFmt = remember { SimpleDateFormat("HH:mm:ss", Locale.US) }
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 10.dp)) {
+                if (diagnostics.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        Arena3dCompactButton(
+                            text = "Clear Log",
+                            onClick = onClearDiagnostics,
+                            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                            contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.testTag("admin_clear_ad_diagnostics_button")
+                        )
+                    }
+                    diagnostics.take(25).forEach { entry ->
+                        val stageColor = when (entry.stage) {
+                            AdDiagnosticStage.LOADED, AdDiagnosticStage.REWARD, AdDiagnosticStage.SHOWING -> EmeraldPrimary
+                            AdDiagnosticStage.FAILED -> CoralDanger
+                            AdDiagnosticStage.NO_FILL, AdDiagnosticStage.COOLDOWN, AdDiagnosticStage.POLICY -> GoldAccent
+                            else -> MaterialTheme.colorScheme.primary
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.38f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    StatusPill(
+                                        text = entry.stage.label,
+                                        containerColor = stageColor.copy(alpha = 0.16f),
+                                        contentColor = stageColor
+                                    )
+                                    Text(
+                                        text = shortNetworkName(entry.network),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Spacer(Modifier.weight(1f))
+                                    Text(
+                                        text = timeFmt.format(Date(entry.timestampMs)),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    text = entry.summary().ifBlank { "-" },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    Text(
+                        text = if (BuildConfig.DEBUG) {
+                            "Tap Test Ad on any enabled network above to verify live SDK initialization, request, and response callbacks (0 wallet credits)."
+                        } else {
+                            "SDK init, request, load, no-fill, failure, and policy events will appear here."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
         }
     }
 
@@ -668,7 +812,9 @@ private fun NetworkToggleCard(
     snapshot: AdNetworkStatusSnapshot? = null,
     accent: Color,
     onEnabledChange: (Boolean) -> Unit,
-    onTestModeChange: (Boolean) -> Unit
+    onTestModeChange: (Boolean) -> Unit,
+    debugPreviewMessage: String? = null,
+    onDebugPreview: (() -> Unit)? = null
 ) {
     val effectiveStatus = when {
         !enabled -> AdRuntimeStatus.DISABLED
@@ -753,23 +899,50 @@ private fun NetworkToggleCard(
                 )
             }
             AnimatedVisibility(visible = enabled) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = "Test Mode",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Switch(
-                        checked = testMode,
-                        onCheckedChange = onTestModeChange,
-                        modifier = Modifier.testTag("admin_network_test_${network.name.lowercase()}")
-                    )
+                Column {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Test Mode",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Switch(
+                            checked = testMode,
+                            onCheckedChange = onTestModeChange,
+                            modifier = Modifier.testTag("admin_network_test_${network.name.lowercase()}")
+                        )
+                    }
+                    if (BuildConfig.DEBUG && onDebugPreview != null) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Arena3dCompactButton(
+                                text = "Test Ad",
+                                onClick = onDebugPreview,
+                                containerColor = accent,
+                                contentColor = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.testTag("admin_network_preview_${network.name.lowercase()}")
+                            )
+                            Text(
+                                text = debugPreviewMessage ?: "Debug SDK check (no wallet credit)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
                 }
             }
         }

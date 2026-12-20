@@ -1,8 +1,12 @@
 package com.example
 
+import com.example.core.AdDiagnosticStage
+import com.example.core.AdDiagnosticsBuffer
 import com.example.core.AdIdSafetyPolicy
 import com.example.core.AdLoadCoordinator
+import com.example.core.AdLoadState
 import com.example.core.AdNetworkStatusSnapshot
+import com.example.core.AdRewardedStateResolver
 import com.example.core.AdRuntimeStatus
 import com.example.core.LoadGateDecision
 import com.example.data.model.AdFormatType
@@ -232,5 +236,133 @@ class AdLoadCoordinatorTest {
         assertEquals(352, AdIdSafetyPolicy.bucketWidthDp(361))
         assertEquals(352, AdIdSafetyPolicy.bucketWidthDp(367))
         assertEquals(368, AdIdSafetyPolicy.bucketWidthDp(368))
+    }
+
+    @Test
+    fun maskUnitId_masksProductionAndIdentifiesTestIds() {
+        assertEquals("<blank>", AdIdSafetyPolicy.maskUnitId(""))
+        assertEquals("<blank>", AdIdSafetyPolicy.maskUnitId("   "))
+        assertEquals("test:5224354917", AdIdSafetyPolicy.maskUnitId("ca-app-pub-3940256099942544/5224354917"))
+        assertEquals("...654321", AdIdSafetyPolicy.maskUnitId("ca-app-pub-1111222233334444/99987654321"))
+        assertEquals("BP_Rwd", AdIdSafetyPolicy.maskUnitId("BP_Rwd"))
+    }
+
+    @Test
+    fun diagnosticsBuffer_ordersNewestFirst_capsSize_andRedactsSecrets() {
+        var now = 100L
+        val buffer = AdDiagnosticsBuffer(maxEntries = 3, clockMs = { now++ })
+
+        buffer.record(
+            network = AdNetworkType.ADMOB,
+            stage = AdDiagnosticStage.INIT,
+            placement = "sdk",
+            message = "init ok"
+        )
+        buffer.record(
+            network = AdNetworkType.META,
+            stage = AdDiagnosticStage.FAILED,
+            format = AdFormatType.REWARDED,
+            placement = "scratch",
+            unitId = "1234567890_9876543210",
+            errorCode = "1002",
+            message = "user@example.com token=secret123 bearer=abcXYZ"
+        )
+        buffer.record(
+            network = AdNetworkType.UNITY,
+            stage = AdDiagnosticStage.LOADED,
+            format = AdFormatType.BANNER,
+            placement = "home"
+        )
+        buffer.record(
+            network = AdNetworkType.ADMOB,
+            stage = AdDiagnosticStage.REWARD,
+            format = AdFormatType.REWARDED,
+            placement = "watch_ad"
+        )
+
+        val snap = buffer.snapshot()
+        assertEquals(3, snap.size)
+        // Newest first, oldest ("INIT") evicted
+        assertEquals(AdDiagnosticStage.REWARD, snap[0].stage)
+        assertEquals(AdDiagnosticStage.LOADED, snap[1].stage)
+        assertEquals(AdDiagnosticStage.FAILED, snap[2].stage)
+        assertFalse(snap[2].message.contains("user@example.com"))
+        assertFalse(snap[2].message.contains("secret123"))
+        assertFalse(snap[2].message.contains("abcXYZ"))
+        assertTrue(snap[2].message.contains("[redacted]"))
+        assertEquals("...43210", snap[2].unitIdMasked.takeLast(8).let { "...${snap[2].unitIdMasked.takeLast(5)}" })
+        assertTrue(snap[2].summary().contains("code=1002"))
+
+        assertTrue(buffer.clear().isEmpty())
+    }
+
+    @Test
+    fun rewardedStateResolver_prioritizesReadyOverLoadingOverFailed() {
+        val readyBeatsLoading = AdRewardedStateResolver.resolve(
+            candidateNetworks = listOf(AdNetworkType.UNITY, AdNetworkType.ADMOB, AdNetworkType.META),
+            statesByNetwork = mapOf(
+                AdNetworkType.UNITY to AdLoadState.Loading,
+                AdNetworkType.ADMOB to AdLoadState.Ready,
+                AdNetworkType.META to AdLoadState.Failed("No fill")
+            )
+        )
+        assertEquals(AdLoadState.Ready, readyBeatsLoading)
+
+        val loadingBeatsFailed = AdRewardedStateResolver.resolve(
+            candidateNetworks = listOf(AdNetworkType.UNITY, AdNetworkType.ADMOB),
+            statesByNetwork = mapOf(
+                AdNetworkType.UNITY to AdLoadState.Failed("timeout"),
+                AdNetworkType.ADMOB to AdLoadState.Loading
+            )
+        )
+        assertEquals(AdLoadState.Loading, loadingBeatsFailed)
+
+        val failedReturnedWhenNoneReadyOrLoading = AdRewardedStateResolver.resolve(
+            candidateNetworks = listOf(AdNetworkType.META),
+            statesByNetwork = mapOf(
+                AdNetworkType.UNITY to AdLoadState.Loading, // not a candidate -> must not hide Meta failure
+                AdNetworkType.META to AdLoadState.Failed("Rate limited")
+            )
+        )
+        assertTrue(failedReturnedWhenNoneReadyOrLoading is AdLoadState.Failed)
+        assertEquals("Rate limited", (failedReturnedWhenNoneReadyOrLoading as AdLoadState.Failed).reason)
+
+        val policyBlocked = AdRewardedStateResolver.resolve(
+            candidateNetworks = emptyList(),
+            statesByNetwork = emptyMap(),
+            policyBlockedMessage = "Policy OFF"
+        )
+        assertTrue(policyBlocked is AdLoadState.Failed)
+        assertEquals("Policy OFF", (policyBlocked as AdLoadState.Failed).reason)
+
+        assertEquals(
+            AdLoadState.Idle,
+            AdRewardedStateResolver.resolve(emptyList(), emptyMap(), policyBlockedMessage = null)
+        )
+    }
+
+    @Test
+    fun formatWaitMessage_coversAllBlockedDecisions() {
+        assertEquals("", AdRewardedStateResolver.formatWaitMessage(LoadGateDecision.Allowed, "AdMob"))
+        assertTrue(
+            AdRewardedStateResolver.formatWaitMessage(LoadGateDecision.BlockedInFlight, "AdMob")
+                .contains("already loading", ignoreCase = true)
+        )
+        assertTrue(
+            AdRewardedStateResolver.formatWaitMessage(LoadGateDecision.BlockedBackoff(5_000L, isRateLimited = true), "Meta")
+                .contains("rate limited", ignoreCase = true)
+        )
+        assertTrue(
+            AdRewardedStateResolver.formatWaitMessage(LoadGateDecision.BlockedBackoff(4_000L, isRateLimited = false), "Unity")
+                .contains("4s")
+        )
+        assertTrue(
+            AdRewardedStateResolver.formatWaitMessage(LoadGateDecision.BlockedCooldown(2_100L), "Meta")
+                .contains("3s")
+        )
+        assertTrue(
+            AdRewardedStateResolver.formatWaitMessage(LoadGateDecision.BlockedMaxRetries(3), "AdMob")
+                .contains("3 attempts")
+        )
     }
 }

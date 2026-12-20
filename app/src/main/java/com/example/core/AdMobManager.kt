@@ -88,6 +88,40 @@ class AdMobManager(
     )
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    @Volatile
+    private var diagnosticListener: ((
+        stage: AdDiagnosticStage,
+        format: AdFormatType?,
+        placement: String,
+        unitId: String,
+        errorCode: String,
+        message: String
+    ) -> Unit)? = null
+
+    fun setDiagnosticListener(
+        listener: ((
+            stage: AdDiagnosticStage,
+            format: AdFormatType?,
+            placement: String,
+            unitId: String,
+            errorCode: String,
+            message: String
+        ) -> Unit)?
+    ) {
+        diagnosticListener = listener
+    }
+
+    private fun emitDiagnostic(
+        stage: AdDiagnosticStage,
+        format: AdFormatType?,
+        placement: String,
+        unitId: String = "",
+        errorCode: String = "",
+        message: String = ""
+    ) {
+        diagnosticListener?.invoke(stage, format, placement, unitId, errorCode, message)
+    }
+
     private var rewardedAd: RewardedAd? = null
     private var loadedRewardedUnitId: String = ""
     private var loadedRewardedIsTestMode: Boolean? = null
@@ -144,7 +178,10 @@ class AdMobManager(
     }
 
     fun markInitializing() {
-        runOnMain { updateStatus(AdRuntimeStatus.INITIALIZING, testMode = BuildConfig.DEBUG) }
+        runOnMain {
+            updateStatus(AdRuntimeStatus.INITIALIZING, testMode = BuildConfig.DEBUG)
+            emitDiagnostic(AdDiagnosticStage.INIT, null, "sdk", message = "Initializing (debug=${BuildConfig.DEBUG})")
+        }
     }
 
     fun markReady(isTestAppId: Boolean) {
@@ -152,16 +189,19 @@ class AdMobManager(
             if (_sdkStatus.value.status in setOf(AdRuntimeStatus.IDLE, AdRuntimeStatus.INITIALIZING, AdRuntimeStatus.FAILED)) {
                 updateStatus(AdRuntimeStatus.READY, testMode = BuildConfig.DEBUG || isTestAppId)
             }
+            emitDiagnostic(AdDiagnosticStage.INIT, null, "sdk", message = "Ready (testAppId=$isTestAppId, debug=${BuildConfig.DEBUG})")
         }
     }
 
     fun markInitFailed(code: String, message: String) {
         runOnMain {
+            val err = message.ifBlank { "AdMob initialization failed" }
             updateStatus(
                 status = AdRuntimeStatus.FAILED,
                 errorCode = code,
-                errorMessage = message.ifBlank { "AdMob initialization failed" }
+                errorMessage = err
             )
+            emitDiagnostic(AdDiagnosticStage.FAILED, null, "sdk", errorCode = code, message = err)
         }
     }
 
@@ -245,7 +285,8 @@ class AdMobManager(
         configuredUnitId: String,
         forceReload: Boolean = false,
         useTestIds: Boolean = false,
-        placementTag: String = "watch_ad"
+        placementTag: String = "watch_ad",
+        manualRetry: Boolean = false
     ) {
         runOnMain {
             val effectiveTestIds = BuildConfig.DEBUG || useTestIds
@@ -258,6 +299,7 @@ class AdMobManager(
                 val msg = "AdMob Rewarded Unit ID is not configured for production."
                 _rewardedState.value = AdLoadState.Failed(msg)
                 updateStatus(AdRuntimeStatus.FAILED, AdFormatType.REWARDED, placementTag, "NO_ID", msg, effectiveTestIds)
+                emitDiagnostic(AdDiagnosticStage.FAILED, AdFormatType.REWARDED, placementTag, "", "NO_ID", msg)
                 failPendingShowIfMatching(unitId, msg)
                 return@runOnMain
             }
@@ -266,6 +308,7 @@ class AdMobManager(
                 _rewardedState.value = AdLoadState.Failed(msg)
                 updateStatus(AdRuntimeStatus.FAILED, AdFormatType.REWARDED, placementTag, "NO_NET", msg, effectiveTestIds)
                 onAnalytics(AdNetworkType.ADMOB, AdFormatType.REWARDED, placementTag, AdAnalyticsEventType.FAILURE, unitId, "NO_NET", msg)
+                emitDiagnostic(AdDiagnosticStage.FAILED, AdFormatType.REWARDED, placementTag, unitId, "NO_NET", msg)
                 failPendingShowIfMatching(unitId, msg)
                 return@runOnMain
             }
@@ -286,22 +329,38 @@ class AdMobManager(
                 key = slotKey,
                 minReloadIntervalMs = AdLoadCoordinator.DEFAULT_MIN_RELOAD_MS,
                 staleLoadTimeoutMs = STALE_LOAD_MS,
-                ignoreCooldown = forceReload
+                ignoreCooldown = forceReload || manualRetry
             )
             when (gate) {
                 LoadGateDecision.BlockedInFlight -> {
-                    if (!unitChanged) return@runOnMain
+                    if (!unitChanged) {
+                        emitDiagnostic(AdDiagnosticStage.COOLDOWN, AdFormatType.REWARDED, placementTag, unitId, "IN_FLIGHT", "Already loading")
+                        return@runOnMain
+                    }
                 }
                 is LoadGateDecision.BlockedBackoff -> {
-                    val secs = (gate.remainingMs / 1000L).coerceAtLeast(1L)
-                    Log.d(TAG, "AdMob rewarded load in backoff ($unitId): ${secs}s remaining")
+                    val msg = AdRewardedStateResolver.formatWaitMessage(gate, "AdMob")
+                    Log.d(TAG, "AdMob rewarded load in backoff ($unitId): $msg")
+                    _rewardedState.value = AdLoadState.Failed(msg)
+                    emitDiagnostic(AdDiagnosticStage.COOLDOWN, AdFormatType.REWARDED, placementTag, unitId, "BACKOFF", msg)
+                    failPendingShowIfMatching(unitId, msg)
                     return@runOnMain
                 }
                 is LoadGateDecision.BlockedCooldown -> {
-                    Log.d(TAG, "AdMob rewarded load cooldown ($unitId): ${gate.remainingMs}ms")
+                    val msg = AdRewardedStateResolver.formatWaitMessage(gate, "AdMob")
+                    Log.d(TAG, "AdMob rewarded load cooldown ($unitId): $msg")
+                    _rewardedState.value = AdLoadState.Failed(msg)
+                    emitDiagnostic(AdDiagnosticStage.COOLDOWN, AdFormatType.REWARDED, placementTag, unitId, "COOLDOWN", msg)
+                    failPendingShowIfMatching(unitId, msg)
                     return@runOnMain
                 }
-                is LoadGateDecision.BlockedMaxRetries -> return@runOnMain
+                is LoadGateDecision.BlockedMaxRetries -> {
+                    val msg = AdRewardedStateResolver.formatWaitMessage(gate, "AdMob")
+                    _rewardedState.value = AdLoadState.Failed(msg)
+                    emitDiagnostic(AdDiagnosticStage.COOLDOWN, AdFormatType.REWARDED, placementTag, unitId, "MAX_RETRY", msg)
+                    failPendingShowIfMatching(unitId, msg)
+                    return@runOnMain
+                }
                 LoadGateDecision.Allowed -> Unit
             }
 
@@ -316,6 +375,7 @@ class AdMobManager(
             _rewardedState.value = AdLoadState.Loading
             updateStatus(AdRuntimeStatus.LOADING, AdFormatType.REWARDED, placementTag, testMode = effectiveTestIds)
             onAnalytics(AdNetworkType.ADMOB, AdFormatType.REWARDED, placementTag, AdAnalyticsEventType.REQUEST, unitId, "", "")
+            emitDiagnostic(AdDiagnosticStage.REQUEST, AdFormatType.REWARDED, placementTag, unitId, message = "Requesting AdMob rewarded (test=$effectiveTestIds)")
 
             try {
                 RewardedAd.load(
@@ -334,6 +394,7 @@ class AdMobManager(
                                 _rewardedState.value = AdLoadState.Ready
                                 updateStatus(AdRuntimeStatus.LOADED, AdFormatType.REWARDED, placementTag, testMode = effectiveTestIds)
                                 onAnalytics(AdNetworkType.ADMOB, AdFormatType.REWARDED, placementTag, AdAnalyticsEventType.LOAD, unitId, "", "")
+                                emitDiagnostic(AdDiagnosticStage.LOADED, AdFormatType.REWARDED, placementTag, unitId, message = "Loaded")
                                 Log.d(TAG, "Rewarded ad loaded ($unitId, testMode=$effectiveTestIds)")
                                 consumePendingShowIfMatching(unitId, effectiveTestIds, ad)
                             }
@@ -366,6 +427,14 @@ class AdMobManager(
                                     nextRetryAtMillis = coordinator.nextAllowedLoadAtMs(slotKey)
                                 )
                                 onAnalytics(AdNetworkType.ADMOB, AdFormatType.REWARDED, placementTag, AdAnalyticsEventType.FAILURE, unitId, error.code.toString(), detail)
+                                emitDiagnostic(
+                                    stage = if (isNoFill) AdDiagnosticStage.NO_FILL else AdDiagnosticStage.FAILED,
+                                    format = AdFormatType.REWARDED,
+                                    placement = placementTag,
+                                    unitId = unitId,
+                                    errorCode = error.code.toString(),
+                                    message = detail
+                                )
                                 failPendingShowIfMatching(unitId, "Rewarded ad failed to load: $detail")
                             }
                         }
@@ -497,12 +566,13 @@ class AdMobManager(
             pendingShowTimeout = timeoutRunnable
             mainHandler.postDelayed(timeoutRunnable, SHOW_WAIT_TIMEOUT_MS)
 
+            emitDiagnostic(AdDiagnosticStage.SHOW_REQUEST, AdFormatType.REWARDED, placementTag, resolvedUnitId, message = "Waiting for AdMob rewarded")
             val slotKey = AdLoadCoordinator.slotKey(AdNetworkType.ADMOB, AdFormatType.REWARDED, resolvedUnitId)
             val alreadyInFlight = loadedRewardedUnitId == resolvedUnitId &&
                 loadedRewardedIsTestMode == effectiveTestIds &&
                 coordinator.isLoading(slotKey)
             if (!alreadyInFlight) {
-                loadRewardedAd(configuredUnitId, forceReload = false, useTestIds = effectiveTestIds, placementTag = placementTag)
+                loadRewardedAd(configuredUnitId, forceReload = false, useTestIds = effectiveTestIds, placementTag = placementTag, manualRetry = true)
             }
         }
     }
@@ -543,6 +613,7 @@ class AdMobManager(
                 runOnMain {
                     updateStatus(AdRuntimeStatus.SHOWING, AdFormatType.REWARDED, placementTag, testMode = useTestIds)
                     onAnalytics(AdNetworkType.ADMOB, AdFormatType.REWARDED, placementTag, AdAnalyticsEventType.IMPRESSION, resolvedUnitId, "", "")
+                    emitDiagnostic(AdDiagnosticStage.SHOWING, AdFormatType.REWARDED, placementTag, resolvedUnitId, message = "Showing full screen")
                 }
             }
 
@@ -552,6 +623,7 @@ class AdMobManager(
                     coordinator.onAdDismissed(slotKey, AdLoadCoordinator.DEFAULT_MIN_RELOAD_MS)
                     _rewardedState.value = AdLoadState.Idle
                     updateStatus(AdRuntimeStatus.READY, AdFormatType.REWARDED, placementTag, testMode = useTestIds)
+                    emitDiagnostic(AdDiagnosticStage.DISMISSED, AdFormatType.REWARDED, placementTag, resolvedUnitId, message = "Dismissed (earned=${earnedGuard.get()})")
                     if (!earnedGuard.get()) {
                         onDismissedWithoutReward()
                     }
@@ -567,6 +639,7 @@ class AdMobManager(
                     _rewardedState.value = AdLoadState.Failed(detail)
                     updateStatus(AdRuntimeStatus.FAILED, AdFormatType.REWARDED, placementTag, error.code.toString(), detail, useTestIds)
                     onAnalytics(AdNetworkType.ADMOB, AdFormatType.REWARDED, placementTag, AdAnalyticsEventType.FAILURE, resolvedUnitId, error.code.toString(), detail)
+                    emitDiagnostic(AdDiagnosticStage.FAILED, AdFormatType.REWARDED, placementTag, resolvedUnitId, error.code.toString(), detail)
                     onFailedToShow(detail)
                 }
             }
@@ -577,6 +650,7 @@ class AdMobManager(
                 runOnMain {
                     if (earnedGuard.compareAndSet(false, true)) {
                         onAnalytics(AdNetworkType.ADMOB, AdFormatType.REWARDED, placementTag, AdAnalyticsEventType.COMPLETE, resolvedUnitId, "", "")
+                        emitDiagnostic(AdDiagnosticStage.REWARD, AdFormatType.REWARDED, placementTag, resolvedUnitId, message = "Reward earned")
                         onEarnedReward(resolvedUnitId, claimId)
                     }
                 }
@@ -623,7 +697,9 @@ class AdMobManager(
                 maxAutoRetries = 3
             )
             if (gate != LoadGateDecision.Allowed) {
+                val waitMsg = AdRewardedStateResolver.formatWaitMessage(gate, "AdMob")
                 Log.d(TAG, "AdMob interstitial load skipped ($unitId): $gate")
+                emitDiagnostic(AdDiagnosticStage.COOLDOWN, AdFormatType.INTERSTITIAL, placementTag, unitId, "WAIT", waitMsg)
                 return@runOnMain
             }
 
@@ -738,7 +814,9 @@ class AdMobManager(
                 staleLoadTimeoutMs = STALE_LOAD_MS
             )
             if (gate != LoadGateDecision.Allowed) {
+                val waitMsg = AdRewardedStateResolver.formatWaitMessage(gate, "AdMob")
                 Log.d(TAG, "AdMob requestAndShowInterstitial skipped ($unitId): $gate")
+                emitDiagnostic(AdDiagnosticStage.COOLDOWN, AdFormatType.INTERSTITIAL, placementTag, unitId, "WAIT", waitMsg)
                 finish(false)
                 return@runOnMain
             }
@@ -870,7 +948,9 @@ class AdMobManager(
                 maxAutoRetries = 3
             )
             if (gate != LoadGateDecision.Allowed) {
+                val waitMsg = AdRewardedStateResolver.formatWaitMessage(gate, "AdMob")
                 Log.d(TAG, "AdMob native load throttled ($slotKey): $gate")
+                emitDiagnostic(AdDiagnosticStage.COOLDOWN, AdFormatType.NATIVE, placementTag, unitId, "WAIT", waitMsg)
                 onFailed("Native ad throttled")
                 return@runOnMain
             }

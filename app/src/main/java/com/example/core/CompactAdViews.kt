@@ -30,6 +30,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -152,7 +153,10 @@ fun ArenaCompactAdSlot(
             .fillMaxWidth()
             .then(
                 if (!adLoaded) {
-                    Modifier.height(0.dp)
+                    // Keep 1.dp height while loading so AndroidView attaches and measures reliably on real devices.
+                    Modifier
+                        .height(1.dp)
+                        .alpha(0f)
                 } else {
                     when (candidate.format) {
                         AdFormatType.BANNER -> Modifier.wrapContentHeight()
@@ -212,9 +216,19 @@ fun ArenaCompactAdSlot(
                                 candidate.useTestMode
                             )
                             val slotKey = AdLoadCoordinator.slotKey(AdNetworkType.ADMOB, candidate.format, "$normalizedKey:$unitId")
-                            if (unitId.isBlank() ||
-                                unifiedAdsManager.coordinator.canStartLoad(slotKey, AdLoadCoordinator.DEFAULT_MIN_RELOAD_MS, maxAutoRetries = 3) != LoadGateDecision.Allowed
-                            ) {
+                            val gate = if (unitId.isBlank()) null else unifiedAdsManager.coordinator.canStartLoad(
+                                slotKey, AdLoadCoordinator.DEFAULT_MIN_RELOAD_MS, maxAutoRetries = 3
+                            )
+                            if (unitId.isBlank() || gate != LoadGateDecision.Allowed) {
+                                unifiedAdsManager.recordDiagnostic(
+                                    network = AdNetworkType.ADMOB,
+                                    stage = if (unitId.isBlank()) AdDiagnosticStage.FAILED else AdDiagnosticStage.COOLDOWN,
+                                    format = candidate.format,
+                                    placement = normalizedKey,
+                                    unitId = unitId,
+                                    errorCode = if (unitId.isBlank()) "NO_ID" else "",
+                                    message = if (unitId.isBlank()) "Missing AdMob unit ID" else AdRewardedStateResolver.formatWaitMessage(gate!!, "AdMob")
+                                )
                                 advanceOrCollapse()
                             } else {
                                 val size = if (isMrec) {
@@ -302,10 +316,27 @@ fun ArenaCompactAdSlot(
                             val unityGameId = settings.unityGameId.trim().ifBlank { UnifiedAdsManager.DEFAULT_UNITY_GAME_ID }
                             val unityPlacement = candidate.unitId.trim()
                             val slotKey = AdLoadCoordinator.slotKey(AdNetworkType.UNITY, candidate.format, "$normalizedKey:$unityPlacement")
+                            val gate = if (unityPlacement.isBlank()) null else unifiedAdsManager.coordinator.canStartLoad(
+                                slotKey, AdLoadCoordinator.DEFAULT_MIN_RELOAD_MS, maxAutoRetries = 3
+                            )
                             if (activity == null || unityPlacement.isBlank() ||
                                 unifiedAdsManager.hasUnityModeConflict(unityGameId, candidate.useTestMode) ||
-                                unifiedAdsManager.coordinator.canStartLoad(slotKey, AdLoadCoordinator.DEFAULT_MIN_RELOAD_MS, maxAutoRetries = 3) != LoadGateDecision.Allowed
+                                gate != LoadGateDecision.Allowed
                             ) {
+                                val msg = when {
+                                    unityPlacement.isBlank() -> "Missing Unity placement ID"
+                                    unifiedAdsManager.hasUnityModeConflict(unityGameId, candidate.useTestMode) -> "Unity mode conflict — restart app"
+                                    gate != null && gate != LoadGateDecision.Allowed -> AdRewardedStateResolver.formatWaitMessage(gate, "Unity")
+                                    else -> "Activity unavailable"
+                                }
+                                unifiedAdsManager.recordDiagnostic(
+                                    network = AdNetworkType.UNITY,
+                                    stage = if (gate != null && gate != LoadGateDecision.Allowed) AdDiagnosticStage.COOLDOWN else AdDiagnosticStage.FAILED,
+                                    format = candidate.format,
+                                    placement = normalizedKey,
+                                    unitId = unityPlacement,
+                                    message = msg
+                                )
                                 advanceOrCollapse()
                             } else {
                                 val bannerSize = if (isMrec) UnityBannerSize(300, 250) else UnityBannerSize(320, 50)

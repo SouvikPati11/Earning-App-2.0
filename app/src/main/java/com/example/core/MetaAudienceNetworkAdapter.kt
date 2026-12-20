@@ -55,11 +55,20 @@ class MetaAudienceNetworkAdapter(
         unitId: String,
         errorCode: String,
         errorMessage: String
-    ) -> Unit
+    ) -> Unit,
+    private val onDiagnostic: (
+        stage: AdDiagnosticStage,
+        format: AdFormatType?,
+        placement: String,
+        unitId: String,
+        errorCode: String,
+        message: String
+    ) -> Unit = { _, _, _, _, _, _ -> }
 ) {
     private val appContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
     private val initStarted = AtomicBoolean(false)
+    private val pendingInitCallbacks = mutableListOf<(Boolean) -> Unit>()
 
     @Volatile
     private var lastAppliedTestMode: Boolean? = null
@@ -136,6 +145,7 @@ class MetaAudienceNetworkAdapter(
         lastAppliedTestMode = effectiveTestMode
         initStarted.set(true)
         updateStatus(AdRuntimeStatus.INITIALIZING, testMode = effectiveTestMode)
+        onDiagnostic(AdDiagnosticStage.INIT, null, "sdk", "", "", "Initializing (testMode=$effectiveTestMode)")
     }
 
     fun markInitResult(success: Boolean, message: String, testMode: Boolean) {
@@ -145,15 +155,24 @@ class MetaAudienceNetworkAdapter(
             if (_sdkStatus.value.status in setOf(AdRuntimeStatus.IDLE, AdRuntimeStatus.INITIALIZING, AdRuntimeStatus.FAILED)) {
                 updateStatus(AdRuntimeStatus.READY, testMode = effectiveTestMode)
             }
+            onDiagnostic(AdDiagnosticStage.INIT, null, "sdk", "", "", "Ready (testMode=$effectiveTestMode)")
         } else {
             initStarted.set(false)
+            val errMsg = message.ifBlank { "Meta SDK initialization failed" }
             updateStatus(
                 status = AdRuntimeStatus.FAILED,
                 errorCode = "INIT_FAIL",
-                errorMessage = message.ifBlank { "Meta SDK initialization failed" },
+                errorMessage = errMsg,
                 testMode = effectiveTestMode
             )
+            onDiagnostic(AdDiagnosticStage.FAILED, null, "sdk", "", "INIT_FAIL", errMsg)
         }
+        val callbacks = run {
+            val copy = pendingInitCallbacks.toList()
+            pendingInitCallbacks.clear()
+            copy
+        }
+        callbacks.forEach { cb -> cb(success) }
     }
 
     fun markDisabled() {
@@ -175,28 +194,30 @@ class MetaAudienceNetworkAdapter(
                     onInitComplete?.invoke(true)
                     return@runOnMain
                 }
+                if (onInitComplete != null) {
+                    pendingInitCallbacks.add(onInitComplete)
+                }
                 if (!initStarted.compareAndSet(false, true)) {
-                    // Already initializing from BcpArenaApplication or a prior call
+                    // Already initializing from BcpArenaApplication or a prior call — queued callback will run on completion.
                     return@runOnMain
                 }
                 updateStatus(AdRuntimeStatus.INITIALIZING, testMode = effectiveTestMode)
+                onDiagnostic(AdDiagnosticStage.INIT, null, "sdk", "", "", "Initializing (testMode=$effectiveTestMode)")
                 AudienceNetworkAds.buildInitSettings(appContext)
                     .withInitListener { result ->
                         runOnMain {
                             val ok = result.isSuccess
                             val msg = result.message.orEmpty()
-                            markInitResult(ok, msg, effectiveTestMode)
                             Log.d(TAG, "Meta Audience Network init (testMode=$effectiveTestMode): $ok - $msg")
-                            onInitComplete?.invoke(ok)
+                            markInitResult(ok, msg, effectiveTestMode)
                         }
                     }
                     .initialize()
             } catch (e: Exception) {
                 initStarted.set(false)
                 val msg = e.message ?: "Meta SDK init error"
-                markInitResult(false, msg, effectiveTestMode)
                 Log.w(TAG, "Meta SDK init warning: $msg")
-                onInitComplete?.invoke(false)
+                markInitResult(false, msg, effectiveTestMode)
             }
         }
     }
@@ -236,7 +257,8 @@ class MetaAudienceNetworkAdapter(
         placementId: String,
         testMode: Boolean,
         placementTag: String = "watch_ad",
-        forceReload: Boolean = false
+        forceReload: Boolean = false,
+        manualRetry: Boolean = false
     ) {
         runOnMain {
             val clean = placementId.trim()
@@ -245,6 +267,7 @@ class MetaAudienceNetworkAdapter(
                 val msg = "Meta Rewarded Placement ID is not configured."
                 _rewardedState.value = AdLoadState.Failed(msg)
                 updateStatus(AdRuntimeStatus.FAILED, AdFormatType.REWARDED, placementTag, "NO_ID", msg, effectiveTestMode)
+                onDiagnostic(AdDiagnosticStage.FAILED, AdFormatType.REWARDED, placementTag, "", "NO_ID", msg)
                 failPending(msg)
                 return@runOnMain
             }
@@ -253,6 +276,7 @@ class MetaAudienceNetworkAdapter(
                 _rewardedState.value = AdLoadState.Failed(msg)
                 updateStatus(AdRuntimeStatus.FAILED, AdFormatType.REWARDED, placementTag, "NO_NET", msg, effectiveTestMode)
                 onAnalytics(AdNetworkType.META, AdFormatType.REWARDED, placementTag, AdAnalyticsEventType.FAILURE, clean, "NO_NET", msg)
+                onDiagnostic(AdDiagnosticStage.FAILED, AdFormatType.REWARDED, placementTag, clean, "NO_NET", msg)
                 failPending(msg)
                 return@runOnMain
             }
@@ -268,20 +292,16 @@ class MetaAudienceNetworkAdapter(
             val gate = coordinator.canStartLoad(
                 key = slotKey,
                 minReloadIntervalMs = AdLoadCoordinator.META_FULLSCREEN_MIN_RELOAD_MS,
-                ignoreCooldown = forceReload
+                ignoreCooldown = forceReload || manualRetry
             )
             when (gate) {
                 LoadGateDecision.BlockedInFlight -> {
                     Log.d(TAG, "Skipping duplicate Meta rewarded load for $clean (already loading)")
+                    onDiagnostic(AdDiagnosticStage.COOLDOWN, AdFormatType.REWARDED, placementTag, clean, "IN_FLIGHT", "Already loading")
                     return@runOnMain
                 }
                 is LoadGateDecision.BlockedBackoff -> {
-                    val secs = (gate.remainingMs / 1000L).coerceAtLeast(1L)
-                    val msg = if (gate.isRateLimited) {
-                        "Rate limited — retrying in ${secs}s"
-                    } else {
-                        "Waiting ${secs}s before retrying Meta rewarded ad"
-                    }
+                    val msg = AdRewardedStateResolver.formatWaitMessage(gate, "Meta")
                     Log.d(TAG, "Meta rewarded load throttled ($clean): $msg")
                     _rewardedState.value = AdLoadState.Failed(msg)
                     updateStatus(
@@ -293,16 +313,24 @@ class MetaAudienceNetworkAdapter(
                         testMode = effectiveTestMode,
                         nextRetryAtMillis = coordinator.nextAllowedLoadAtMs(slotKey)
                     )
+                    onDiagnostic(AdDiagnosticStage.COOLDOWN, AdFormatType.REWARDED, placementTag, clean, if (gate.isRateLimited) "1002" else "BACKOFF", msg)
                     failPending(msg)
                     return@runOnMain
                 }
                 is LoadGateDecision.BlockedCooldown -> {
-                    val secs = (gate.remainingMs / 1000L).coerceAtLeast(1L)
-                    Log.d(TAG, "Meta rewarded load cooldown ($clean): ${secs}s remaining")
+                    val msg = AdRewardedStateResolver.formatWaitMessage(gate, "Meta")
+                    Log.d(TAG, "Meta rewarded load cooldown ($clean): $msg")
+                    _rewardedState.value = AdLoadState.Failed(msg)
+                    onDiagnostic(AdDiagnosticStage.COOLDOWN, AdFormatType.REWARDED, placementTag, clean, "COOLDOWN", msg)
+                    failPending(msg)
                     return@runOnMain
                 }
                 is LoadGateDecision.BlockedMaxRetries -> {
+                    val msg = AdRewardedStateResolver.formatWaitMessage(gate, "Meta")
                     Log.d(TAG, "Meta rewarded max auto-retries reached for $clean")
+                    _rewardedState.value = AdLoadState.Failed(msg)
+                    onDiagnostic(AdDiagnosticStage.COOLDOWN, AdFormatType.REWARDED, placementTag, clean, "MAX_RETRY", msg)
+                    failPending(msg)
                     return@runOnMain
                 }
                 LoadGateDecision.Allowed -> Unit
@@ -316,6 +344,7 @@ class MetaAudienceNetworkAdapter(
             _rewardedState.value = AdLoadState.Loading
             updateStatus(AdRuntimeStatus.LOADING, AdFormatType.REWARDED, placementTag, testMode = effectiveTestMode)
             onAnalytics(AdNetworkType.META, AdFormatType.REWARDED, placementTag, AdAnalyticsEventType.REQUEST, clean, "", "")
+            onDiagnostic(AdDiagnosticStage.REQUEST, AdFormatType.REWARDED, placementTag, clean, "", "Requesting Meta rewarded (test=$effectiveTestMode)")
 
             try {
                 val ad = RewardedVideoAd(appContext, clean)
@@ -350,6 +379,14 @@ class MetaAudienceNetworkAdapter(
                                 nextRetryAtMillis = coordinator.nextAllowedLoadAtMs(slotKey)
                             )
                             onAnalytics(AdNetworkType.META, AdFormatType.REWARDED, placementTag, AdAnalyticsEventType.FAILURE, clean, code, rawMsg)
+                            onDiagnostic(
+                                if (isNoFill) AdDiagnosticStage.NO_FILL else AdDiagnosticStage.FAILED,
+                                AdFormatType.REWARDED,
+                                placementTag,
+                                clean,
+                                code,
+                                displayMsg
+                            )
                             failPending(displayMsg)
                         }
                     }
@@ -362,6 +399,7 @@ class MetaAudienceNetworkAdapter(
                             _rewardedState.value = AdLoadState.Ready
                             updateStatus(AdRuntimeStatus.LOADED, AdFormatType.REWARDED, placementTag, testMode = effectiveTestMode)
                             onAnalytics(AdNetworkType.META, AdFormatType.REWARDED, placementTag, AdAnalyticsEventType.LOAD, clean, "", "")
+                            onDiagnostic(AdDiagnosticStage.LOADED, AdFormatType.REWARDED, placementTag, clean, "", "Loaded")
                             val pending = pendingShow
                             if (pending != null && pending.placementId == clean) {
                                 pendingTimeout?.let { mainHandler.removeCallbacks(it) }
@@ -386,12 +424,14 @@ class MetaAudienceNetworkAdapter(
                         runOnMain {
                             updateStatus(AdRuntimeStatus.SHOWING, AdFormatType.REWARDED, placementTag, testMode = effectiveTestMode)
                             onAnalytics(AdNetworkType.META, AdFormatType.REWARDED, placementTag, AdAnalyticsEventType.IMPRESSION, clean, "", "")
+                            onDiagnostic(AdDiagnosticStage.SHOWING, AdFormatType.REWARDED, placementTag, clean, "", "Impression logged")
                         }
                     }
 
                     override fun onRewardedVideoCompleted() {
                         runOnMain {
                             if (earnedGuard.compareAndSet(false, true)) {
+                                onDiagnostic(AdDiagnosticStage.REWARD, AdFormatType.REWARDED, placementTag, clean, "", "Completed")
                                 activeRewardedCallbacks?.let { cb ->
                                     onAnalytics(AdNetworkType.META, AdFormatType.REWARDED, placementTag, AdAnalyticsEventType.COMPLETE, clean, "", "")
                                     cb.onEarned(clean)
@@ -410,6 +450,7 @@ class MetaAudienceNetworkAdapter(
                             if (rewardedAd === ad) rewardedAd = null
                             _rewardedState.value = AdLoadState.Idle
                             updateStatus(AdRuntimeStatus.READY, AdFormatType.REWARDED, placementTag, testMode = effectiveTestMode)
+                            onDiagnostic(AdDiagnosticStage.DISMISSED, AdFormatType.REWARDED, placementTag, clean, "", "Closed (earned=${earnedGuard.get()})")
                             if (!earnedGuard.get()) {
                                 cb?.onDismissedWithoutReward?.invoke()
                             }
@@ -494,12 +535,13 @@ class MetaAudienceNetworkAdapter(
             pendingTimeout = timeout
             mainHandler.postDelayed(timeout, 10_000L)
 
+            onDiagnostic(AdDiagnosticStage.SHOW_REQUEST, AdFormatType.REWARDED, placementTag, clean, "", "Waiting for Meta rewarded")
             val slotKey = AdLoadCoordinator.slotKey(AdNetworkType.META, AdFormatType.REWARDED, clean)
             if (coordinator.isLoading(slotKey) && loadedRewardedPlacement == clean) {
                 // Already loading — wait for the in-flight request instead of destroying and reloading!
                 return@runOnMain
             }
-            loadRewardedAd(clean, effectiveTestMode, placementTag, forceReload = false)
+            loadRewardedAd(clean, effectiveTestMode, placementTag, forceReload = false, manualRetry = true)
         }
     }
 
@@ -559,7 +601,9 @@ class MetaAudienceNetworkAdapter(
                 maxAutoRetries = 3
             )
             if (gate != LoadGateDecision.Allowed) {
+                val waitMsg = AdRewardedStateResolver.formatWaitMessage(gate, "Meta")
                 Log.d(TAG, "Meta interstitial load skipped ($clean): $gate")
+                onDiagnostic(AdDiagnosticStage.COOLDOWN, AdFormatType.INTERSTITIAL, placementTag, clean, "WAIT", waitMsg)
                 return@runOnMain
             }
 
@@ -832,7 +876,9 @@ class MetaAudienceNetworkAdapter(
             maxAutoRetries = 3
         )
         if (gate != LoadGateDecision.Allowed) {
+            val waitMsg = AdRewardedStateResolver.formatWaitMessage(gate, "Meta")
             Log.d(TAG, "Meta banner load throttled ($slotKey): $gate")
+            onDiagnostic(AdDiagnosticStage.COOLDOWN, formatType, placementTag, clean, "WAIT", waitMsg)
             runOnMain { onFailed("Meta banner throttled") }
             return null
         }

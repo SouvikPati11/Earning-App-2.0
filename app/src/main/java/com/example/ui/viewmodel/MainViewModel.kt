@@ -295,7 +295,12 @@ class MainViewModel(
             .map { snap ->
                 val setting = snap.toObject(AppSetting::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                 if (setting != null && setting.payloadJson.isNotBlank()) {
-                    try { json.decodeFromString<AdMobSettingsPayload>(setting.payloadJson) } catch (_: Exception) { AdMobSettingsPayload() }
+                    try {
+                        json.decodeFromString<AdMobSettingsPayload>(setting.payloadJson)
+                    } catch (e: Exception) {
+                        android.util.Log.w("MainViewModel", "Failed to decode app_settings/admob JSON (${e::class.simpleName}); using defaults")
+                        AdMobSettingsPayload()
+                    }
                 } else AdMobSettingsPayload()
             }
             .catch { unwrapFirestoreError(it); emit(AdMobSettingsPayload()) }

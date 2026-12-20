@@ -215,19 +215,30 @@ fun EarnScreen(
     val adState by unifiedAdsManager.rewardedState.collectAsState()
     val adShowPhase by unifiedAdsManager.adShowPhase.collectAsState()
 
-    val anyAdRequired = true
-
+    val rewardedPlacementKey = when (selectedTab) {
+        EarnTab.SCRATCH -> AdPlacementKeys.SCRATCH_CARD
+        EarnTab.SPIN -> AdPlacementKeys.SPIN_WHEEL
+        EarnTab.CHECKIN, EarnTab.WATCH_AD -> AdPlacementKeys.WATCH_AD
+    }
     LaunchedEffect(
-        adMobSettings,
-        anyAdRequired,
-        selectedTab
+        adMobSettings.adsEnabled,
+        adMobSettings.rewardedEnabled,
+        adMobSettings.unityEnabled,
+        adMobSettings.unityTestMode,
+        adMobSettings.unityGameId,
+        adMobSettings.unityRewardedPlacement,
+        adMobSettings.unityCashRewardPolicyApproved,
+        adMobSettings.admobEnabled,
+        adMobSettings.admobTestMode,
+        adMobSettings.rewardedUnitId,
+        adMobSettings.admobCashRewardPolicyApproved,
+        adMobSettings.metaEnabled,
+        adMobSettings.metaTestMode,
+        adMobSettings.metaPlacementRewarded,
+        adMobSettings.metaCashRewardPolicyApproved,
+        rewardedPlacementKey
     ) {
-        if (adMobSettings.adsEnabled || anyAdRequired) {
-            val rewardedPlacementKey = when (selectedTab) {
-                EarnTab.SCRATCH -> AdPlacementKeys.SCRATCH_CARD
-                EarnTab.SPIN -> AdPlacementKeys.SPIN_WHEEL
-                EarnTab.CHECKIN, EarnTab.WATCH_AD -> AdPlacementKeys.WATCH_AD
-            }
+        if (adMobSettings.adsEnabled && adState !is AdLoadState.Ready && adState !is AdLoadState.Loading) {
             unifiedAdsManager.loadRewardedAd(adMobSettings, placementTag = rewardedPlacementKey)
         }
     }
@@ -341,15 +352,10 @@ fun EarnScreen(
                     checkins = checkins,
                     onReloadAd = { unifiedAdsManager.loadRewardedAd(adMobSettings, forceReload = false, placementTag = AdPlacementKeys.WATCH_AD) },
                     onClaimCheckin = {
-                        if (requireAd && adState !is AdLoadState.Ready) {
-                            unifiedAdsManager.loadRewardedAd(adMobSettings, forceReload = false, placementTag = AdPlacementKeys.WATCH_AD)
-                            onShowMessage("Loading rewarded ad...")
-                        } else {
-                            runWithOptionalAdGate(requireAd, AdPlacementKeys.WATCH_AD, true, {}) { claimId ->
-                                ArenaFeedback.playTone(context, soundEnabled, ArenaFeedback.CueType.REWARD)
-                                ArenaFeedback.vibrate(context, hapticsEnabled)
-                                onClaimCheckin(claimId)
-                            }
+                        runWithOptionalAdGate(requireAd, AdPlacementKeys.WATCH_AD, true, {}) { claimId ->
+                            ArenaFeedback.playTone(context, soundEnabled, ArenaFeedback.CueType.REWARD)
+                            ArenaFeedback.vibrate(context, hapticsEnabled)
+                            onClaimCheckin(claimId)
                         }
                     }
                 )
@@ -378,11 +384,6 @@ fun EarnScreen(
                             onAdAborted(msg)
                         } else if (!adMobSettings.adsEnabled) {
                             val msg = "Rewarded ads are paused — 0 BCP awarded."
-                            onShowMessage(msg)
-                            onAdAborted(msg)
-                        } else if (adState !is AdLoadState.Ready) {
-                            unifiedAdsManager.loadRewardedAd(adMobSettings, forceReload = false, placementTag = "scratch")
-                            val msg = "Loading rewarded ad... Tap again in a moment."
                             onShowMessage(msg)
                             onAdAborted(msg)
                         } else {
@@ -429,11 +430,6 @@ fun EarnScreen(
                             onAdAborted(msg)
                         } else if (!adMobSettings.adsEnabled) {
                             val msg = "Rewarded ads are paused — 0 BCP awarded."
-                            onShowMessage(msg)
-                            onAdAborted(msg)
-                        } else if (adState !is AdLoadState.Ready) {
-                            unifiedAdsManager.loadRewardedAd(adMobSettings, forceReload = false, placementTag = "spin")
-                            val msg = "Loading rewarded ad... Tap again in a moment."
                             onShowMessage(msg)
                             onAdAborted(msg)
                         } else {
@@ -803,6 +799,22 @@ private fun ScratchCardModule(
     var popupNotice by remember { mutableStateOf<String?>(null) }
     val claimedRoundIds = remember { mutableStateListOf<String>() }
 
+    LaunchedEffect(adState) {
+        when (adState) {
+            is AdLoadState.Ready -> {
+                if (popupNotice?.startsWith("Loading rewarded ad", ignoreCase = true) == true) {
+                    popupNotice = null
+                }
+            }
+            is AdLoadState.Failed -> {
+                if (!claimStarted && showWinPopup) {
+                    popupNotice = adState.reason
+                }
+            }
+            else -> Unit
+        }
+    }
+
     val resetCardForNext: () -> Unit = {
         revealedSession = null
         foilScratchedEnough = false
@@ -1157,11 +1169,12 @@ private fun ScratchCardModule(
                 alreadyClaimed -> "Next Scratch Card"
                 isInFlight || claimStarted -> "Verifying Reward..."
                 adState is AdLoadState.Loading -> "Loading Ad..."
+                adState is AdLoadState.Failed -> "Retry Ad & Claim +$pendingRewardBcp BCP"
                 else -> "Watch Ad & Claim +$pendingRewardBcp BCP"
             },
             primaryButtonTag = if (alreadyClaimed) "scratch_popup_next_button" else "scratch_popup_watch_ad_button",
-            primaryButtonEnabled = if (alreadyClaimed) true else (!isInFlight && !claimStarted && adState !is AdLoadState.Loading),
-            primaryButtonLoading = !alreadyClaimed && (isInFlight || claimStarted || adState is AdLoadState.Loading),
+            primaryButtonEnabled = if (alreadyClaimed) true else (!isInFlight && !claimStarted),
+            primaryButtonLoading = !alreadyClaimed && (isInFlight || claimStarted),
             primaryButtonColor = if (alreadyClaimed) EmeraldPrimary else GoldDeepLight,
             primaryButtonSkirt = if (alreadyClaimed) EmeraldSkirt else GoldSkirt,
             primaryButtonIcon = if (alreadyClaimed) Icons.Filled.CheckCircle else Icons.Filled.OndemandVideo,
@@ -1177,9 +1190,6 @@ private fun ScratchCardModule(
             onPrimaryClick = {
                 if (alreadyClaimed) {
                     resetCardForNext()
-                } else if (adState !is AdLoadState.Ready) {
-                    onReloadAd()
-                    popupNotice = "Loading rewarded ad... Tap again when ready."
                 } else {
                     startClaimAfterScratch()
                 }
@@ -1239,6 +1249,22 @@ private fun SpinWheelModule(
     val claimedRoundIds = remember { mutableStateListOf<String>() }
     var lastResult by remember { mutableStateOf<SpinSession?>(null) }
     val textMeasurer = rememberTextMeasurer()
+
+    LaunchedEffect(adState) {
+        when (adState) {
+            is AdLoadState.Ready -> {
+                if (popupNotice?.startsWith("Loading rewarded ad", ignoreCase = true) == true) {
+                    popupNotice = null
+                }
+            }
+            is AdLoadState.Failed -> {
+                if (!claimStarted && showWinPopup) {
+                    popupNotice = adState.reason
+                }
+            }
+            else -> Unit
+        }
+    }
 
     val startClaimForCurrentSpin: () -> Unit = {
         val roundId = pendingRoundId
@@ -1533,11 +1559,12 @@ private fun SpinWheelModule(
                 alreadyClaimed -> "Done"
                 isInFlight || claimStarted -> "Verifying Reward..."
                 adState is AdLoadState.Loading -> "Loading Ad..."
+                adState is AdLoadState.Failed -> "Retry Ad & Claim +$pendingWonBcp BCP"
                 else -> "Watch Ad & Claim +$pendingWonBcp BCP"
             },
             primaryButtonTag = if (alreadyClaimed) "spin_popup_done_button" else "spin_popup_watch_ad_button",
-            primaryButtonEnabled = if (alreadyClaimed) true else (!isInFlight && !claimStarted && adState !is AdLoadState.Loading),
-            primaryButtonLoading = !alreadyClaimed && (isInFlight || claimStarted || adState is AdLoadState.Loading),
+            primaryButtonEnabled = if (alreadyClaimed) true else (!isInFlight && !claimStarted),
+            primaryButtonLoading = !alreadyClaimed && (isInFlight || claimStarted),
             primaryButtonColor = if (alreadyClaimed) EmeraldPrimary else GoldDeepLight,
             primaryButtonSkirt = if (alreadyClaimed) EmeraldSkirt else GoldSkirt,
             primaryButtonIcon = if (alreadyClaimed) Icons.Filled.CheckCircle else Icons.Filled.OndemandVideo,
@@ -1555,9 +1582,6 @@ private fun SpinWheelModule(
                     showWinPopup = false
                     pendingRoundId = null
                     pendingSpinSegmentIdx = -1
-                } else if (adState !is AdLoadState.Ready) {
-                    onReloadAd()
-                    popupNotice = "Loading rewarded ad... Tap again when ready."
                 } else {
                     startClaimForCurrentSpin()
                 }
@@ -1678,7 +1702,7 @@ private fun WatchAdModule(
                     adState is AdLoadState.Idle -> "Tap Load Ad"
                     adState is AdLoadState.Loading -> "Loading ad..."
                     adState is AdLoadState.Ready -> "Ad ready (+$nextTierReward BCP)"
-                    adState is AdLoadState.Failed -> "Ad unavailable"
+                    adState is AdLoadState.Failed -> "Ad unavailable: ${adState.reason}"
                     else -> "Ready"
                 }
                 Text(statusLabel, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)

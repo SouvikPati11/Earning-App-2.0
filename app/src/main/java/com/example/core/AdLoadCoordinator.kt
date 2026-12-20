@@ -357,4 +357,159 @@ object AdIdSafetyPolicy {
         val safe = widthDp.coerceAtLeast(320)
         return (safe / 16) * 16
     }
+
+    /**
+     * Returns a non-sensitive masked identifier suitable for on-device diagnostics UI.
+     */
+    fun maskUnitId(unitId: String): String {
+        val clean = unitId.trim()
+        if (clean.isEmpty()) return "<blank>"
+        if (isGoogleTestId(clean)) {
+            val tail = clean.substringAfter('/', clean.takeLast(6))
+            return "test:$tail"
+        }
+        return if (clean.length <= 8) clean else "...${clean.takeLast(6)}"
+    }
 }
+
+enum class AdDiagnosticStage(val label: String) {
+    INIT("INIT"),
+    REQUEST("REQ"),
+    LOADED("LOADED"),
+    NO_FILL("NO FILL"),
+    FAILED("FAIL"),
+    SHOW_REQUEST("SHOW REQ"),
+    SHOWING("SHOWING"),
+    DISMISSED("DISMISS"),
+    REWARD("REWARD"),
+    COOLDOWN("WAIT"),
+    POLICY("POLICY")
+}
+
+data class AdDiagnosticEntry(
+    val timestampMs: Long,
+    val network: AdNetworkType,
+    val format: AdFormatType?,
+    val placement: String,
+    val stage: AdDiagnosticStage,
+    val unitIdMasked: String = "",
+    val errorCode: String = "",
+    val message: String = ""
+) {
+    fun summary(): String {
+        val parts = mutableListOf<String>()
+        if (format != null) parts += format.name
+        if (placement.isNotBlank()) parts += placement
+        if (unitIdMasked.isNotBlank()) parts += unitIdMasked
+        if (errorCode.isNotBlank()) parts += "code=$errorCode"
+        if (message.isNotBlank()) parts += message
+        return parts.joinToString(" • ")
+    }
+}
+
+/**
+ * Thread-safe, bounded ring buffer of non-PII ad SDK runtime diagnostics.
+ */
+class AdDiagnosticsBuffer(
+    private val maxEntries: Int = 40,
+    private val clockMs: () -> Long = { System.currentTimeMillis() }
+) {
+    private val entries = ArrayDeque<AdDiagnosticEntry>()
+
+    @Synchronized
+    fun record(
+        network: AdNetworkType,
+        stage: AdDiagnosticStage,
+        format: AdFormatType? = null,
+        placement: String = "",
+        unitId: String = "",
+        errorCode: String = "",
+        message: String = ""
+    ): List<AdDiagnosticEntry> {
+        val entry = AdDiagnosticEntry(
+            timestampMs = clockMs(),
+            network = network,
+            format = format,
+            placement = placement.trim().take(48),
+            stage = stage,
+            unitIdMasked = if (unitId.isBlank()) "" else AdIdSafetyPolicy.maskUnitId(unitId),
+            errorCode = sanitizeText(errorCode, 32),
+            message = sanitizeText(message, 140)
+        )
+        entries.addFirst(entry)
+        while (entries.size > maxEntries) {
+            entries.removeLast()
+        }
+        return entries.toList()
+    }
+
+    @Synchronized
+    fun snapshot(): List<AdDiagnosticEntry> = entries.toList()
+
+    @Synchronized
+    fun clear(): List<AdDiagnosticEntry> {
+        entries.clear()
+        return emptyList()
+    }
+
+    companion object {
+        private val EMAIL_REGEX = Regex("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}")
+        private val BEARER_REGEX = Regex("(?i)(bearer|token|secret|key|password)\\s*[:=]\\s*\\S+")
+
+        fun sanitizeText(raw: String, maxLen: Int): String {
+            if (raw.isBlank()) return ""
+            return raw
+                .replace(EMAIL_REGEX, "[redacted]")
+                .replace(BEARER_REGEX, "$1=[redacted]")
+                .trim()
+                .take(maxLen)
+        }
+    }
+}
+
+/**
+ * Computes the single UI-facing rewarded ad state across all active candidate networks
+ * so a stale Loading/Idle state from one network never hides a Ready ad on another.
+ */
+object AdRewardedStateResolver {
+    fun resolve(
+        candidateNetworks: List<AdNetworkType>,
+        statesByNetwork: Map<AdNetworkType, AdLoadState>,
+        policyBlockedMessage: String? = null
+    ): AdLoadState {
+        if (candidateNetworks.isEmpty()) {
+            return if (!policyBlockedMessage.isNullOrBlank()) {
+                AdLoadState.Failed(policyBlockedMessage)
+            } else {
+                AdLoadState.Idle
+            }
+        }
+        val states = candidateNetworks.mapNotNull { statesByNetwork[it] }
+        if (states.any { it is AdLoadState.Ready }) return AdLoadState.Ready
+        if (states.any { it is AdLoadState.Loading }) return AdLoadState.Loading
+        val firstFailed = states.firstOrNull { it is AdLoadState.Failed } as? AdLoadState.Failed
+        if (firstFailed != null) return firstFailed
+        return AdLoadState.Idle
+    }
+
+    fun formatWaitMessage(decision: LoadGateDecision, networkLabel: String): String = when (decision) {
+        LoadGateDecision.Allowed -> ""
+        LoadGateDecision.BlockedInFlight -> "$networkLabel ad is already loading..."
+        is LoadGateDecision.BlockedBackoff -> {
+            val secs = ((decision.remainingMs + 999L) / 1000L).coerceAtLeast(1L)
+            if (decision.isRateLimited) {
+                "$networkLabel rate limited — wait ${secs}s before retrying."
+            } else {
+                "$networkLabel retrying in ${secs}s. Please wait."
+            }
+        }
+        is LoadGateDecision.BlockedCooldown -> {
+            val secs = ((decision.remainingMs + 999L) / 1000L).coerceAtLeast(1L)
+            "Please wait ${secs}s before reloading $networkLabel ad."
+        }
+        is LoadGateDecision.BlockedMaxRetries -> {
+            "$networkLabel unavailable after ${decision.attempts} attempts. Tap Reload to try again."
+        }
+    }
+}
+

@@ -21,6 +21,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -82,11 +83,47 @@ class UnifiedAdsManager(
     private val mainHandler = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
-    val metaAdapter = MetaAudienceNetworkAdapter(context, coordinator) { network, format, placement, eventType, unitId, errCode, errMsg ->
-        recordAnalytics(network, format, placement, eventType, unitId, errCode, errMsg)
+    private val diagnosticsBuffer = AdDiagnosticsBuffer(maxEntries = 40)
+    private val _diagnostics = MutableStateFlow<List<AdDiagnosticEntry>>(emptyList())
+    val diagnostics: StateFlow<List<AdDiagnosticEntry>> = _diagnostics.asStateFlow()
+
+    fun recordDiagnostic(
+        network: AdNetworkType,
+        stage: AdDiagnosticStage,
+        format: AdFormatType? = null,
+        placement: String = "",
+        unitId: String = "",
+        errorCode: String = "",
+        message: String = ""
+    ) {
+        _diagnostics.value = diagnosticsBuffer.record(
+            network = network,
+            stage = stage,
+            format = format,
+            placement = placement,
+            unitId = unitId,
+            errorCode = errorCode,
+            message = message
+        )
     }
 
+    fun clearDiagnostics() {
+        _diagnostics.value = diagnosticsBuffer.clear()
+    }
+
+    val metaAdapter = MetaAudienceNetworkAdapter(
+        context = context,
+        coordinator = coordinator,
+        onAnalytics = { network, format, placement, eventType, unitId, errCode, errMsg ->
+            recordAnalytics(network, format, placement, eventType, unitId, errCode, errMsg)
+        },
+        onDiagnostic = { stage, format, placement, unitId, errCode, msg ->
+            recordDiagnostic(AdNetworkType.META, stage, format, placement, unitId, errCode, msg)
+        }
+    )
+
     private val _unityRewardedReady = MutableStateFlow(false)
+    private val _unityRewardedState = MutableStateFlow<AdLoadState>(AdLoadState.Idle)
     private val _unityInterstitialReady = MutableStateFlow(false)
     private val _unityInitStarted = AtomicBoolean(false)
     private var lastUnityGameId: String = ""
@@ -96,6 +133,7 @@ class UnifiedAdsManager(
     private var lastUnityRewardedPlacement: String = ""
     private var lastUnityInterstitialPlacement: String = ""
     private var lastPreloadKey: String = ""
+    private var lastAdMobPreloadKey: String = ""
     private var lastInterstitialShownAtMs: Long = 0L
     private val lastInterstitialShownByPlacement = mutableMapOf<String, Long>()
     private val networkTestModeMap = java.util.concurrent.ConcurrentHashMap<AdNetworkType, Boolean>()
@@ -137,13 +175,42 @@ class UnifiedAdsManager(
     @Volatile
     private var activeRewardedNetwork: AdNetworkType = AdNetworkType.UNITY
 
+    @Volatile
+    private var activeRewardedCandidates: List<AdNetworkType> = emptyList()
+
+    @Volatile
+    private var activeRewardedPolicyBlockedMessage: String? = null
+
     private val _rewardedState = MutableStateFlow<AdLoadState>(AdLoadState.Idle)
     val rewardedState: StateFlow<AdLoadState> = _rewardedState.asStateFlow()
 
     private val _adShowPhase = MutableStateFlow<AdShowPhase>(AdShowPhase.Idle)
     val adShowPhase: StateFlow<AdShowPhase> = _adShowPhase.asStateFlow()
 
+    private fun syncAggregateRewardedState() {
+        val candidates = if (activeRewardedCandidates.isNotEmpty()) {
+            activeRewardedCandidates
+        } else if (activeRewardedPolicyBlockedMessage != null) {
+            emptyList()
+        } else {
+            listOf(activeRewardedNetwork)
+        }
+        val statesByNetwork = mapOf(
+            AdNetworkType.UNITY to _unityRewardedState.value,
+            AdNetworkType.ADMOB to adMobManager.rewardedState.value,
+            AdNetworkType.META to metaAdapter.rewardedState.value
+        )
+        _rewardedState.value = AdRewardedStateResolver.resolve(
+            candidateNetworks = candidates,
+            statesByNetwork = statesByNetwork,
+            policyBlockedMessage = activeRewardedPolicyBlockedMessage
+        )
+    }
+
     init {
+        adMobManager.setDiagnosticListener { stage, format, placement, unitId, errCode, msg ->
+            recordDiagnostic(AdNetworkType.ADMOB, stage, format, placement, unitId, errCode, msg)
+        }
         scope.launch {
             adMobManager.sdkStatus.collect { snap ->
                 val prev = _networkStatus.value[AdNetworkType.ADMOB]
@@ -157,18 +224,13 @@ class UnifiedAdsManager(
             }
         }
         scope.launch {
-            adMobManager.rewardedState.collect { state ->
-                if (activeRewardedNetwork == AdNetworkType.ADMOB) {
-                    _rewardedState.value = state
-                }
-            }
+            adMobManager.rewardedState.collect { syncAggregateRewardedState() }
         }
         scope.launch {
-            metaAdapter.rewardedState.collect { state ->
-                if (activeRewardedNetwork == AdNetworkType.META) {
-                    _rewardedState.value = state
-                }
-            }
+            metaAdapter.rewardedState.collect { syncAggregateRewardedState() }
+        }
+        scope.launch {
+            _unityRewardedState.collect { syncAggregateRewardedState() }
         }
     }
 
@@ -372,6 +434,7 @@ class UnifiedAdsManager(
                 initializedUnityTestMode = effectiveTestMode
             }
             updateUnityStatus(AdRuntimeStatus.INITIALIZING, testMode = effectiveTestMode)
+            recordDiagnostic(AdNetworkType.UNITY, AdDiagnosticStage.INIT, null, "sdk", resolvedGameId, message = "Initializing (testMode=$effectiveTestMode)")
             try {
                 UnityAds.initialize(
                     context.applicationContext,
@@ -385,6 +448,7 @@ class UnifiedAdsManager(
                                 if (current in setOf(null, AdRuntimeStatus.IDLE, AdRuntimeStatus.INITIALIZING, AdRuntimeStatus.FAILED)) {
                                     updateUnityStatus(AdRuntimeStatus.READY, testMode = effectiveTestMode)
                                 }
+                                recordDiagnostic(AdNetworkType.UNITY, AdDiagnosticStage.INIT, null, "sdk", resolvedGameId, message = "Ready (testMode=$effectiveTestMode)")
                                 val callbacks = synchronized(pendingUnityCallbacks) {
                                     pendingUnityCallbacks.toList().also { pendingUnityCallbacks.clear() }
                                 }
@@ -401,16 +465,16 @@ class UnifiedAdsManager(
                                 initializedUnityTestMode = null
                                 initializedUnityGameId = null
                                 synchronized(pendingUnityCallbacks) { pendingUnityCallbacks.clear() }
+                                val code = error?.name ?: "INIT_FAIL"
                                 val detail = message ?: error?.name ?: "Unity init failed"
                                 updateUnityStatus(
                                     status = AdRuntimeStatus.FAILED,
-                                    errorCode = error?.name ?: "INIT_FAIL",
+                                    errorCode = code,
                                     errorMessage = detail,
                                     testMode = effectiveTestMode
                                 )
-                                if (activeRewardedNetwork == AdNetworkType.UNITY) {
-                                    _rewardedState.value = AdLoadState.Failed(detail)
-                                }
+                                recordDiagnostic(AdNetworkType.UNITY, AdDiagnosticStage.FAILED, null, "sdk", resolvedGameId, code, detail)
+                                _unityRewardedState.value = AdLoadState.Failed(detail)
                                 failPendingUnityShow("Unity Ads init failed: $detail")
                                 Log.w(TAG, "Unity Ads init failed: $error - $message")
                             }
@@ -422,14 +486,17 @@ class UnifiedAdsManager(
                 initializedUnityTestMode = null
                 initializedUnityGameId = null
                 synchronized(pendingUnityCallbacks) { pendingUnityCallbacks.clear() }
+                val errMsg = e.message ?: "Unity init error"
                 updateUnityStatus(
                     status = AdRuntimeStatus.FAILED,
                     errorCode = "INIT_EXC",
-                    errorMessage = e.message ?: "Unity init error",
+                    errorMessage = errMsg,
                     testMode = effectiveTestMode
                 )
-                failPendingUnityShow("Unity Ads init error: ${e.message}")
-                Log.w(TAG, "Unity Ads init exception: ${e.message}")
+                recordDiagnostic(AdNetworkType.UNITY, AdDiagnosticStage.FAILED, null, "sdk", resolvedGameId, "INIT_EXC", errMsg)
+                _unityRewardedState.value = AdLoadState.Failed(errMsg)
+                failPendingUnityShow("Unity Ads init error: $errMsg")
+                Log.w(TAG, "Unity Ads init exception: $errMsg")
             }
         }
     }
@@ -476,23 +543,57 @@ class UnifiedAdsManager(
         val configChanged = lastPreloadKey != preloadKey
         lastPreloadKey = preloadKey
 
+        val admobPreloadKey = listOf(
+            settings.admobTestMode,
+            settings.rewardedUnitId,
+            settings.interstitialUnitId
+        ).joinToString("|")
+        val admobConfigChanged = lastAdMobPreloadKey.isNotEmpty() && lastAdMobPreloadKey != admobPreloadKey
+        lastAdMobPreloadKey = admobPreloadKey
+
         val order = settings.resolvedPriorityOrder()
         activeRewardedNetwork = order.firstOrNull { settings.isNetworkEnabled(it) } ?: settings.effectiveAdMode().network
+        val eligibleRewarded = order.filter {
+            settings.rewardedEnabled && settings.isNetworkEnabled(it) && settings.isCashRewardPolicyApproved(it)
+        }
+        activeRewardedCandidates = eligibleRewarded
+        activeRewardedPolicyBlockedMessage = if (settings.rewardedEnabled && eligibleRewarded.isEmpty()) {
+            "Rewarded cash-reward policy is OFF in Admin Panel. Enable network approval after policy confirmation."
+        } else {
+            null
+        }
+        syncAggregateRewardedState()
 
         val forceDebugTest = BuildConfig.DEBUG
         networkTestModeMap[AdNetworkType.UNITY] = forceDebugTest || settings.isNetworkTestMode(AdNetworkType.UNITY)
         networkTestModeMap[AdNetworkType.ADMOB] = forceDebugTest || settings.isNetworkTestMode(AdNetworkType.ADMOB)
         networkTestModeMap[AdNetworkType.META] = forceDebugTest || settings.isNetworkTestMode(AdNetworkType.META)
 
-        setRewardedPolicyBlocked(AdNetworkType.UNITY, settings.unityEnabled && !settings.isCashRewardPolicyApproved(AdNetworkType.UNITY))
-        setRewardedPolicyBlocked(AdNetworkType.ADMOB, settings.admobEnabled && !settings.isCashRewardPolicyApproved(AdNetworkType.ADMOB))
-        setRewardedPolicyBlocked(AdNetworkType.META, settings.metaEnabled && !settings.isCashRewardPolicyApproved(AdNetworkType.META))
+        val unityPolicyBlocked = settings.unityEnabled && !settings.isCashRewardPolicyApproved(AdNetworkType.UNITY)
+        val admobPolicyBlocked = settings.admobEnabled && !settings.isCashRewardPolicyApproved(AdNetworkType.ADMOB)
+        val metaPolicyBlocked = settings.metaEnabled && !settings.isCashRewardPolicyApproved(AdNetworkType.META)
+        setRewardedPolicyBlocked(AdNetworkType.UNITY, unityPolicyBlocked)
+        setRewardedPolicyBlocked(AdNetworkType.ADMOB, admobPolicyBlocked)
+        setRewardedPolicyBlocked(AdNetworkType.META, metaPolicyBlocked)
+
+        if (configChanged && settings.rewardedEnabled) {
+            if (unityPolicyBlocked) {
+                recordDiagnostic(AdNetworkType.UNITY, AdDiagnosticStage.POLICY, AdFormatType.REWARDED, "preload", settings.unityRewardedPlacement, "POLICY_OFF", "Cash-reward policy approval OFF")
+            }
+            if (admobPolicyBlocked) {
+                recordDiagnostic(AdNetworkType.ADMOB, AdDiagnosticStage.POLICY, AdFormatType.REWARDED, "preload", settings.rewardedUnitId, "POLICY_OFF", "Cash-reward policy approval OFF")
+            }
+            if (metaPolicyBlocked) {
+                recordDiagnostic(AdNetworkType.META, AdDiagnosticStage.POLICY, AdFormatType.REWARDED, "preload", settings.metaPlacementRewarded, "POLICY_OFF", "Cash-reward policy approval OFF")
+            }
+        }
 
         if (settings.unityEnabled) {
             val unityTest = networkTestModeMap[AdNetworkType.UNITY] ?: true
             if (hasUnityModeConflict(settings.unityGameId, unityTest)) {
                 clearUnityPendingAndReady()
                 updateUnityStatus(AdRuntimeStatus.FAILED, errorCode = "MODE_CONFLICT", errorMessage = "Restart app to switch Unity mode", testMode = unityTest)
+                recordDiagnostic(AdNetworkType.UNITY, AdDiagnosticStage.FAILED, null, "sdk", settings.unityGameId, "MODE_CONFLICT", "Restart app to switch Unity mode")
             } else {
                 ensureUnityInitialized(
                     gameId = settings.unityGameId,
@@ -507,20 +608,19 @@ class UnifiedAdsManager(
                     },
                     onConflict = { msg ->
                         updateUnityStatus(AdRuntimeStatus.FAILED, errorCode = "MODE_CONFLICT", errorMessage = msg.take(60), testMode = unityTest)
-                        if (activeRewardedNetwork == AdNetworkType.UNITY) {
-                            _rewardedState.value = AdLoadState.Failed(msg)
-                        }
+                        _unityRewardedState.value = AdLoadState.Failed(msg)
                     }
                 )
             }
         } else {
             clearUnityPendingAndReady()
+            _unityRewardedState.value = AdLoadState.Idle
             updateUnityStatus(AdRuntimeStatus.DISABLED)
         }
 
         if (settings.admobEnabled) {
             val admobTest = networkTestModeMap[AdNetworkType.ADMOB] ?: true
-            if (configChanged) {
+            if (admobConfigChanged) {
                 coordinator.resetNetwork(AdNetworkType.ADMOB, preserveRateLimit = true)
             }
             if (settings.rewardedEnabled && settings.isCashRewardPolicyApproved(AdNetworkType.ADMOB)) {
@@ -577,7 +677,9 @@ class UnifiedAdsManager(
         isCashRewardPlacement: Boolean = true
     ) {
         if (!settings.adsEnabled) {
-            _rewardedState.value = AdLoadState.Failed("Rewarded Ads are currently disabled.")
+            activeRewardedCandidates = emptyList()
+            activeRewardedPolicyBlockedMessage = "Rewarded Ads are currently disabled."
+            syncAggregateRewardedState()
             return
         }
         val candidates = AdsWaterfallPolicy.resolvePlacementCandidates(
@@ -589,10 +691,34 @@ class UnifiedAdsManager(
             forceTestMode = BuildConfig.DEBUG
         )
         if (candidates.isEmpty()) {
-            _rewardedState.value = AdLoadState.Failed("No ad network enabled, configured, or approved for this placement.")
+            val policyMsg = if (isCashRewardPlacement &&
+                settings.rewardedEnabled &&
+                (settings.unityEnabled || settings.admobEnabled || settings.metaEnabled) &&
+                !settings.isCashRewardPolicyApproved(AdNetworkType.UNITY) &&
+                !settings.isCashRewardPolicyApproved(AdNetworkType.ADMOB) &&
+                !settings.isCashRewardPolicyApproved(AdNetworkType.META)
+            ) {
+                "Cash-reward policy approval is OFF for enabled networks in Admin Panel."
+            } else {
+                "No ad network enabled, configured, or approved for this placement."
+            }
+            activeRewardedCandidates = emptyList()
+            activeRewardedPolicyBlockedMessage = policyMsg
+            recordDiagnostic(
+                network = activeRewardedNetwork,
+                stage = AdDiagnosticStage.POLICY,
+                format = AdFormatType.REWARDED,
+                placement = placementTag,
+                errorCode = "NO_CANDIDATE",
+                message = policyMsg
+            )
+            syncAggregateRewardedState()
             return
         }
         activeRewardedNetwork = candidates.first().network
+        activeRewardedCandidates = candidates.map { it.network }.distinct()
+        activeRewardedPolicyBlockedMessage = null
+        syncAggregateRewardedState()
         candidates.forEach { candidate ->
             when (candidate.network) {
                 AdNetworkType.UNITY -> {
@@ -602,7 +728,7 @@ class UnifiedAdsManager(
                             gameId = settings.unityGameId,
                             testMode = candidate.useTestMode,
                             onInitialized = {
-                                loadUnityRewarded(placement, forceReload = forceReload, placementTag = placementTag)
+                                loadUnityRewarded(placement, forceReload = forceReload, placementTag = placementTag, manualRetry = forceReload)
                             }
                         )
                     }
@@ -612,7 +738,8 @@ class UnifiedAdsManager(
                         configuredUnitId = candidate.unitId,
                         forceReload = forceReload,
                         useTestIds = candidate.useTestMode,
-                        placementTag = placementTag
+                        placementTag = placementTag,
+                        manualRetry = forceReload
                     )
                 }
                 AdNetworkType.META -> {
@@ -620,7 +747,8 @@ class UnifiedAdsManager(
                         placementId = candidate.unitId,
                         testMode = candidate.useTestMode,
                         placementTag = placementTag,
-                        forceReload = forceReload
+                        forceReload = forceReload,
+                        manualRetry = forceReload
                     )
                 }
             }
@@ -668,28 +796,31 @@ class UnifiedAdsManager(
     private fun loadUnityRewarded(
         placementId: String,
         forceReload: Boolean = false,
-        placementTag: String = "watch_ad"
+        placementTag: String = "watch_ad",
+        manualRetry: Boolean = false
     ) {
         val placement = placementId.trim()
         if (placement.isEmpty()) {
             val msg = "Unity Rewarded Placement ID is not configured."
+            _unityRewardedState.value = AdLoadState.Failed(msg)
             updateUnityStatus(AdRuntimeStatus.FAILED, AdFormatType.REWARDED, placementTag, "NO_ID", msg)
+            recordDiagnostic(AdNetworkType.UNITY, AdDiagnosticStage.FAILED, AdFormatType.REWARDED, placementTag, "", "NO_ID", msg)
             failPendingUnityShow(msg)
             return
         }
         val placementChanged = lastUnityRewardedPlacement != placement
         if (!forceReload && !placementChanged && _unityRewardedReady.value) {
             updateUnityStatus(AdRuntimeStatus.LOADED, AdFormatType.REWARDED, placementTag)
-            if (activeRewardedNetwork == AdNetworkType.UNITY) {
-                _rewardedState.value = AdLoadState.Ready
-            }
+            _unityRewardedState.value = AdLoadState.Ready
             consumePendingUnityShow(placement)
             return
         }
         if (!context.isNetworkAvailable()) {
             val offline = "No internet connection available for ads."
+            _unityRewardedState.value = AdLoadState.Failed(offline)
             updateUnityStatus(AdRuntimeStatus.FAILED, AdFormatType.REWARDED, placementTag, "NO_NET", offline)
             recordAnalytics(AdNetworkType.UNITY, AdFormatType.REWARDED, placementTag, AdAnalyticsEventType.FAILURE, placement, "NO_NET", offline)
+            recordDiagnostic(AdNetworkType.UNITY, AdDiagnosticStage.FAILED, AdFormatType.REWARDED, placementTag, placement, "NO_NET", offline)
             failPendingUnityShow(offline)
             return
         }
@@ -697,21 +828,34 @@ class UnifiedAdsManager(
         val gate = coordinator.canStartLoad(
             key = slotKey,
             minReloadIntervalMs = AdLoadCoordinator.DEFAULT_MIN_RELOAD_MS,
-            ignoreCooldown = forceReload
+            ignoreCooldown = forceReload || manualRetry
         )
-        if (gate != LoadGateDecision.Allowed) {
-            Log.d(TAG, "Unity rewarded load skipped ($placement): $gate")
-            return
+        when (gate) {
+            LoadGateDecision.BlockedInFlight -> {
+                Log.d(TAG, "Unity rewarded already in-flight ($placement)")
+                recordDiagnostic(AdNetworkType.UNITY, AdDiagnosticStage.COOLDOWN, AdFormatType.REWARDED, placementTag, placement, "IN_FLIGHT", "Already loading")
+                return
+            }
+            is LoadGateDecision.BlockedBackoff,
+            is LoadGateDecision.BlockedCooldown,
+            is LoadGateDecision.BlockedMaxRetries -> {
+                val msg = AdRewardedStateResolver.formatWaitMessage(gate, "Unity")
+                Log.d(TAG, "Unity rewarded load skipped ($placement): $msg")
+                _unityRewardedState.value = AdLoadState.Failed(msg)
+                recordDiagnostic(AdNetworkType.UNITY, AdDiagnosticStage.COOLDOWN, AdFormatType.REWARDED, placementTag, placement, "WAIT", msg)
+                failPendingUnityShow(msg)
+                return
+            }
+            LoadGateDecision.Allowed -> Unit
         }
 
         lastUnityRewardedPlacement = placement
         _unityRewardedReady.value = false
         coordinator.onLoadStarted(slotKey)
         updateUnityStatus(AdRuntimeStatus.LOADING, AdFormatType.REWARDED, placementTag)
-        if (activeRewardedNetwork == AdNetworkType.UNITY) {
-            _rewardedState.value = AdLoadState.Loading
-        }
+        _unityRewardedState.value = AdLoadState.Loading
         recordAnalytics(AdNetworkType.UNITY, AdFormatType.REWARDED, placementTag, AdAnalyticsEventType.REQUEST, placement)
+        recordDiagnostic(AdNetworkType.UNITY, AdDiagnosticStage.REQUEST, AdFormatType.REWARDED, placementTag, placement, message = "Requesting Unity rewarded (test=${initializedUnityTestMode ?: BuildConfig.DEBUG})")
         UnityAds.load(
             placement,
             object : IUnityAdsLoadListener {
@@ -722,9 +866,8 @@ class UnifiedAdsManager(
                         _unityRewardedReady.value = true
                         updateUnityStatus(AdRuntimeStatus.LOADED, AdFormatType.REWARDED, placementTag)
                         recordAnalytics(AdNetworkType.UNITY, AdFormatType.REWARDED, placementTag, AdAnalyticsEventType.LOAD, placement)
-                        if (activeRewardedNetwork == AdNetworkType.UNITY) {
-                            _rewardedState.value = AdLoadState.Ready
-                        }
+                        recordDiagnostic(AdNetworkType.UNITY, AdDiagnosticStage.LOADED, AdFormatType.REWARDED, placementTag, placement, message = "Loaded")
+                        _unityRewardedState.value = AdLoadState.Ready
                         consumePendingUnityShow(placement)
                     }
                 }
@@ -758,9 +901,16 @@ class UnifiedAdsManager(
                             code,
                             detail
                         )
-                        if (activeRewardedNetwork == AdNetworkType.UNITY) {
-                            _rewardedState.value = AdLoadState.Failed(detail)
-                        }
+                        recordDiagnostic(
+                            AdNetworkType.UNITY,
+                            if (isNoFill) AdDiagnosticStage.NO_FILL else AdDiagnosticStage.FAILED,
+                            AdFormatType.REWARDED,
+                            placementTag,
+                            placement,
+                            code,
+                            detail
+                        )
+                        _unityRewardedState.value = AdLoadState.Failed(detail)
                         failPendingUnityShow(detail)
                     }
                 }
@@ -1066,11 +1216,12 @@ class UnifiedAdsManager(
                     }
                     pendingUnityShowTimeout = timeoutRunnable
                     mainHandler.postDelayed(timeoutRunnable, 10_000L)
+                    recordDiagnostic(AdNetworkType.UNITY, AdDiagnosticStage.SHOW_REQUEST, AdFormatType.REWARDED, placementTag, placement, message = "Waiting for Unity rewarded")
                     ensureUnityInitialized(
                         gameId = settings.unityGameId,
                         testMode = testMode,
                         onInitialized = {
-                            loadUnityRewarded(placement, forceReload = false, placementTag = placementTag)
+                            loadUnityRewarded(placement, forceReload = false, placementTag = placementTag, manualRetry = true)
                         },
                         onConflict = { conflict -> failPendingUnityShow(conflict) }
                     )
@@ -1123,6 +1274,8 @@ class UnifiedAdsManager(
                             error?.name.orEmpty(),
                             errText
                         )
+                        recordDiagnostic(AdNetworkType.UNITY, AdDiagnosticStage.FAILED, AdFormatType.REWARDED, placementTag, placement, error?.name.orEmpty(), errText)
+                        _unityRewardedState.value = AdLoadState.Failed(errText)
                         onFailedToShow(errText)
                     }
                 }
@@ -1132,6 +1285,7 @@ class UnifiedAdsManager(
                         _adShowPhase.value = AdShowPhase.Playing
                         updateUnityStatus(AdRuntimeStatus.SHOWING, AdFormatType.REWARDED, placementTag)
                         recordAnalytics(AdNetworkType.UNITY, AdFormatType.REWARDED, placementTag, AdAnalyticsEventType.IMPRESSION, placement)
+                        recordDiagnostic(AdNetworkType.UNITY, AdDiagnosticStage.SHOWING, AdFormatType.REWARDED, placementTag, placement, message = "Showing full screen")
                     }
                 }
 
@@ -1151,12 +1305,15 @@ class UnifiedAdsManager(
                 ) {
                     runOnMain {
                         _unityRewardedReady.value = false
+                        _unityRewardedState.value = AdLoadState.Idle
                         coordinator.onAdDismissed(slotKey, AdLoadCoordinator.DEFAULT_MIN_RELOAD_MS)
                         updateUnityStatus(AdRuntimeStatus.READY, AdFormatType.REWARDED, placementTag)
+                        recordDiagnostic(AdNetworkType.UNITY, AdDiagnosticStage.DISMISSED, AdFormatType.REWARDED, placementTag, placement, message = "Complete state=${state?.name}")
                         if (state == UnityAds.UnityAdsShowCompletionState.COMPLETED &&
                             completedGuard.compareAndSet(false, true)
                         ) {
                             recordAnalytics(AdNetworkType.UNITY, AdFormatType.REWARDED, placementTag, AdAnalyticsEventType.COMPLETE, placement)
+                            recordDiagnostic(AdNetworkType.UNITY, AdDiagnosticStage.REWARD, AdFormatType.REWARDED, placementTag, placement, message = "Completed")
                             _adShowPhase.value = AdShowPhase.Completed
                             onEarnedReward(AdNetworkType.UNITY, placement, claimId)
                         } else {
@@ -1665,6 +1822,92 @@ class UnifiedAdsManager(
         notifyClosed()
     }
 
+    /**
+     * Debug-only non-crediting SDK verification helper.
+     * Exercises the real SDK load+show pipeline independently of cash-reward policy flags
+     * and NEVER credits any wallet, backend endpoint, or user reward.
+     */
+    fun debugPreviewRewardedAd(
+        activity: Activity,
+        settings: AdMobSettingsPayload,
+        network: AdNetworkType,
+        onResult: (String) -> Unit
+    ) {
+        if (!BuildConfig.DEBUG) return
+        if (!context.isNetworkAvailable()) {
+            onResult("Offline: connect to internet to test ${network.label}.")
+            return
+        }
+        onResult("Testing ${network.label} rewarded SDK...")
+        recordDiagnostic(network, AdDiagnosticStage.SHOW_REQUEST, AdFormatType.REWARDED, "debug_preview", message = "Debug-only non-crediting test")
+        when (network) {
+            AdNetworkType.ADMOB -> {
+                adMobManager.showRewardedAd(
+                    activity = activity,
+                    userId = "debug_preview",
+                    configuredUnitId = settings.rewardedUnitId,
+                    useTestIds = true,
+                    placementTag = "debug_preview",
+                    onEarnedReward = { unitId, _ -> onResult("AdMob OK: completed (${AdIdSafetyPolicy.maskUnitId(unitId)}, no credit)") },
+                    onDismissedWithoutReward = { onResult("AdMob OK: closed before completion (no credit)") },
+                    onFailedToShow = { err -> onResult("AdMob failed: $err") }
+                )
+            }
+            AdNetworkType.META -> {
+                val placement = settings.metaPlacementRewarded.trim()
+                if (placement.isEmpty()) {
+                    onResult("Meta placement ID is blank in Admin settings.")
+                    return
+                }
+                metaAdapter.showRewardedAd(
+                    activity = activity,
+                    userId = "debug_preview",
+                    placementId = placement,
+                    placementTag = "debug_preview",
+                    testMode = true,
+                    onEarnedReward = { unitId, _ -> onResult("Meta OK: completed (${AdIdSafetyPolicy.maskUnitId(unitId)}, no credit)") },
+                    onDismissedWithoutReward = { onResult("Meta OK: closed before completion (no credit)") },
+                    onFailedToShow = { err -> onResult("Meta failed: $err") }
+                )
+            }
+            AdNetworkType.UNITY -> {
+                val placement = settings.unityRewardedPlacement.trim()
+                if (placement.isEmpty()) {
+                    onResult("Unity Rewarded Placement ID is blank in Admin settings.")
+                    return
+                }
+                if (hasUnityModeConflict(settings.unityGameId, true)) {
+                    onResult(unityModeConflictMessage(true))
+                    return
+                }
+                pendingUnityShowTimeout?.let { mainHandler.removeCallbacks(it) }
+                pendingUnityShow = PendingUnityRewardedShow(
+                    activityRef = WeakReference(activity),
+                    userId = "debug_preview",
+                    placement = placement,
+                    placementTag = "debug_preview",
+                    requestedTestMode = true,
+                    onEarnedReward = { _, unitId, _ -> onResult("Unity OK: completed (${AdIdSafetyPolicy.maskUnitId(unitId)}, no credit)") },
+                    onDismissedWithoutReward = { onResult("Unity OK: closed before completion (no credit)") },
+                    onFailedToShow = { err -> onResult("Unity failed: $err") }
+                )
+                val timeoutRunnable = Runnable {
+                    if (pendingUnityShow != null) failPendingUnityShow("Unity Rewarded Ad timed out.")
+                }
+                pendingUnityShowTimeout = timeoutRunnable
+                mainHandler.postDelayed(timeoutRunnable, 10_000L)
+                ensureUnityInitialized(
+                    gameId = settings.unityGameId,
+                    testMode = true,
+                    onInitialized = {
+                        loadUnityRewarded(placement, forceReload = false, placementTag = "debug_preview", manualRetry = true)
+                    },
+                    onConflict = { conflict -> failPendingUnityShow(conflict) }
+                )
+            }
+        }
+    }
+
     companion object {
         private const val TAG = "UnifiedAdsManager"
         const val DEFAULT_UNITY_GAME_ID = "800500675"
@@ -1750,12 +1993,17 @@ fun ArenaBannerAdSlot(
         }
     }
 
-    val containerHeight = if (bannerFailed && !bannerLoaded) 0.dp else 56.dp
+    val containerHeight = when {
+        bannerLoaded -> 56.dp
+        bannerFailed -> 0.dp
+        else -> 1.dp // Keep AndroidView attached/measured while loading without blank gaps.
+    }
 
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
-            .height(containerHeight),
+            .height(containerHeight)
+            .alpha(if (bannerLoaded) 1f else 0f),
         contentAlignment = Alignment.Center
     ) {
         val bucketedWidthDp = AdIdSafetyPolicy.bucketWidthDp(maxWidth.value.toInt())
@@ -1801,7 +2049,19 @@ fun ArenaBannerAdSlot(
             when (activeNetwork) {
                 AdNetworkType.ADMOB -> {
                     val slotKey = AdLoadCoordinator.slotKey(AdNetworkType.ADMOB, AdFormatType.BANNER, "$placementTag:$admobUnit")
-                    if (admobUnit.isBlank() || unifiedAdsManager.coordinator.canStartLoad(slotKey, AdLoadCoordinator.DEFAULT_MIN_RELOAD_MS, maxAutoRetries = 3) != LoadGateDecision.Allowed) {
+                    val gate = if (admobUnit.isNotBlank()) {
+                        unifiedAdsManager.coordinator.canStartLoad(slotKey, AdLoadCoordinator.DEFAULT_MIN_RELOAD_MS, maxAutoRetries = 3)
+                    } else null
+                    if (admobUnit.isBlank() || gate != LoadGateDecision.Allowed) {
+                        unifiedAdsManager.recordDiagnostic(
+                            AdNetworkType.ADMOB,
+                            if (admobUnit.isBlank()) AdDiagnosticStage.FAILED else AdDiagnosticStage.COOLDOWN,
+                            AdFormatType.BANNER,
+                            placementTag,
+                            admobUnit,
+                            if (admobUnit.isBlank()) "NO_ID" else "WAIT",
+                            if (admobUnit.isBlank()) "Banner unit ID blank" else AdRewardedStateResolver.formatWaitMessage(gate ?: LoadGateDecision.BlockedInFlight, "AdMob")
+                        )
                         advanceOrCollapse()
                     } else {
                         unifiedAdsManager.coordinator.onLoadStarted(slotKey)
@@ -1809,6 +2069,7 @@ fun ArenaBannerAdSlot(
                         unifiedAdsManager.recordAnalytics(
                             AdNetworkType.ADMOB, AdFormatType.BANNER, placementTag, AdAnalyticsEventType.REQUEST, admobUnit
                         )
+                        unifiedAdsManager.recordDiagnostic(AdNetworkType.ADMOB, AdDiagnosticStage.REQUEST, AdFormatType.BANNER, placementTag, admobUnit, message = "Loading banner")
                         val adView = AdView(context).apply {
                             setAdSize(admobBannerSize)
                             adUnitId = admobUnit
@@ -1822,6 +2083,7 @@ fun ArenaBannerAdSlot(
                                     unifiedAdsManager.recordAnalytics(
                                         AdNetworkType.ADMOB, AdFormatType.BANNER, placementTag, AdAnalyticsEventType.LOAD, admobUnit
                                     )
+                                    unifiedAdsManager.recordDiagnostic(AdNetworkType.ADMOB, AdDiagnosticStage.LOADED, AdFormatType.BANNER, placementTag, admobUnit, message = "Loaded")
                                 }
 
                                 override fun onAdImpression() {
@@ -1844,6 +2106,15 @@ fun ArenaBannerAdSlot(
                                     unifiedAdsManager.recordAnalytics(
                                         AdNetworkType.ADMOB, AdFormatType.BANNER, placementTag, AdAnalyticsEventType.FAILURE,
                                         admobUnit, error.code.toString(), error.message
+                                    )
+                                    unifiedAdsManager.recordDiagnostic(
+                                        AdNetworkType.ADMOB,
+                                        if (isNoFill) AdDiagnosticStage.NO_FILL else AdDiagnosticStage.FAILED,
+                                        AdFormatType.BANNER,
+                                        placementTag,
+                                        admobUnit,
+                                        error.code.toString(),
+                                        error.message
                                     )
                                     advanceOrCollapse()
                                 }
@@ -1868,10 +2139,26 @@ fun ArenaBannerAdSlot(
 
                 AdNetworkType.UNITY -> {
                     val slotKey = AdLoadCoordinator.slotKey(AdNetworkType.UNITY, AdFormatType.BANNER, "$placementTag:$unityPlacement")
-                    if (activity == null || unityPlacement.isBlank() ||
-                        unifiedAdsManager.hasUnityModeConflict(unityGameId, unityTest) ||
-                        unifiedAdsManager.coordinator.canStartLoad(slotKey, AdLoadCoordinator.DEFAULT_MIN_RELOAD_MS, maxAutoRetries = 3) != LoadGateDecision.Allowed
-                    ) {
+                    val modeConflict = unifiedAdsManager.hasUnityModeConflict(unityGameId, unityTest)
+                    val gate = if (activity != null && unityPlacement.isNotBlank() && !modeConflict) {
+                        unifiedAdsManager.coordinator.canStartLoad(slotKey, AdLoadCoordinator.DEFAULT_MIN_RELOAD_MS, maxAutoRetries = 3)
+                    } else null
+                    if (activity == null || unityPlacement.isBlank() || modeConflict || gate != LoadGateDecision.Allowed) {
+                        val reason = when {
+                            unityPlacement.isBlank() -> "Unity banner placement blank"
+                            modeConflict -> "Unity mode conflict"
+                            activity == null -> "No host Activity"
+                            else -> AdRewardedStateResolver.formatWaitMessage(gate ?: LoadGateDecision.BlockedInFlight, "Unity")
+                        }
+                        unifiedAdsManager.recordDiagnostic(
+                            AdNetworkType.UNITY,
+                            if (gate != null && gate != LoadGateDecision.Allowed) AdDiagnosticStage.COOLDOWN else AdDiagnosticStage.FAILED,
+                            AdFormatType.BANNER,
+                            placementTag,
+                            unityPlacement,
+                            if (modeConflict) "MODE_CONFLICT" else if (unityPlacement.isBlank()) "NO_ID" else "WAIT",
+                            reason
+                        )
                         advanceOrCollapse()
                     } else {
                         unifiedAdsManager.ensureUnityInitialized(
@@ -1886,6 +2173,7 @@ fun ArenaBannerAdSlot(
                                     unifiedAdsManager.recordAnalytics(
                                         AdNetworkType.UNITY, AdFormatType.BANNER, placementTag, AdAnalyticsEventType.REQUEST, unityPlacement
                                     )
+                                    unifiedAdsManager.recordDiagnostic(AdNetworkType.UNITY, AdDiagnosticStage.REQUEST, AdFormatType.BANNER, placementTag, unityPlacement, message = "Loading banner")
                                     val banner = BannerView(activity, unityPlacement, UnityBannerSize(320, 50)).apply {
                                         listener = object : BannerView.IListener {
                                             override fun onBannerLoaded(view: BannerView) {
@@ -1898,6 +2186,7 @@ fun ArenaBannerAdSlot(
                                                         unifiedAdsManager.recordAnalytics(
                                                             AdNetworkType.UNITY, AdFormatType.BANNER, placementTag, AdAnalyticsEventType.LOAD, unityPlacement
                                                         )
+                                                        unifiedAdsManager.recordDiagnostic(AdNetworkType.UNITY, AdDiagnosticStage.LOADED, AdFormatType.BANNER, placementTag, unityPlacement, message = "Loaded")
                                                     }
                                                 }
                                             }
@@ -1929,6 +2218,15 @@ fun ArenaBannerAdSlot(
                                                         unifiedAdsManager.recordAnalytics(
                                                             AdNetworkType.UNITY, AdFormatType.BANNER, placementTag, AdAnalyticsEventType.FAILURE,
                                                             unityPlacement, code, msg
+                                                        )
+                                                        unifiedAdsManager.recordDiagnostic(
+                                                            AdNetworkType.UNITY,
+                                                            if (isNoFill) AdDiagnosticStage.NO_FILL else AdDiagnosticStage.FAILED,
+                                                            AdFormatType.BANNER,
+                                                            placementTag,
+                                                            unityPlacement,
+                                                            code,
+                                                            msg
                                                         )
                                                         advanceOrCollapse()
                                                     }

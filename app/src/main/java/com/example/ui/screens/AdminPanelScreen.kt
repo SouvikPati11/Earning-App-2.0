@@ -68,6 +68,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.core.UnifiedAdsManager
+import com.example.core.findActivity
 import com.example.data.model.AccountStatus
 import com.example.data.model.AdNetworkType
 import com.example.data.model.BcpWallet
@@ -186,6 +187,11 @@ fun AdminPanelScreen(
     val networkStatus by remember(unifiedAdsManager) {
         unifiedAdsManager?.networkStatus ?: MutableStateFlow(emptyMap<AdNetworkType, com.example.core.AdNetworkStatusSnapshot>())
     }.collectAsState()
+    val adDiagnostics by remember(unifiedAdsManager) {
+        unifiedAdsManager?.diagnostics ?: MutableStateFlow(emptyList<com.example.core.AdDiagnosticEntry>())
+    }.collectAsState()
+    val adminContext = androidx.compose.ui.platform.LocalContext.current
+    val adminActivity = remember(adminContext) { adminContext.findActivity() }
 
     val usersById = remember(users) { users.associateBy { it.userId } }
 
@@ -974,10 +980,17 @@ fun AdminPanelScreen(
                         adCooldownConfig = adCooldownConfig,
                         networkHealth = networkHealth,
                         networkStatus = networkStatus,
+                        diagnostics = adDiagnostics,
                         inFlightActions = inFlightActions,
                         onSaveAdMob = { adminViewModel.saveAdMobSettings(it) },
                         onSaveAdMobAppId = { adminViewModel.saveAdMobAppIdConfig(it) },
-                        onSaveAdCooldown = { adminViewModel.saveAdCooldownConfig(it) }
+                        onSaveAdCooldown = { adminViewModel.saveAdCooldownConfig(it) },
+                        onClearDiagnostics = { unifiedAdsManager?.clearDiagnostics() },
+                        onDebugPreviewRewarded = if (com.example.BuildConfig.DEBUG && unifiedAdsManager != null && adminActivity != null) {
+                            { network, onResult ->
+                                unifiedAdsManager.debugPreviewRewardedAd(adminActivity, adMobSettings, network, onResult)
+                            }
+                        } else null
                     )
                 }
             }
