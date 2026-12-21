@@ -61,6 +61,7 @@ import com.example.data.repository.NotificationRepository
 import com.example.data.repository.WalletRepository
 import com.example.data.repository.WithdrawalRepository
 import com.example.domain.AdCooldownPolicy
+import com.example.domain.AdRewardFlowPolicy
 import com.example.domain.AdminAccessPolicy
 import com.example.domain.GamePointsPolicy
 import com.example.domain.ReferralPolicy
@@ -97,7 +98,11 @@ import java.util.UUID
 sealed interface AdRewardVerificationState {
     data object Idle : AdRewardVerificationState
     data object Verifying : AdRewardVerificationState
-    data class Credited(val amountBcp: Long, val claimId: String) : AdRewardVerificationState
+    data class Credited(
+        val amountBcp: Long,
+        val claimId: String,
+        val amountDiamonds: Long = 0L
+    ) : AdRewardVerificationState
     data class Incomplete(val reason: String) : AdRewardVerificationState
     data class Pending(
         val adUnitId: String,
@@ -211,6 +216,22 @@ class MainViewModel(
         walletRepo.observeDiamondConfig()
             .catch { unwrapFirestoreError(it); emit(DiamondConfigPayload()) }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_MS), DiamondConfigPayload())
+
+    private val _creditedDiamondsByKey = MutableStateFlow<Map<String, Long>>(emptyMap())
+    val creditedDiamondsByKey: StateFlow<Map<String, Long>> = _creditedDiamondsByKey.asStateFlow()
+
+    private fun recordCreditedDiamonds(key: String, diamonds: Long) {
+        if (key.isBlank()) return
+        val clean = diamonds.coerceAtLeast(0L)
+        _creditedDiamondsByKey.update { current ->
+            val trimmed = if (current.size >= 60) {
+                current.entries.drop(current.size - 59).associate { it.key to it.value }
+            } else {
+                current
+            }
+            trimmed + (key to clean)
+        }
+    }
 
     val rewardConfigs: StateFlow<Map<String, RewardConfig>> =
         earningRepo.observeRewardConfigs()
@@ -691,17 +712,26 @@ class MainViewModel(
         }
         if (!acquireActionLock("checkin")) return@launch
         try {
+            var creditedDiamonds = 0L
             val res = earningRepo.claimDailyCheckin(
                 userId = currentUserId,
                 config = rewardConfigs.value["daily_checkin"],
                 pastCheckins = checkins.value,
                 verifiedAdClaimId = verifiedAdClaimId,
                 serverClockOffsetMillis = _serverClockOffsetMillis.value,
-                adNetwork = adNetwork
+                adNetwork = adNetwork,
+                onDiamondCredited = { diamonds, _ -> creditedDiamonds = diamonds }
             )
             res.onSuccess {
+                recordCreditedDiamonds("checkin_${it.dateKey}", creditedDiamonds)
                 walletRepo.fetchWalletSnapshot(currentUserId)
-                emitMessage("Daily Check-in claimed! +${it.rewardBcp} BCP Points")
+                emitMessage(
+                    AdRewardFlowPolicy.formatDualCreditMessage(
+                        "Daily Check-in credited!",
+                        it.rewardBcp,
+                        creditedDiamonds
+                    )
+                )
             }.onFailure { emitMessage(it.localizedMessage ?: "Check-in failed.") }
             onResult(res)
         } finally {
@@ -754,6 +784,7 @@ class MainViewModel(
         try {
             val today = todayKey()
             val count = scratchSessions.value.count { it.dateKey == today }
+            var creditedDiamonds = 0L
             val res = earningRepo.playScratchCard(
                 userId = currentUserId,
                 config = rewardConfigs.value["scratch_card"],
@@ -765,11 +796,21 @@ class MainViewModel(
                 cooldownConfig = adCooldownConfig.value,
                 currentScratchCooldown = adCooldowns.value["scratch"],
                 serverClockOffsetMillis = _serverClockOffsetMillis.value,
-                adNetwork = adNetwork
+                adNetwork = adNetwork,
+                onDiamondCredited = { diamonds, _ -> creditedDiamonds = diamonds }
             )
             res.onSuccess {
+                if (!clientRoundId.isNullOrBlank()) {
+                    recordCreditedDiamonds("scratch_$clientRoundId", creditedDiamonds)
+                }
                 walletRepo.fetchWalletSnapshot(currentUserId)
-                emitMessage("Scratch reward claimed! +${it.rewardBcp} BCP Points")
+                emitMessage(
+                    AdRewardFlowPolicy.formatDualCreditMessage(
+                        "Scratch reward credited!",
+                        it.rewardBcp,
+                        creditedDiamonds
+                    )
+                )
             }.onFailure { emitMessage(it.localizedMessage ?: "Scratch failed.") }
             onResult(res)
         } finally {
@@ -796,6 +837,7 @@ class MainViewModel(
         try {
             val today = todayKey()
             val count = spinSessions.value.count { it.dateKey == today }
+            var creditedDiamonds = 0L
             val res = earningRepo.playSpinWheel(
                 userId = currentUserId,
                 config = rewardConfigs.value["spin_wheel"],
@@ -808,11 +850,21 @@ class MainViewModel(
                 cooldownConfig = adCooldownConfig.value,
                 currentSpinCooldown = adCooldowns.value["spin"],
                 serverClockOffsetMillis = _serverClockOffsetMillis.value,
-                adNetwork = adNetwork
+                adNetwork = adNetwork,
+                onDiamondCredited = { diamonds, _ -> creditedDiamonds = diamonds }
             )
             res.onSuccess {
+                if (!clientRoundId.isNullOrBlank()) {
+                    recordCreditedDiamonds("spin_$clientRoundId", creditedDiamonds)
+                }
                 walletRepo.fetchWalletSnapshot(currentUserId)
-                emitMessage("Spin reward claimed! +${it.rewardBcp} BCP Points")
+                emitMessage(
+                    AdRewardFlowPolicy.formatDualCreditMessage(
+                        "Spin reward credited!",
+                        it.rewardBcp,
+                        creditedDiamonds
+                    )
+                )
             }.onFailure { emitMessage(it.localizedMessage ?: "Spin failed.") }
             onResult(res)
         } finally {
@@ -843,16 +895,27 @@ class MainViewModel(
         val lockKey = "mg_${gameKey}_$sessionId"
         if (!acquireActionLock(lockKey)) return@launch
         try {
+            var creditedDiamonds = 0L
             val res = earningRepo.claimMiniGameReward(
                 userId = currentUserId,
                 rule = rule,
                 sessionId = sessionId,
                 verifiedAdClaimId = verifiedAdClaimId,
-                adNetwork = adNetwork
+                adNetwork = adNetwork,
+                onDiamondCredited = { diamonds, _ -> creditedDiamonds = diamonds }
             )
             res.onSuccess { credited ->
+                recordCreditedDiamonds("mg_${gameKey}_$sessionId", creditedDiamonds)
                 walletRepo.fetchWalletSnapshot(currentUserId)
-                if (credited > 0L) emitMessage("${rule.title}: +$credited BCP Points credited!")
+                if (credited > 0L || creditedDiamonds > 0L) {
+                    emitMessage(
+                        AdRewardFlowPolicy.formatDualCreditMessage(
+                            "${rule.title} credited!",
+                            credited,
+                            creditedDiamonds
+                        )
+                    )
+                }
             }.onFailure { emitMessage(it.localizedMessage ?: "Reward claim failed.") }
             onResult(res)
         } finally {
@@ -873,6 +936,7 @@ class MainViewModel(
         val lockKey = "qz_${questionId}_$attemptId"
         if (!acquireActionLock(lockKey)) return@launch
         try {
+            var creditedDiamonds = 0L
             val res = earningRepo.claimQuizQuestionReward(
                 userId = currentUserId,
                 questionId = questionId,
@@ -881,11 +945,21 @@ class MainViewModel(
                 rule = rule,
                 verifiedAdClaimId = verifiedAdClaimId,
                 selectedOptionIndex = selectedOptionIndex,
-                adNetwork = adNetwork
+                adNetwork = adNetwork,
+                onDiamondCredited = { diamonds, _ -> creditedDiamonds = diamonds }
             )
             res.onSuccess { credited ->
+                recordCreditedDiamonds("qz_${questionId}_$attemptId", creditedDiamonds)
                 walletRepo.fetchWalletSnapshot(currentUserId)
-                if (credited > 0L) emitMessage("Quiz reward credited! +$credited BCP Points")
+                if (credited > 0L || creditedDiamonds > 0L) {
+                    emitMessage(
+                        AdRewardFlowPolicy.formatDualCreditMessage(
+                            "Quiz reward credited!",
+                            credited,
+                            creditedDiamonds
+                        )
+                    )
+                }
             }.onFailure { emitMessage(it.localizedMessage ?: "Quiz reward claim failed.") }
             onResult(res)
         } finally {
@@ -931,6 +1005,7 @@ class MainViewModel(
             val today = todayKey()
             val watchAdRecords = adRewards.value.filter { it.featureKey.isBlank() || it.featureKey == "watch_ad" }
             val count = watchAdRecords.count { it.dateKey == today }
+            var creditedDiamonds = 0L
             earningRepo.recordAdMobReward(
                 userId = currentUserId,
                 adUnitId = adUnitId,
@@ -944,14 +1019,25 @@ class MainViewModel(
                 featureKey = "watch_ad",
                 cooldownConfig = adCooldownConfig.value,
                 currentWatchCooldown = adCooldowns.value["watch_ad"],
-                serverClockOffsetMillis = _serverClockOffsetMillis.value
+                serverClockOffsetMillis = _serverClockOffsetMillis.value,
+                onDiamondCredited = { diamonds, _ -> creditedDiamonds = diamonds }
             ).onSuccess {
                 pendingAdPollJob?.cancel()
                 pendingAdPollJob = null
+                recordCreditedDiamonds("watch_ad_${it.idempotencyKey}", creditedDiamonds)
                 walletRepo.fetchWalletSnapshot(currentUserId)
-                _adVerificationState.value = AdRewardVerificationState.Credited(it.rewardBcp, it.idempotencyKey)
-                onVerificationEvent?.invoke(adNetwork, "VERIFIED", "+${it.rewardBcp} BCP credited")
-                emitMessage("Rewarded! +${it.rewardBcp} BCP Points credited.")
+                _adVerificationState.value = AdRewardVerificationState.Credited(
+                    amountBcp = it.rewardBcp,
+                    claimId = it.idempotencyKey,
+                    amountDiamonds = creditedDiamonds
+                )
+                val verifiedText = AdRewardFlowPolicy.formatDualCreditMessage(
+                    "Rewarded!",
+                    it.rewardBcp,
+                    creditedDiamonds
+                )
+                onVerificationEvent?.invoke(adNetwork, "VERIFIED", verifiedText)
+                emitMessage(verifiedText)
             }.onFailure { err ->
                 if (err is EarningRepository.AdRewardVerificationPendingException) {
                     val msg = err.message.ifBlank {
@@ -1068,26 +1154,40 @@ class MainViewModel(
         submission: TaskSubmission,
         adNetwork: String,
         verifiedAdClaimId: String,
-        onDone: () -> Unit = {}
+        onDone: () -> Unit = {},
+        onFinished: () -> Unit = {}
     ) = viewModelScope.launch {
         val lockKey = "task_claim_${submission.id}"
-        if (!acquireActionLock(lockKey)) return@launch
+        if (!acquireActionLock(lockKey)) {
+            onFinished()
+            return@launch
+        }
         try {
+            var creditedDiamonds = 0L
             earningRepo.claimApprovedTaskReward(
                 userId = currentUserId,
                 submission = submission,
                 verifiedAdClaimId = verifiedAdClaimId,
                 adNetwork = adNetwork,
-                allowUnityS2s = _unityS2sVerifiedOnServer.value
+                allowUnityS2s = _unityS2sVerifiedOnServer.value,
+                onDiamondCredited = { diamonds, _ -> creditedDiamonds = diamonds }
             ).onSuccess { credited ->
+                recordCreditedDiamonds("task_${submission.id}", creditedDiamonds)
                 walletRepo.fetchWalletSnapshot(currentUserId)
-                emitMessage("Reward claimed! +$credited BCP Points credited.")
+                emitMessage(
+                    AdRewardFlowPolicy.formatDualCreditMessage(
+                        "Task reward credited!",
+                        credited,
+                        creditedDiamonds
+                    )
+                )
                 onDone()
             }.onFailure { err ->
                 emitMessage(err.localizedMessage ?: "Could not claim task reward. Please retry.")
             }
         } finally {
             releaseActionLock(lockKey)
+            onFinished()
         }
     }
 
@@ -1327,10 +1427,23 @@ class MainViewModel(
     ) = viewModelScope.launch {
         if (!acquireActionLock("winner_bonus_${room.id}")) return@launch
         try {
-            ludoRepo.claimWinnerAdBonus(room, adNetwork, verifiedAdClaimId)
+            var creditedDiamonds = 0L
+            ludoRepo.claimWinnerAdBonus(
+                room = room,
+                adNetwork = adNetwork,
+                verifiedAdClaimId = verifiedAdClaimId,
+                onDiamondCredited = { diamonds, _ -> creditedDiamonds = diamonds }
+            )
                 .onSuccess { bonus ->
+                    recordCreditedDiamonds("winner_online_${room.id}", creditedDiamonds)
                     walletRepo.fetchWalletSnapshot(currentUserId)
-                    emitMessage("Winner Ad Bonus claimed! +$bonus BCP Points")
+                    emitMessage(
+                        AdRewardFlowPolicy.formatDualCreditMessage(
+                            "Winner Ad Bonus credited!",
+                            bonus,
+                            creditedDiamonds
+                        )
+                    )
                     onDone()
                 }
                 .onFailure { emitMessage(it.localizedMessage ?: "Could not claim Winner Ad Bonus.") }
@@ -1458,6 +1571,7 @@ class MainViewModel(
         }
         if (!acquireActionLock("local_winner_bonus_${st.matchSessionId}")) return@launch
         try {
+            var creditedDiamonds = 0L
             ludoRepo.claimLocalWinnerAdBonus(
                 userId = currentUserId,
                 matchSessionId = st.matchSessionId,
@@ -1466,11 +1580,19 @@ class MainViewModel(
                 adNetwork = adNetwork,
                 adUnitId = adUnitId,
                 verifiedAdClaimId = verifiedAdClaimId,
-                contestId = st.contestId
+                contestId = st.contestId,
+                onDiamondCredited = { diamonds, _ -> creditedDiamonds = diamonds }
             ).onSuccess { credited ->
+                recordCreditedDiamonds("winner_local_${st.matchSessionId}", creditedDiamonds)
                 _localLudo.update { it.copy(winnerAdBonusClaimed = true) }
                 walletRepo.fetchWalletSnapshot(currentUserId)
-                emitMessage("Winner Ad Bonus claimed! +$credited BCP Points")
+                emitMessage(
+                    AdRewardFlowPolicy.formatDualCreditMessage(
+                        "Winner Ad Bonus credited!",
+                        credited,
+                        creditedDiamonds
+                    )
+                )
             }.onFailure {
                 emitMessage(it.localizedMessage ?: "Failed to credit Winner Ad Bonus.")
             }

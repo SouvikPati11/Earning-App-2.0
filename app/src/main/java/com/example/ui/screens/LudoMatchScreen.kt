@@ -44,6 +44,8 @@ import com.example.data.model.AdNetworkType
 import com.example.data.model.LudoMode
 import com.example.data.model.LudoRoom
 import com.example.data.model.LudoRoomStatus
+import com.example.data.remote.BackendClientProvider
+import com.example.domain.AdRewardFlowPolicy
 import com.example.ludo.LudoBoardView
 import com.example.ludo.LudoEngine
 import com.example.ui.components.Arena3dCard
@@ -376,7 +378,9 @@ fun OnlineLudoMatchScreen(
                                     icon = Icons.Filled.OndemandVideo,
                                     onClick = {
                                         val act = context.findActivity()
-                                        if (act == null || unifiedAdsManager == null) {
+                                        if (!BackendClientProvider.isConfigured()) {
+                                            onShowMessage(AdRewardFlowPolicy.BACKEND_NOT_CONFIGURED_MESSAGE)
+                                        } else if (act == null || unifiedAdsManager == null) {
                                             onShowMessage("Ad player unavailable right now.")
                                         } else {
                                             unifiedAdsManager.showRewardedAd(

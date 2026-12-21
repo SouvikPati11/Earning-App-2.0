@@ -170,6 +170,7 @@ fun AuthenticatedAppScaffold(
     val diamondWallet by mainViewModel.diamondWallet.collectAsState()
     val diamondLedger by mainViewModel.diamondLedger.collectAsState()
     val diamondConfig by mainViewModel.diamondConfig.collectAsState()
+    val creditedDiamondsByKey by mainViewModel.creditedDiamondsByKey.collectAsState()
     val rewardConfigs by mainViewModel.rewardConfigs.collectAsState()
     val adCooldownConfig by mainViewModel.adCooldownConfig.collectAsState()
     val adCooldowns by mainViewModel.adCooldowns.collectAsState()
@@ -755,6 +756,7 @@ fun AuthenticatedAppScaffold(
                                     campaigns = campaigns,
                                     adMobSettings = adMobSettings,
                                     diamondConfig = diamondConfig,
+                                    creditedDiamondsByKey = creditedDiamondsByKey,
                                     unifiedAdsManager = activeAdsManager,
                                     scratchConfig = mainViewModel.parseScratchConfig(),
                                     spinSegments = mainViewModel.parseSpinSegments(),
@@ -824,7 +826,9 @@ fun AuthenticatedAppScaffold(
                                     },
                                     onClaimApprovedTask = { sub, onDone ->
                                         val act = context.findActivity()
-                                        if (act == null) {
+                                        if (!com.example.data.remote.BackendClientProvider.isConfigured()) {
+                                            mainViewModel.emitMessage(com.example.domain.AdRewardFlowPolicy.BACKEND_NOT_CONFIGURED_MESSAGE)
+                                        } else if (act == null) {
                                             mainViewModel.emitMessage("Unable to open ad screen. Please retry.")
                                         } else {
                                             claimingSubmissionId = sub.id
@@ -844,6 +848,9 @@ fun AuthenticatedAppScaffold(
                                                         onDone = {
                                                             claimingSubmissionId = null
                                                             onDone()
+                                                        },
+                                                        onFinished = {
+                                                            claimingSubmissionId = null
                                                         }
                                                     )
                                                 },
@@ -960,6 +967,8 @@ fun AuthenticatedAppScaffold(
                                     quizConfig = quizConfig,
                                     currentUserId = currentUserId,
                                     availableBalanceBcp = wallet.totalBalance,
+                                    diamondReward = diamondConfig.rewardFor("quiz"),
+                                    creditedDiamondsByKey = creditedDiamondsByKey,
                                     adsGloballyEnabled = appConfig.adsEnabled,
                                     adMobSettings = adMobSettings,
                                     unifiedAdsManager = activeAdsManager,

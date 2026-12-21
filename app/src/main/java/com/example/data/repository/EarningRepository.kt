@@ -277,7 +277,8 @@ class EarningRepository(
         pastCheckins: List<DailyCheckinRecord>,
         verifiedAdClaimId: String? = null,
         serverClockOffsetMillis: Long = 0L,
-        adNetwork: AdNetworkType = AdNetworkType.ADMOB
+        adNetwork: AdNetworkType = AdNetworkType.ADMOB,
+        onDiamondCredited: ((rewardDiamonds: Long, newDiamondBalance: Long) -> Unit)? = null
     ): Result<DailyCheckinRecord> {
         val dateKey = todayKey(serverClockOffsetMillis)
         RewardEngineLogic.canClaimCheckinToday(
@@ -314,6 +315,10 @@ class EarningRepository(
             )
             val body = resp.body()
             if (resp.isSuccessful && body?.success == true) {
+                onDiamondCredited?.invoke(
+                    body.diamondReward.coerceAtLeast(0L),
+                    body.newDiamondBalance.coerceAtLeast(0L)
+                )
                 Result.success(
                     DailyCheckinRecord(
                         id = dateKey,
@@ -321,6 +326,16 @@ class EarningRepository(
                         dateKey = dateKey,
                         streakDay = streakDay,
                         rewardBcp = body.rewardBcp
+                    )
+                )
+            } else if (body?.pending == true || body?.code == "SSV_PENDING_OR_MISSING" || resp.code() == 202) {
+                val msg = body?.message?.takeIf { it.isNotBlank() }
+                    ?: "Waiting for ${adNetwork.name} server verification before crediting BCP Points."
+                Result.failure(
+                    AdRewardVerificationPendingException(
+                        adNetwork = adNetwork.name,
+                        pendingId = body?.pendingId.orEmpty(),
+                        message = msg
                     )
                 )
             } else {
@@ -345,7 +360,8 @@ class EarningRepository(
         cooldownConfig: AdCooldownConfigPayload = AdCooldownConfigPayload(),
         currentScratchCooldown: AdCooldownRecord? = null,
         serverClockOffsetMillis: Long = 0L,
-        adNetwork: AdNetworkType = AdNetworkType.ADMOB
+        adNetwork: AdNetworkType = AdNetworkType.ADMOB,
+        onDiamondCredited: ((rewardDiamonds: Long, newDiamondBalance: Long) -> Unit)? = null
     ): Result<ScratchSession> {
         val limit = (config?.dailyLimit ?: 3L)
         RewardEngineLogic.canAttemptDailyFeature(
@@ -396,6 +412,10 @@ class EarningRepository(
             val resp = backendApi.playScratchCard(IdempotentActionRequest(idempotencyKey = idempotencyKey, payload = payload))
             val body = resp.body()
             if (resp.isSuccessful && body?.success == true) {
+                onDiamondCredited?.invoke(
+                    body.diamondReward.coerceAtLeast(0L),
+                    body.newDiamondBalance.coerceAtLeast(0L)
+                )
                 Result.success(
                     ScratchSession(
                         id = idempotencyKey,
@@ -403,6 +423,16 @@ class EarningRepository(
                         dateKey = dateKey,
                         rewardBcp = body.rewardBcp,
                         verifiedByBackend = true
+                    )
+                )
+            } else if (body?.pending == true || body?.code == "SSV_PENDING_OR_MISSING" || resp.code() == 202) {
+                val msg = body?.message?.takeIf { it.isNotBlank() }
+                    ?: "Waiting for ${adNetwork.name} server verification before crediting BCP Points."
+                Result.failure(
+                    AdRewardVerificationPendingException(
+                        adNetwork = adNetwork.name,
+                        pendingId = body?.pendingId.orEmpty(),
+                        message = msg
                     )
                 )
             } else {
@@ -428,7 +458,8 @@ class EarningRepository(
         cooldownConfig: AdCooldownConfigPayload = AdCooldownConfigPayload(),
         currentSpinCooldown: AdCooldownRecord? = null,
         serverClockOffsetMillis: Long = 0L,
-        adNetwork: AdNetworkType = AdNetworkType.ADMOB
+        adNetwork: AdNetworkType = AdNetworkType.ADMOB,
+        onDiamondCredited: ((rewardDiamonds: Long, newDiamondBalance: Long) -> Unit)? = null
     ): Result<SpinSession> {
         val limit = (config?.dailyLimit ?: 3L)
         RewardEngineLogic.canAttemptDailyFeature(
@@ -482,6 +513,10 @@ class EarningRepository(
             )
             val b = resp.body()
             if (resp.isSuccessful && b?.success == true) {
+                onDiamondCredited?.invoke(
+                    b.diamondReward.coerceAtLeast(0L),
+                    b.newDiamondBalance.coerceAtLeast(0L)
+                )
                 val resolvedIndex = if (b.segmentIndex >= 0) {
                     b.segmentIndex.toLong()
                 } else {
@@ -497,6 +532,16 @@ class EarningRepository(
                         rewardBcp = b.rewardBcp,
                         probabilityPercent = b.probabilityPercent,
                         verifiedByBackend = true
+                    )
+                )
+            } else if (b?.pending == true || b?.code == "SSV_PENDING_OR_MISSING" || resp.code() == 202) {
+                val msg = b?.message?.takeIf { it.isNotBlank() }
+                    ?: "Waiting for ${adNetwork.name} server verification before crediting BCP Points."
+                Result.failure(
+                    AdRewardVerificationPendingException(
+                        adNetwork = adNetwork.name,
+                        pendingId = b?.pendingId.orEmpty(),
+                        message = msg
                     )
                 )
             } else {
@@ -527,7 +572,8 @@ class EarningRepository(
         featureKey: String = "watch_ad",
         cooldownConfig: AdCooldownConfigPayload = AdCooldownConfigPayload(),
         currentWatchCooldown: AdCooldownRecord? = null,
-        serverClockOffsetMillis: Long = 0L
+        serverClockOffsetMillis: Long = 0L,
+        onDiamondCredited: ((rewardDiamonds: Long, newDiamondBalance: Long) -> Unit)? = null
     ): Result<AdRewardRecord> {
         AdGatePolicy.canWatchRewardedAd(
             adsEnabled = true,
@@ -576,6 +622,10 @@ class EarningRepository(
             )
             val body = resp.body()
             if (resp.isSuccessful && body?.success == true) {
+                onDiamondCredited?.invoke(
+                    body.diamondReward.coerceAtLeast(0L),
+                    body.newDiamondBalance.coerceAtLeast(0L)
+                )
                 Result.success(
                     AdRewardRecord(
                         id = safeKey,
@@ -711,7 +761,8 @@ class EarningRepository(
         submission: TaskSubmission,
         verifiedAdClaimId: String,
         adNetwork: String,
-        allowUnityS2s: Boolean = false
+        allowUnityS2s: Boolean = false,
+        onDiamondCredited: ((rewardDiamonds: Long, newDiamondBalance: Long) -> Unit)? = null
     ): Result<Long> {
         val cleanClaimId = verifiedAdClaimId.trim().take(120)
         if (cleanClaimId.isEmpty()) {
@@ -749,6 +800,10 @@ class EarningRepository(
             )
             val body = response.body()
             if (response.isSuccessful && body != null && body.success) {
+                onDiamondCredited?.invoke(
+                    body.diamondReward.coerceAtLeast(0L),
+                    body.newDiamondBalance.coerceAtLeast(0L)
+                )
                 AnalyticsManager.logTaskEvent(
                     eventName = AnalyticsManager.EVENT_TASK_REWARD_CLAIMED,
                     verificationMode = submission.verificationMode,
@@ -803,7 +858,8 @@ class EarningRepository(
         rule: MiniGameRule,
         sessionId: String,
         verifiedAdClaimId: String?,
-        adNetwork: AdNetworkType = AdNetworkType.ADMOB
+        adNetwork: AdNetworkType = AdNetworkType.ADMOB,
+        onDiamondCredited: ((rewardDiamonds: Long, newDiamondBalance: Long) -> Unit)? = null
     ): Result<Long> {
         if (!rule.enabled) {
             return Result.failure(IllegalStateException("${rule.title} is currently disabled by Admin."))
@@ -836,7 +892,21 @@ class EarningRepository(
             )
             val body = resp.body()
             if (resp.isSuccessful && body?.success == true) {
+                onDiamondCredited?.invoke(
+                    body.diamondReward.coerceAtLeast(0L),
+                    body.newDiamondBalance.coerceAtLeast(0L)
+                )
                 Result.success(body.rewardBcp.coerceAtLeast(0L))
+            } else if (body?.pending == true || body?.code == "SSV_PENDING_OR_MISSING" || resp.code() == 202) {
+                val msg = body?.message?.takeIf { it.isNotBlank() }
+                    ?: "Waiting for ${adNetwork.name} server verification before crediting BCP Points."
+                Result.failure(
+                    AdRewardVerificationPendingException(
+                        adNetwork = adNetwork.name,
+                        pendingId = body?.pendingId.orEmpty(),
+                        message = msg
+                    )
+                )
             } else {
                 val msg = extractServerErrorMessage(resp.errorBody()?.string(), body?.message ?: "Mini-game reward rejected by server.")
                 Result.failure(IllegalStateException(msg))
@@ -856,7 +926,8 @@ class EarningRepository(
         rule: MiniGameRule,
         verifiedAdClaimId: String?,
         selectedOptionIndex: Int? = null,
-        adNetwork: AdNetworkType = AdNetworkType.ADMOB
+        adNetwork: AdNetworkType = AdNetworkType.ADMOB,
+        onDiamondCredited: ((rewardDiamonds: Long, newDiamondBalance: Long) -> Unit)? = null
     ): Result<Long> {
         if (!rule.enabled) {
             return Result.failure(IllegalStateException("Quiz is currently disabled by Admin."))
@@ -891,7 +962,21 @@ class EarningRepository(
             )
             val body = resp.body()
             if (resp.isSuccessful && body?.success == true) {
+                onDiamondCredited?.invoke(
+                    body.diamondReward.coerceAtLeast(0L),
+                    body.newDiamondBalance.coerceAtLeast(0L)
+                )
                 Result.success(body.rewardBcp.coerceAtLeast(0L))
+            } else if (body?.pending == true || body?.code == "SSV_PENDING_OR_MISSING" || resp.code() == 202) {
+                val msg = body?.message?.takeIf { it.isNotBlank() }
+                    ?: "Waiting for ${adNetwork.name} server verification before crediting BCP Points."
+                Result.failure(
+                    AdRewardVerificationPendingException(
+                        adNetwork = adNetwork.name,
+                        pendingId = body?.pendingId.orEmpty(),
+                        message = msg
+                    )
+                )
             } else {
                 val msg = extractServerErrorMessage(resp.errorBody()?.string(), body?.message ?: "Quiz reward rejected by server.")
                 Result.failure(IllegalStateException(msg))

@@ -693,7 +693,7 @@ private fun SubmissionCard(
             }
             if (onClaimReward != null) {
                 Tactile3dButton(
-                    text = if (isClaiming) "Claiming..." else "Claim Reward (+${sub.rewardBcp} BCP)",
+                    text = if (isClaiming) "Verifying..." else "Watch Ad (+${sub.rewardBcp} BCP)",
                     onClick = onClaimReward,
                     enabled = !isClaiming,
                     isLoading = isClaiming,

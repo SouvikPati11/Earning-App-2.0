@@ -61,6 +61,9 @@ import com.example.data.model.MiniGameRule
 import com.example.data.model.QuizCategory
 import com.example.data.model.QuizConfigPayload
 import com.example.data.model.QuizQuestion
+import com.example.data.remote.BackendClientProvider
+import com.example.data.repository.EarningRepository
+import com.example.domain.AdRewardFlowPolicy
 import com.example.domain.QuizPolicy
 import com.example.ui.components.Arena3dCard
 import com.example.ui.components.Arena3dCompactButton
@@ -96,6 +99,9 @@ fun QuizGameScreen(
     quizConfig: QuizConfigPayload,
     currentUserId: String,
     availableBalanceBcp: Long? = null,
+    diamondReward: Long = 0L,
+    creditedDiamondsByKey: Map<String, Long> = emptyMap(),
+    backendConfigured: Boolean = BackendClientProvider.isConfigured(),
     adsGloballyEnabled: Boolean,
     adMobSettings: AdMobSettingsPayload,
     unifiedAdsManager: UnifiedAdsManager?,
@@ -613,6 +619,8 @@ fun QuizGameScreen(
         var isClaiming by remember(st.attemptId) { mutableStateOf(false) }
         var isShowingAd by remember(st.attemptId) { mutableStateOf(false) }
         var notice by remember(st.attemptId) { mutableStateOf<String?>(null) }
+        var pendingVerifyClaimId by remember(st.attemptId) { mutableStateOf<String?>(null) }
+        var pendingVerifyNetwork by remember(st.attemptId) { mutableStateOf(AdNetworkType.ADMOB) }
         val rewardBcp = rule.rewardBcp.coerceAtLeast(0L)
         val correctOptionText = st.question.options.getOrNull(st.question.correctIndex).orEmpty()
 
@@ -631,12 +639,19 @@ fun QuizGameScreen(
         }
 
         val isCredited = claimedBcp != null
+        val pendingRetry = !pendingVerifyClaimId.isNullOrBlank()
+        val shownDiamonds = AdRewardFlowPolicy.resolveDialogDiamondAmount(
+            configuredDiamonds = if (rewardBcp > 0L) diamondReward else 0L,
+            creditedDiamonds = creditedDiamondsByKey["qz_${st.question.id}_${st.attemptId}"],
+            isCredited = isCredited
+        )
         val primaryText = when {
             isCredited || rewardBcp <= 0L -> if (currentIndex + 1 < activeQuestions.size) "Next Question" else "Finish Quiz"
-            !rule.rewardedAdEnabled -> if (isClaiming) "Claiming..." else "Claim +$rewardBcp BCP"
+            !rule.rewardedAdEnabled -> if (isClaiming) "Verifying..." else "Get +$rewardBcp BCP"
             isClaiming -> "Verifying Reward..."
+            pendingRetry -> "Check Verification (+$rewardBcp BCP)"
             isShowingAd -> "Showing Ad..."
-            else -> "Watch Ad to Claim +$rewardBcp BCP"
+            else -> "Watch Ad (+$rewardBcp BCP)"
         }
         val primaryTag = when {
             isCredited || rewardBcp <= 0L -> "quiz_next_question_button"
@@ -657,11 +672,16 @@ fun QuizGameScreen(
             },
             subtitle = if (st.isCorrect) "Quiz Bonus" else "Answer: $correctOptionText",
             rewardBcp = claimedBcp ?: rewardBcp,
+            rewardDiamonds = shownDiamonds,
             availableBalanceBcp = availableBalanceBcp,
             description = when {
-                isCredited -> "+${claimedBcp ?: rewardBcp} BCP has been added to your BCP Wallet."
-                st.isCorrect -> "Awesome job! Watch the full Rewarded Ad to unlock +$rewardBcp BCP."
-                else -> "Good try! You can still unlock +$rewardBcp BCP by watching the full Rewarded Ad."
+                isCredited -> AdRewardFlowPolicy.formatDualCreditMessage(
+                    "Automatically credited:",
+                    claimedBcp ?: rewardBcp,
+                    shownDiamonds
+                )
+                st.isCorrect -> "Awesome job! Watch the full Rewarded Ad to automatically credit +$rewardBcp BCP."
+                else -> "Good try! You can still earn +$rewardBcp BCP automatically by watching the full Rewarded Ad."
             },
             icon = if (st.isCorrect) Icons.Filled.CheckCircle else Icons.Filled.Cancel,
             accentColor = if (isCredited || st.isCorrect) EmeraldPrimary else CoralDanger,
@@ -693,12 +713,16 @@ fun QuizGameScreen(
             adLoadState = adLoadState,
             adsReady = adsReady,
             requireAdStatus = rule.rewardedAdEnabled && rewardBcp > 0L,
-            notice = notice,
+            notice = notice ?: if (!isCredited && rewardBcp > 0L && !backendConfigured) AdRewardFlowPolicy.BACKEND_NOT_CONFIGURED_MESSAGE else null,
             onPrimaryClick = {
                 when {
                     isCredited || rewardBcp <= 0L -> advanceQuestion()
                     !rule.rewardedAdEnabled -> {
                         if (isClaiming || claimedBcp != null) return@RewardedAdClaimDialog
+                        if (!backendConfigured) {
+                            notice = AdRewardFlowPolicy.BACKEND_NOT_CONFIGURED_MESSAGE
+                            return@RewardedAdClaimDialog
+                        }
                         isClaiming = true
                         notice = null
                         onClaimQuestionReward(st.question.id, st.attemptId, st.isCorrect, null, AdNetworkType.ADMOB) { res ->
@@ -709,8 +733,38 @@ fun QuizGameScreen(
                             }.onFailure { notice = it.localizedMessage ?: "Failed to claim." }
                         }
                     }
+                    pendingRetry -> {
+                        if (isClaiming || claimedBcp != null) return@RewardedAdClaimDialog
+                        val claimId = pendingVerifyClaimId ?: return@RewardedAdClaimDialog
+                        if (!backendConfigured) {
+                            notice = AdRewardFlowPolicy.BACKEND_NOT_CONFIGURED_MESSAGE
+                            return@RewardedAdClaimDialog
+                        }
+                        isClaiming = true
+                        notice = null
+                        onClaimQuestionReward(st.question.id, st.attemptId, st.isCorrect, claimId, pendingVerifyNetwork) { res ->
+                            isClaiming = false
+                            res.onSuccess { credited ->
+                                pendingVerifyClaimId = null
+                                claimedBcp = credited
+                                totalClaimedBcp += credited.toInt()
+                                notice = null
+                            }.onFailure { err ->
+                                if (err is EarningRepository.AdRewardVerificationPendingException) {
+                                    notice = err.message
+                                } else {
+                                    pendingVerifyClaimId = null
+                                    notice = err.localizedMessage ?: "Could not verify reward."
+                                }
+                            }
+                        }
+                    }
                     else -> {
                         if (isClaiming || isShowingAd || claimedBcp != null) return@RewardedAdClaimDialog
+                        if (!backendConfigured) {
+                            notice = AdRewardFlowPolicy.BACKEND_NOT_CONFIGURED_MESSAGE
+                            return@RewardedAdClaimDialog
+                        }
                         val act = context.findActivity()
                         if (act == null || unifiedAdsManager == null) {
                             notice = "Ad player unavailable — 0 BCP credited."
@@ -730,17 +784,24 @@ fun QuizGameScreen(
                                 onClaimQuestionReward(st.question.id, st.attemptId, st.isCorrect, claimId, network) { res ->
                                     isClaiming = false
                                     res.onSuccess { credited ->
+                                        pendingVerifyClaimId = null
                                         claimedBcp = credited
                                         totalClaimedBcp += credited.toInt()
                                         notice = null
                                     }.onFailure { err ->
-                                        notice = err.localizedMessage ?: "Could not verify reward."
+                                        if (err is EarningRepository.AdRewardVerificationPendingException) {
+                                            pendingVerifyClaimId = claimId
+                                            pendingVerifyNetwork = network
+                                            notice = err.message
+                                        } else {
+                                            notice = err.localizedMessage ?: "Could not verify reward."
+                                        }
                                     }
                                 }
                             },
                             onDismissedWithoutReward = {
                                 isShowingAd = false
-                                notice = "Ad closed early — 0 BCP credited. Watch full ad to claim."
+                                notice = "Ad closed early — 0 BCP credited. Watch full ad to earn reward."
                             },
                             onFailedToShow = { msg ->
                                 isShowingAd = false

@@ -1357,14 +1357,14 @@ class UnifiedAdsManager(
                         coordinator.onAdDismissed(slotKey, AdLoadCoordinator.DEFAULT_MIN_RELOAD_MS)
                         updateUnityStatus(AdRuntimeStatus.READY, AdFormatType.REWARDED, placementTag)
                         recordDiagnostic(AdNetworkType.UNITY, AdDiagnosticStage.DISMISSED, AdFormatType.REWARDED, placementTag, placement, message = "Complete state=${state?.name}")
-                        if (state == UnityAds.UnityAdsShowCompletionState.COMPLETED &&
-                            completedGuard.compareAndSet(false, true)
-                        ) {
-                            recordAnalytics(AdNetworkType.UNITY, AdFormatType.REWARDED, placementTag, AdAnalyticsEventType.COMPLETE, placement)
-                            recordDiagnostic(AdNetworkType.UNITY, AdDiagnosticStage.REWARD, AdFormatType.REWARDED, placementTag, placement, message = "Completed")
-                            _adShowPhase.value = AdShowPhase.Completed
-                            onEarnedReward(AdNetworkType.UNITY, placement, claimId)
-                        } else {
+                        if (state == UnityAds.UnityAdsShowCompletionState.COMPLETED) {
+                            if (completedGuard.compareAndSet(false, true)) {
+                                recordAnalytics(AdNetworkType.UNITY, AdFormatType.REWARDED, placementTag, AdAnalyticsEventType.COMPLETE, placement)
+                                recordDiagnostic(AdNetworkType.UNITY, AdDiagnosticStage.REWARD, AdFormatType.REWARDED, placementTag, placement, message = "Completed")
+                                _adShowPhase.value = AdShowPhase.Completed
+                                onEarnedReward(AdNetworkType.UNITY, placement, claimId)
+                            }
+                        } else if (!completedGuard.get()) {
                             _adShowPhase.value = AdShowPhase.Skipped
                             onDismissedWithoutReward()
                         }

@@ -588,7 +588,8 @@ class LudoRepository(
     suspend fun claimWinnerAdBonus(
         room: LudoRoom,
         adNetwork: AdNetworkType,
-        verifiedAdClaimId: String
+        verifiedAdClaimId: String,
+        onDiamondCredited: ((rewardDiamonds: Long, newDiamondBalance: Long) -> Unit)? = null
     ): Result<Long> {
         val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
         GamePointsPolicy.validateWinnerAdBonusClaim(
@@ -618,7 +619,21 @@ class LudoRepository(
             )
             val body = resp.body()
             if (resp.isSuccessful && body?.success == true) {
+                onDiamondCredited?.invoke(
+                    body.diamondReward.coerceAtLeast(0L),
+                    body.newDiamondBalance.coerceAtLeast(0L)
+                )
                 Result.success(body.rewardBcp.coerceAtLeast(1L))
+            } else if (body?.pending == true || body?.code == "SSV_PENDING_OR_MISSING" || resp.code() == 202) {
+                val msg = body?.message?.takeIf { it.isNotBlank() }
+                    ?: "Waiting for ${adNetwork.name} server verification before crediting BCP Points."
+                Result.failure(
+                    EarningRepository.AdRewardVerificationPendingException(
+                        adNetwork = adNetwork.name,
+                        pendingId = body?.pendingId.orEmpty(),
+                        message = msg
+                    )
+                )
             } else {
                 val msg = BackendClientProvider.parseErrorMessage(
                     resp,
@@ -687,7 +702,8 @@ class LudoRepository(
         adNetwork: AdNetworkType,
         adUnitId: String,
         verifiedAdClaimId: String,
-        contestId: String = ""
+        contestId: String = "",
+        onDiamondCredited: ((rewardDiamonds: Long, newDiamondBalance: Long) -> Unit)? = null
     ): Result<Long> {
         val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
         if (uid != userId) return Result.failure(IllegalStateException("User mismatch"))
@@ -714,7 +730,21 @@ class LudoRepository(
             )
             val body = resp.body()
             if (resp.isSuccessful && body?.success == true) {
+                onDiamondCredited?.invoke(
+                    body.diamondReward.coerceAtLeast(0L),
+                    body.newDiamondBalance.coerceAtLeast(0L)
+                )
                 Result.success(body.rewardBcp.coerceAtLeast(1L))
+            } else if (body?.pending == true || body?.code == "SSV_PENDING_OR_MISSING" || resp.code() == 202) {
+                val msg = body?.message?.takeIf { it.isNotBlank() }
+                    ?: "Waiting for ${adNetwork.name} server verification before crediting BCP Points."
+                Result.failure(
+                    EarningRepository.AdRewardVerificationPendingException(
+                        adNetwork = adNetwork.name,
+                        pendingId = body?.pendingId.orEmpty(),
+                        message = msg
+                    )
+                )
             } else {
                 val msg = BackendClientProvider.parseErrorMessage(
                     resp,

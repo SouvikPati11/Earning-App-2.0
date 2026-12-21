@@ -53,6 +53,9 @@ import com.example.core.findActivity
 import com.example.data.model.AdMobSettingsPayload
 import com.example.data.model.AdNetworkType
 import com.example.data.model.MiniGameRule
+import com.example.data.remote.BackendClientProvider
+import com.example.data.repository.EarningRepository
+import com.example.domain.AdRewardFlowPolicy
 import com.example.ui.components.Arena3dCard
 import com.example.ui.components.Arena3dCompactButton
 import com.example.ui.components.RewardedAdClaimDialog
@@ -236,6 +239,9 @@ fun GameCompletionRewardPopup(
     resultDetail: String,
     currentUserId: String,
     availableBalanceBcp: Long? = null,
+    diamondReward: Long = 0L,
+    creditedDiamonds: Long? = null,
+    backendConfigured: Boolean = BackendClientProvider.isConfigured(),
     adsGloballyEnabled: Boolean,
     adMobSettings: AdMobSettingsPayload,
     unifiedAdsManager: UnifiedAdsManager?,
@@ -250,6 +256,8 @@ fun GameCompletionRewardPopup(
     var isClaiming by remember(sessionId) { mutableStateOf(false) }
     var isShowingAd by remember(sessionId) { mutableStateOf(false) }
     var statusNotice by remember(sessionId) { mutableStateOf<String?>(null) }
+    var pendingVerifyClaimId by remember(sessionId) { mutableStateOf<String?>(null) }
+    var pendingVerifyNetwork by remember(sessionId) { mutableStateOf(AdNetworkType.ADMOB) }
 
     val rewardBcp = rule.rewardBcp.coerceAtLeast(0L)
     val adsReady = adsGloballyEnabled && adMobSettings.adsEnabled && unifiedAdsManager != null
@@ -266,13 +274,20 @@ fun GameCompletionRewardPopup(
     }
 
     val isCredited = claimedBcp != null
+    val pendingRetry = !pendingVerifyClaimId.isNullOrBlank()
+    val shownDiamonds = AdRewardFlowPolicy.resolveDialogDiamondAmount(
+        configuredDiamonds = if (rewardBcp > 0L) diamondReward else 0L,
+        creditedDiamonds = creditedDiamonds,
+        isCredited = isCredited
+    )
 
     val primaryText = when {
         isCredited || rewardBcp <= 0L -> if (playAgainLoading) "Loading Ad..." else "Play Again"
-        !rule.rewardedAdEnabled -> if (isClaiming) "Claiming..." else "Claim +$rewardBcp BCP"
+        !rule.rewardedAdEnabled -> if (isClaiming) "Verifying..." else "Get +$rewardBcp BCP"
         isClaiming -> "Verifying Reward..."
+        pendingRetry -> "Check Verification (+$rewardBcp BCP)"
         isShowingAd -> "Showing Ad..."
-        else -> "Watch Ad to Claim +$rewardBcp BCP"
+        else -> "Watch Ad (+$rewardBcp BCP)"
     }
 
     val primaryTag = when {
@@ -291,9 +306,14 @@ fun GameCompletionRewardPopup(
         title = if (isCredited) "Reward Credited!" else resultHeadline,
         subtitle = rule.title,
         rewardBcp = claimedBcp ?: rewardBcp,
+        rewardDiamonds = shownDiamonds,
         availableBalanceBcp = availableBalanceBcp,
         description = if (isCredited) {
-            "+${claimedBcp ?: rewardBcp} BCP has been added to your BCP Wallet."
+            AdRewardFlowPolicy.formatDualCreditMessage(
+                "Automatically credited:",
+                claimedBcp ?: rewardBcp,
+                shownDiamonds
+            )
         } else {
             resultDetail
         },
@@ -327,12 +347,16 @@ fun GameCompletionRewardPopup(
         adLoadState = adLoadState,
         adsReady = adsReady,
         requireAdStatus = rule.rewardedAdEnabled && rewardBcp > 0L,
-        notice = statusNotice,
+        notice = statusNotice ?: if (!isCredited && rewardBcp > 0L && !backendConfigured) AdRewardFlowPolicy.BACKEND_NOT_CONFIGURED_MESSAGE else null,
         onPrimaryClick = {
             when {
                 isCredited || rewardBcp <= 0L -> onPlayAgain()
                 !rule.rewardedAdEnabled -> {
                     if (isClaiming || claimedBcp != null) return@RewardedAdClaimDialog
+                    if (!backendConfigured) {
+                        statusNotice = AdRewardFlowPolicy.BACKEND_NOT_CONFIGURED_MESSAGE
+                        return@RewardedAdClaimDialog
+                    }
                     isClaiming = true
                     statusNotice = null
                     onClaimReward(sessionId, null, AdNetworkType.ADMOB) { res ->
@@ -341,8 +365,37 @@ fun GameCompletionRewardPopup(
                             .onFailure { statusNotice = it.localizedMessage ?: "Failed to claim." }
                     }
                 }
+                pendingRetry -> {
+                    if (isClaiming || claimedBcp != null) return@RewardedAdClaimDialog
+                    val claimId = pendingVerifyClaimId ?: return@RewardedAdClaimDialog
+                    if (!backendConfigured) {
+                        statusNotice = AdRewardFlowPolicy.BACKEND_NOT_CONFIGURED_MESSAGE
+                        return@RewardedAdClaimDialog
+                    }
+                    isClaiming = true
+                    statusNotice = null
+                    onClaimReward(sessionId, claimId, pendingVerifyNetwork) { res ->
+                        isClaiming = false
+                        res.onSuccess { credited ->
+                            pendingVerifyClaimId = null
+                            claimedBcp = credited
+                            statusNotice = null
+                        }.onFailure { err ->
+                            if (err is EarningRepository.AdRewardVerificationPendingException) {
+                                statusNotice = err.message
+                            } else {
+                                pendingVerifyClaimId = null
+                                statusNotice = err.localizedMessage ?: "Verification failed. 0 BCP awarded."
+                            }
+                        }
+                    }
+                }
                 else -> {
                     if (isClaiming || isShowingAd || claimedBcp != null) return@RewardedAdClaimDialog
+                    if (!backendConfigured) {
+                        statusNotice = AdRewardFlowPolicy.BACKEND_NOT_CONFIGURED_MESSAGE
+                        return@RewardedAdClaimDialog
+                    }
                     val act = context.findActivity()
                     if (act == null || unifiedAdsManager == null) {
                         statusNotice = "Ad player unavailable right now. 0 BCP awarded."
@@ -362,16 +415,23 @@ fun GameCompletionRewardPopup(
                             onClaimReward(sessionId, claimId, network) { res ->
                                 isClaiming = false
                                 res.onSuccess { credited ->
+                                    pendingVerifyClaimId = null
                                     claimedBcp = credited
                                     statusNotice = null
                                 }.onFailure { err ->
-                                    statusNotice = err.localizedMessage ?: "Verification failed. 0 BCP awarded."
+                                    if (err is EarningRepository.AdRewardVerificationPendingException) {
+                                        pendingVerifyClaimId = claimId
+                                        pendingVerifyNetwork = network
+                                        statusNotice = err.message
+                                    } else {
+                                        statusNotice = err.localizedMessage ?: "Verification failed. 0 BCP awarded."
+                                    }
                                 }
                             }
                         },
                         onDismissedWithoutReward = {
                             isShowingAd = false
-                            statusNotice = "Ad closed early — 0 BCP awarded. Watch full ad to claim."
+                            statusNotice = "Ad closed early — 0 BCP awarded. Watch full ad to earn reward."
                         },
                         onFailedToShow = { msg ->
                             isShowingAd = false

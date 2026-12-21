@@ -103,7 +103,10 @@ import com.example.data.model.ScratchConfigPayload
 import com.example.data.model.ScratchSession
 import com.example.data.model.SpinSegment
 import com.example.data.model.SpinSession
+import com.example.data.remote.BackendClientProvider
+import com.example.data.repository.EarningRepository
 import com.example.domain.AdCooldownPolicy
+import com.example.domain.AdRewardFlowPolicy
 import com.example.domain.RewardEngineLogic
 import com.example.domain.SpinWheelPolicy
 import com.example.ui.auth.findActivity
@@ -190,6 +193,8 @@ fun EarnScreen(
     campaigns: List<Campaign>,
     adMobSettings: AdMobSettingsPayload,
     diamondConfig: DiamondConfigPayload = DiamondConfigPayload(),
+    creditedDiamondsByKey: Map<String, Long> = emptyMap(),
+    backendConfigured: Boolean = BackendClientProvider.isConfigured(),
     unifiedAdsManager: UnifiedAdsManager,
     scratchConfig: ScratchConfigPayload,
     spinSegments: List<SpinSegment>,
@@ -250,6 +255,8 @@ fun EarnScreen(
     var scratchCooldownSec by remember { mutableLongStateOf(0L) }
     var spinCooldownSec by remember { mutableLongStateOf(0L) }
     var watchCooldownSec by remember { mutableLongStateOf(0L) }
+    val lastScratchAdClaimByRound = remember { androidx.compose.runtime.mutableStateMapOf<String, Pair<String, AdNetworkType>>() }
+    val lastSpinAdClaimByRound = remember { androidx.compose.runtime.mutableStateMapOf<String, Pair<String, AdNetworkType>>() }
 
     LaunchedEffect(adCooldowns, adCooldownConfig, serverClockOffsetMillis) {
         while (true) {
@@ -282,7 +289,10 @@ fun EarnScreen(
         onAbortedOrFailed: () -> Unit,
         onUnlocked: (String?, AdNetworkType) -> Unit
     ) -> Unit = { requireAd, placementKey, cashRewardPlacement, onAbortedOrFailed, onUnlocked ->
-        if (!requireAd) {
+        if (!backendConfigured) {
+            onShowMessage(AdRewardFlowPolicy.BACKEND_NOT_CONFIGURED_MESSAGE)
+            onAbortedOrFailed()
+        } else if (!requireAd) {
             onUnlocked(null, AdNetworkType.ADMOB)
         } else if (activity == null) {
             onShowMessage("Screen not ready to show ad.")
@@ -378,17 +388,38 @@ fun EarnScreen(
                     adCooldownConfig = adCooldownConfig,
                     config = cfg,
                     diamondReward = diamondConfig.rewardFor("scratch_card"),
+                    creditedDiamondsByKey = creditedDiamondsByKey,
+                    backendConfigured = backendConfigured,
                     sessions = scratchSessions,
                     onPreviewRewardBcp = onPreviewScratchReward,
                     onReloadAd = { unifiedAdsManager.loadRewardedAd(adMobSettings, forceReload = false, placementTag = "scratch") },
                     onShowMessage = onShowMessage,
+                    onRetryPendingScratch = { roundId, fixedBcp, _, _, cb ->
+                        val saved = lastScratchAdClaimByRound[roundId]
+                        if (!backendConfigured) {
+                            cb(Result.failure(IllegalStateException(AdRewardFlowPolicy.BACKEND_NOT_CONFIGURED_MESSAGE)))
+                        } else if (saved == null) {
+                            cb(Result.failure(IllegalStateException("Missing ad verification ID. Please watch the ad again.")))
+                        } else {
+                            onPlayScratch(saved.first, roundId, fixedBcp, saved.second) { res ->
+                                res.onSuccess {
+                                    lastScratchAdClaimByRound.remove(roundId)
+                                    ArenaFeedback.playTone(context, soundEnabled, ArenaFeedback.CueType.REWARD)
+                                    ArenaFeedback.vibrate(context, hapticsEnabled)
+                                }
+                                cb(res)
+                            }
+                        }
+                    },
                     onVerifyAndClaimScratch = { roundId, fixedBcp, onAdAborted, cb ->
-                        if (scratchCooldownSec > 0L) {
-                            val msg = "Wait ${AdCooldownPolicy.formatCooldownSeconds(scratchCooldownSec)}"
-                            onShowMessage(msg)
-                            onAdAborted(msg)
-                        } else if (!adMobSettings.adsEnabled) {
-                            val msg = "Rewarded ads are paused — 0 BCP awarded."
+                        val precheck = AdRewardFlowPolicy.precheckRewardedAdStart(
+                            backendConfigured = backendConfigured,
+                            adsEnabled = adMobSettings.adsEnabled,
+                            cooldownSecondsRemaining = scratchCooldownSec
+                        )
+                        if (precheck.isFailure) {
+                            val msg = precheck.exceptionOrNull()?.message
+                                ?: AdRewardFlowPolicy.BACKEND_NOT_CONFIGURED_MESSAGE
                             onShowMessage(msg)
                             onAdAborted(msg)
                         } else {
@@ -396,12 +427,21 @@ fun EarnScreen(
                                 true,
                                 "scratch",
                                 true,
-                                { onAdAborted("Ad skipped or failed — 0 BCP awarded. Watch full ad to claim.") }
+                                { onAdAborted("Ad skipped or failed — 0 BCP awarded. Watch full ad to earn reward.") }
                             ) { claimId, net ->
+                                if (!claimId.isNullOrBlank()) {
+                                    lastScratchAdClaimByRound[roundId] = claimId to net
+                                }
                                 onPlayScratch(claimId, roundId, fixedBcp, net) { res ->
                                     res.onSuccess {
+                                        lastScratchAdClaimByRound.remove(roundId)
                                         ArenaFeedback.playTone(context, soundEnabled, ArenaFeedback.CueType.REWARD)
                                         ArenaFeedback.vibrate(context, hapticsEnabled)
+                                    }
+                                    res.onFailure { err ->
+                                        if (err !is EarningRepository.AdRewardVerificationPendingException) {
+                                            lastScratchAdClaimByRound.remove(roundId)
+                                        }
                                     }
                                     cb(res)
                                 }
@@ -424,18 +464,39 @@ fun EarnScreen(
                     adCooldownConfig = adCooldownConfig,
                     config = cfg,
                     diamondReward = diamondConfig.rewardFor("spin_wheel"),
+                    creditedDiamondsByKey = creditedDiamondsByKey,
+                    backendConfigured = backendConfigured,
                     segments = spinSegments,
                     sessions = spinSessions,
                     onPreviewSpinOutcome = onPreviewSpinOutcome,
                     onReloadAd = { unifiedAdsManager.loadRewardedAd(adMobSettings, forceReload = false, placementTag = "spin") },
                     onShowMessage = onShowMessage,
+                    onRetryPendingSpin = { chosenSegIndex, roundId, fixedBcp, _, _, cb ->
+                        val saved = lastSpinAdClaimByRound[roundId]
+                        if (!backendConfigured) {
+                            cb(Result.failure(IllegalStateException(AdRewardFlowPolicy.BACKEND_NOT_CONFIGURED_MESSAGE)))
+                        } else if (saved == null) {
+                            cb(Result.failure(IllegalStateException("Missing ad verification ID. Please watch the ad again.")))
+                        } else {
+                            onPlaySpin(saved.first, chosenSegIndex, roundId, fixedBcp, saved.second) { res ->
+                                res.onSuccess {
+                                    lastSpinAdClaimByRound.remove(roundId)
+                                    ArenaFeedback.playTone(context, soundEnabled, ArenaFeedback.CueType.REWARD)
+                                    ArenaFeedback.vibrate(context, hapticsEnabled)
+                                }
+                                cb(res)
+                            }
+                        }
+                    },
                     onSpinCompletedVerifyAndCredit = { chosenSegIndex, roundId, fixedBcp, onAdAborted, cb ->
-                        if (spinCooldownSec > 0L) {
-                            val msg = "Wait ${AdCooldownPolicy.formatCooldownSeconds(spinCooldownSec)}"
-                            onShowMessage(msg)
-                            onAdAborted(msg)
-                        } else if (!adMobSettings.adsEnabled) {
-                            val msg = "Rewarded ads are paused — 0 BCP awarded."
+                        val precheck = AdRewardFlowPolicy.precheckRewardedAdStart(
+                            backendConfigured = backendConfigured,
+                            adsEnabled = adMobSettings.adsEnabled,
+                            cooldownSecondsRemaining = spinCooldownSec
+                        )
+                        if (precheck.isFailure) {
+                            val msg = precheck.exceptionOrNull()?.message
+                                ?: AdRewardFlowPolicy.BACKEND_NOT_CONFIGURED_MESSAGE
                             onShowMessage(msg)
                             onAdAborted(msg)
                         } else {
@@ -443,12 +504,21 @@ fun EarnScreen(
                                 true,
                                 "spin",
                                 true,
-                                { onAdAborted("Ad skipped or failed — 0 BCP awarded. Watch full ad to claim.") }
+                                { onAdAborted("Ad skipped or failed — 0 BCP awarded. Watch full ad to earn reward.") }
                             ) { claimId, net ->
+                                if (!claimId.isNullOrBlank()) {
+                                    lastSpinAdClaimByRound[roundId] = claimId to net
+                                }
                                 onPlaySpin(claimId, chosenSegIndex, roundId, fixedBcp, net) { res ->
                                     res.onSuccess {
+                                        lastSpinAdClaimByRound.remove(roundId)
                                         ArenaFeedback.playTone(context, soundEnabled, ArenaFeedback.CueType.REWARD)
                                         ArenaFeedback.vibrate(context, hapticsEnabled)
+                                    }
+                                    res.onFailure { err ->
+                                        if (err !is EarningRepository.AdRewardVerificationPendingException) {
+                                            lastSpinAdClaimByRound.remove(roundId)
+                                        }
                                     }
                                     cb(res)
                                 }
@@ -470,6 +540,7 @@ fun EarnScreen(
                     adVerificationState = adVerificationState,
                     cooldownSecondsRemaining = watchCooldownSec,
                     diamondReward = diamondConfig.rewardFor("watch_ad"),
+                    backendConfigured = backendConfigured,
                     adRewards = adRewards,
                     onLoadAd = {
                         onResetAdVerification()
@@ -477,8 +548,16 @@ fun EarnScreen(
                         unifiedAdsManager.loadRewardedAd(adMobSettings, forceReload = false, placementTag = AdPlacementKeys.WATCH_AD)
                     },
                     onWatchAd = {
-                        if (watchCooldownSec > 0L) {
-                            onShowMessage("Wait ${AdCooldownPolicy.formatCooldownSeconds(watchCooldownSec)}")
+                        val precheck = AdRewardFlowPolicy.precheckRewardedAdStart(
+                            backendConfigured = backendConfigured,
+                            adsEnabled = adMobSettings.adsEnabled,
+                            cooldownSecondsRemaining = watchCooldownSec
+                        )
+                        if (precheck.isFailure) {
+                            onShowMessage(
+                                precheck.exceptionOrNull()?.message
+                                    ?: AdRewardFlowPolicy.BACKEND_NOT_CONFIGURED_MESSAGE
+                            )
                         } else if (activity == null) {
                             onShowMessage("Screen not ready to show ad.")
                         } else {
@@ -718,9 +797,9 @@ private fun DailyCheckinModule(
                 isInFlight -> "Processing..."
                 !featureEnabled -> "Paused by Admin"
                 claimedToday -> "Checked In Today"
-                requireAd && adState is AdLoadState.Ready -> "Watch Ad & Claim"
+                requireAd && adState is AdLoadState.Ready -> "Watch Ad"
                 requireAd && adState is AdLoadState.Loading -> "Loading Ad..."
-                requireAd -> "Load Ad to Claim"
+                requireAd -> "Load Ad"
                 else -> "Claim Check-In"
             },
             icon = if (claimedToday) Icons.Filled.CheckCircle else Icons.Filled.CalendarToday,
@@ -768,10 +847,19 @@ private fun ScratchCardModule(
     adCooldownConfig: AdCooldownConfigPayload,
     config: RewardConfig?,
     diamondReward: Long = 0L,
+    creditedDiamondsByKey: Map<String, Long> = emptyMap(),
+    backendConfigured: Boolean = true,
     sessions: List<ScratchSession>,
     onPreviewRewardBcp: () -> Long,
     onReloadAd: () -> Unit,
     onShowMessage: (String) -> Unit,
+    onRetryPendingScratch: (
+        roundId: String,
+        fixedBcp: Long,
+        claimId: String,
+        adNetwork: AdNetworkType,
+        (Result<ScratchSession>) -> Unit
+    ) -> Unit = { _, _, _, _, cb -> cb(Result.failure(IllegalStateException("Retry unavailable."))) },
     onVerifyAndClaimScratch: (
         roundId: String,
         fixedBcp: Long,
@@ -805,6 +893,8 @@ private fun ScratchCardModule(
     var pendingRewardBcp by remember { mutableLongStateOf(nextTierReward) }
     var showWinPopup by remember { mutableStateOf(false) }
     var popupNotice by remember { mutableStateOf<String?>(null) }
+    var pendingVerifyClaimId by remember { mutableStateOf<String?>(null) }
+    var pendingVerifyNetwork by remember { mutableStateOf(AdNetworkType.ADMOB) }
     val claimedRoundIds = remember { mutableStateListOf<String>() }
 
     LaunchedEffect(adState) {
@@ -828,6 +918,7 @@ private fun ScratchCardModule(
         foilScratchedEnough = false
         claimStarted = false
         pendingRoundId = null
+        pendingVerifyClaimId = null
         showWinPopup = false
         popupNotice = null
         completedStrokes.clear()
@@ -864,25 +955,46 @@ private fun ScratchCardModule(
         if (roundId != null && roundId !in claimedRoundIds && !isInFlight && revealedSession == null && canAttempt && !claimStarted) {
             claimStarted = true
             popupNotice = null
-            onVerifyAndClaimScratch(
-                roundId,
-                pendingRewardBcp,
-                { reason ->
-                    // Ad skipped, failed, or not ready -> 0 points credited; allow retry
-                    claimStarted = false
-                    popupNotice = reason
-                },
-                { res ->
-                    claimStarted = false
-                    res.onSuccess { session ->
-                        claimedRoundIds.add(roundId)
-                        revealedSession = session
-                        popupNotice = null
-                    }.onFailure { err ->
+            val retryClaim = pendingVerifyClaimId
+            val handleResult: (Result<ScratchSession>) -> Unit = { res ->
+                claimStarted = false
+                res.onSuccess { session ->
+                    claimedRoundIds.add(roundId)
+                    pendingVerifyClaimId = null
+                    revealedSession = session
+                    popupNotice = null
+                }.onFailure { err ->
+                    if (err is EarningRepository.AdRewardVerificationPendingException) {
+                        popupNotice = err.message
+                    } else {
+                        pendingVerifyClaimId = null
                         popupNotice = err.localizedMessage ?: "Verification failed."
                     }
                 }
-            )
+            }
+            if (!retryClaim.isNullOrBlank()) {
+                onRetryPendingScratch(roundId, pendingRewardBcp, retryClaim, pendingVerifyNetwork, handleResult)
+            } else {
+                onVerifyAndClaimScratch(
+                    roundId,
+                    pendingRewardBcp,
+                    { reason ->
+                        // Ad skipped, failed, or backend not configured -> 0 points credited; allow retry
+                        claimStarted = false
+                        popupNotice = reason
+                    },
+                    { res ->
+                        res.onFailure { err ->
+                            if (err is EarningRepository.AdRewardVerificationPendingException) {
+                                // Flag pending state; parent map supplies the exact original adClaimId on retry
+                                pendingVerifyClaimId = roundId
+                                pendingVerifyNetwork = AdNetworkType.entries.firstOrNull { it.name == err.adNetwork } ?: AdNetworkType.ADMOB
+                            }
+                        }
+                        handleResult(res)
+                    }
+                )
+            }
         }
     }
 
@@ -1123,7 +1235,7 @@ private fun ScratchCardModule(
                 todayCount >= limit -> "Daily Limit Reached"
                 isInFlight -> "Processing..."
                 !foilScratchedEnough -> "Scratch Card Above"
-                else -> "Watch Ad & Claim +$pendingRewardBcp BCP"
+                else -> "Watch Ad (+$pendingRewardBcp BCP)"
             },
             onClick = {
                 when {
@@ -1159,27 +1271,39 @@ private fun ScratchCardModule(
     }
 
     if (showWinPopup && pendingRoundId != null) {
+        val roundId = pendingRoundId!!
         val claimedAmount = revealedSession?.rewardBcp
-        val alreadyClaimed = claimedAmount != null || (pendingRoundId in claimedRoundIds)
+        val alreadyClaimed = claimedAmount != null || (roundId in claimedRoundIds)
+        val shownDiamonds = AdRewardFlowPolicy.resolveDialogDiamondAmount(
+            configuredDiamonds = diamondReward,
+            creditedDiamonds = creditedDiamondsByKey["scratch_$roundId"],
+            isCredited = alreadyClaimed
+        )
+        val pendingRetry = !pendingVerifyClaimId.isNullOrBlank()
         RewardedAdClaimDialog(
             title = if (alreadyClaimed) "Reward Credited!" else "You Won!",
             subtitle = "Scratch Card",
             rewardBcp = claimedAmount ?: pendingRewardBcp,
-            rewardDiamonds = diamondReward,
+            rewardDiamonds = shownDiamonds,
             availableBalanceBcp = availableBalanceBcp,
             description = if (alreadyClaimed) {
-                "+${claimedAmount ?: pendingRewardBcp} BCP has been added to your BCP Wallet."
+                AdRewardFlowPolicy.formatDualCreditMessage(
+                    "Automatically credited:",
+                    claimedAmount ?: pendingRewardBcp,
+                    shownDiamonds
+                )
             } else {
-                "Watch the full Rewarded Ad to credit +$pendingRewardBcp BCP to your wallet. Skipping awards 0 BCP."
+                "Watch the full Rewarded Ad to automatically credit +$pendingRewardBcp BCP to your wallet. Skipping awards 0 BCP."
             },
             icon = if (alreadyClaimed) Icons.Filled.CheckCircle else Icons.Filled.AutoAwesome,
             accentColor = if (alreadyClaimed) EmeraldPrimary else GoldDeepLight,
             primaryButtonText = when {
                 alreadyClaimed -> "Next Scratch Card"
                 isInFlight || claimStarted -> "Verifying Reward..."
+                pendingRetry -> "Check Verification (+$pendingRewardBcp BCP)"
                 adState is AdLoadState.Loading -> "Loading Ad..."
-                adState is AdLoadState.Failed -> "Retry Ad & Claim +$pendingRewardBcp BCP"
-                else -> "Watch Ad & Claim +$pendingRewardBcp BCP"
+                adState is AdLoadState.Failed -> "Retry Ad (+$pendingRewardBcp BCP)"
+                else -> "Watch Ad (+$pendingRewardBcp BCP)"
             },
             primaryButtonTag = if (alreadyClaimed) "scratch_popup_next_button" else "scratch_popup_watch_ad_button",
             primaryButtonEnabled = if (alreadyClaimed) true else (!isInFlight && !claimStarted),
@@ -1195,7 +1319,7 @@ private fun ScratchCardModule(
             adLoadState = adState,
             adsReady = requireAd,
             requireAdStatus = requireAd,
-            notice = popupNotice,
+            notice = popupNotice ?: if (!alreadyClaimed && !backendConfigured) AdRewardFlowPolicy.BACKEND_NOT_CONFIGURED_MESSAGE else null,
             onPrimaryClick = {
                 if (alreadyClaimed) {
                     resetCardForNext()
@@ -1221,11 +1345,21 @@ private fun SpinWheelModule(
     adCooldownConfig: AdCooldownConfigPayload,
     config: RewardConfig?,
     diamondReward: Long = 0L,
+    creditedDiamondsByKey: Map<String, Long> = emptyMap(),
+    backendConfigured: Boolean = true,
     segments: List<SpinSegment>,
     sessions: List<SpinSession>,
     onPreviewSpinOutcome: () -> Pair<Int, Long>,
     onReloadAd: () -> Unit,
     onShowMessage: (String) -> Unit,
+    onRetryPendingSpin: (
+        chosenSegIndex: Int,
+        roundId: String,
+        fixedBcp: Long,
+        claimId: String,
+        adNetwork: AdNetworkType,
+        (Result<SpinSession>) -> Unit
+    ) -> Unit = { _, _, _, _, _, cb -> cb(Result.failure(IllegalStateException("Retry unavailable."))) },
     onSpinCompletedVerifyAndCredit: (
         chosenSegIndex: Int,
         roundId: String,
@@ -1255,6 +1389,8 @@ private fun SpinWheelModule(
     var pendingWonBcp by remember { mutableLongStateOf(0L) }
     var showWinPopup by remember { mutableStateOf(false) }
     var popupNotice by remember { mutableStateOf<String?>(null) }
+    var pendingVerifyClaimId by remember { mutableStateOf<String?>(null) }
+    var pendingVerifyNetwork by remember { mutableStateOf(AdNetworkType.ADMOB) }
     var claimStarted by remember { mutableStateOf(false) }
     val claimedRoundIds = remember { mutableStateListOf<String>() }
     var lastResult by remember { mutableStateOf<SpinSession?>(null) }
@@ -1282,25 +1418,46 @@ private fun SpinWheelModule(
         if (roundId != null && roundId !in claimedRoundIds && idx in segments.indices && !isInFlight && !claimStarted) {
             claimStarted = true
             popupNotice = null
-            onSpinCompletedVerifyAndCredit(
-                idx,
-                roundId,
-                pendingWonBcp,
-                { reason ->
-                    claimStarted = false
-                    popupNotice = reason
-                },
-                { res ->
-                    claimStarted = false
-                    res.onSuccess { session ->
-                        claimedRoundIds.add(roundId)
-                        lastResult = session
-                        popupNotice = null
-                    }.onFailure { err ->
+            val retryClaim = pendingVerifyClaimId
+            val handleResult: (Result<SpinSession>) -> Unit = { res ->
+                claimStarted = false
+                res.onSuccess { session ->
+                    claimedRoundIds.add(roundId)
+                    pendingVerifyClaimId = null
+                    lastResult = session
+                    popupNotice = null
+                }.onFailure { err ->
+                    if (err is EarningRepository.AdRewardVerificationPendingException) {
+                        popupNotice = err.message
+                    } else {
+                        pendingVerifyClaimId = null
                         popupNotice = err.localizedMessage ?: "Verification failed."
                     }
                 }
-            )
+            }
+            if (!retryClaim.isNullOrBlank()) {
+                onRetryPendingSpin(idx, roundId, pendingWonBcp, retryClaim, pendingVerifyNetwork, handleResult)
+            } else {
+                onSpinCompletedVerifyAndCredit(
+                    idx,
+                    roundId,
+                    pendingWonBcp,
+                    { reason ->
+                        claimStarted = false
+                        popupNotice = reason
+                    },
+                    { res ->
+                        res.onFailure { err ->
+                            if (err is EarningRepository.AdRewardVerificationPendingException) {
+                                // Flag pending state; parent map supplies the exact original adClaimId on retry
+                                pendingVerifyClaimId = roundId
+                                pendingVerifyNetwork = AdNetworkType.entries.firstOrNull { it.name == err.adNetwork } ?: AdNetworkType.ADMOB
+                            }
+                        }
+                        handleResult(res)
+                    }
+                )
+            }
         }
     }
 
@@ -1502,7 +1659,7 @@ private fun SpinWheelModule(
                     !featureEnabled -> "Paused by Admin"
                     isWheelAnimating -> "Spinning..."
                     isInFlight || claimStarted -> "Verifying..."
-                    hasUnclaimedPendingSpin -> "Watch Ad & Claim +$pendingWonBcp BCP"
+                    hasUnclaimedPendingSpin -> "Watch Ad (+$pendingWonBcp BCP)"
                     lifetimeExhausted -> "Limit Reached"
                     todayCount >= limit -> "Daily Limit Reached"
                     inCooldown -> "Wait ${AdCooldownPolicy.formatCooldownSeconds(cooldownSecondsRemaining)}"
@@ -1553,25 +1710,36 @@ private fun SpinWheelModule(
     if (showWinPopup && pendingRoundId != null) {
         val roundId = pendingRoundId!!
         val alreadyClaimed = roundId in claimedRoundIds
+        val shownDiamonds = AdRewardFlowPolicy.resolveDialogDiamondAmount(
+            configuredDiamonds = diamondReward,
+            creditedDiamonds = creditedDiamondsByKey["spin_$roundId"],
+            isCredited = alreadyClaimed
+        )
+        val pendingRetry = !pendingVerifyClaimId.isNullOrBlank()
         RewardedAdClaimDialog(
             title = if (alreadyClaimed) "Reward Credited!" else "You Won!",
             subtitle = segments.getOrNull(pendingSpinSegmentIdx)?.label ?: "Spin Wheel",
             rewardBcp = pendingWonBcp,
-            rewardDiamonds = diamondReward,
+            rewardDiamonds = shownDiamonds,
             availableBalanceBcp = availableBalanceBcp,
             description = if (alreadyClaimed) {
-                "+$pendingWonBcp BCP has been added to your BCP Wallet."
+                AdRewardFlowPolicy.formatDualCreditMessage(
+                    "Automatically credited:",
+                    pendingWonBcp,
+                    shownDiamonds
+                )
             } else {
-                "Watch the full Rewarded Ad to credit +$pendingWonBcp BCP to your wallet. Skipping awards 0 BCP."
+                "Watch the full Rewarded Ad to automatically credit +$pendingWonBcp BCP to your wallet. Skipping awards 0 BCP."
             },
             icon = if (alreadyClaimed) Icons.Filled.CheckCircle else Icons.Filled.AutoAwesome,
             accentColor = if (alreadyClaimed) EmeraldPrimary else GoldDeepLight,
             primaryButtonText = when {
                 alreadyClaimed -> "Done"
                 isInFlight || claimStarted -> "Verifying Reward..."
+                pendingRetry -> "Check Verification (+$pendingWonBcp BCP)"
                 adState is AdLoadState.Loading -> "Loading Ad..."
-                adState is AdLoadState.Failed -> "Retry Ad & Claim +$pendingWonBcp BCP"
-                else -> "Watch Ad & Claim +$pendingWonBcp BCP"
+                adState is AdLoadState.Failed -> "Retry Ad (+$pendingWonBcp BCP)"
+                else -> "Watch Ad (+$pendingWonBcp BCP)"
             },
             primaryButtonTag = if (alreadyClaimed) "spin_popup_done_button" else "spin_popup_watch_ad_button",
             primaryButtonEnabled = if (alreadyClaimed) true else (!isInFlight && !claimStarted),
@@ -1587,11 +1755,12 @@ private fun SpinWheelModule(
             adLoadState = adState,
             adsReady = requireAd,
             requireAdStatus = requireAd,
-            notice = popupNotice,
+            notice = popupNotice ?: if (!alreadyClaimed && !backendConfigured) AdRewardFlowPolicy.BACKEND_NOT_CONFIGURED_MESSAGE else null,
             onPrimaryClick = {
                 if (alreadyClaimed) {
                     showWinPopup = false
                     pendingRoundId = null
+                    pendingVerifyClaimId = null
                     pendingSpinSegmentIdx = -1
                 } else {
                     startClaimForCurrentSpin()
@@ -1615,6 +1784,7 @@ private fun WatchAdModule(
     adVerificationState: AdRewardVerificationState,
     cooldownSecondsRemaining: Long,
     diamondReward: Long = 0L,
+    backendConfigured: Boolean = true,
     adRewards: List<AdRewardRecord>,
     onLoadAd: () -> Unit,
     onWatchAd: () -> Unit,
@@ -1741,8 +1911,13 @@ private fun WatchAdModule(
                     Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = EmeraldPrimary)
                         Spacer(Modifier.width(8.dp))
+                        val creditedText = AdRewardFlowPolicy.formatDualCreditMessage(
+                            "Credited:",
+                            adVerificationState.amountBcp,
+                            adVerificationState.amountDiamonds
+                        )
                         Text(
-                            text = "+${adVerificationState.amountBcp} BCP credited!",
+                            text = creditedText,
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onPrimaryContainer
@@ -1896,11 +2071,17 @@ private fun WatchAdModule(
         } else {
             null
         }
+        val creditedState = adVerificationState as? AdRewardVerificationState.Credited
         val popupReward = if (popupCredited) {
-            (adVerificationState as? AdRewardVerificationState.Credited)?.amountBcp ?: nextTierReward
+            creditedState?.amountBcp ?: nextTierReward
         } else {
             nextTierReward
         }
+        val shownDiamonds = AdRewardFlowPolicy.resolveDialogDiamondAmount(
+            configuredDiamonds = diamondReward,
+            creditedDiamonds = creditedState?.amountDiamonds,
+            isCredited = popupCredited
+        )
         val adPlaying = adShowPhase is AdShowPhase.Playing || adShowPhase is AdShowPhase.Loading
 
         RewardedAdClaimDialog(
@@ -1911,12 +2092,16 @@ private fun WatchAdModule(
             },
             subtitle = "Daily Watch Ad • $todayCount/${adMobSettings.dailyAdLimit}",
             rewardBcp = popupReward,
-            rewardDiamonds = diamondReward,
+            rewardDiamonds = shownDiamonds,
             availableBalanceBcp = availableBalanceBcp,
             description = when {
-                popupCredited -> "+$popupReward BCP has been verified and credited to your wallet."
+                popupCredited -> AdRewardFlowPolicy.formatDualCreditMessage(
+                    "Automatically verified & credited:",
+                    popupReward,
+                    shownDiamonds
+                )
                 popupPending -> "Waiting for server-side verification before crediting BCP Points. You can check status shortly."
-                else -> "Watch the full video ad to earn +$nextTierReward BCP instantly. Closing early awards 0 BCP."
+                else -> "Watch the full video ad to automatically credit +$nextTierReward BCP to your wallet. Closing early awards 0 BCP."
             },
             icon = if (popupCredited) Icons.Filled.CheckCircle else Icons.Filled.OndemandVideo,
             accentColor = if (popupCredited) EmeraldPrimary else GoldDeepLight,
@@ -1942,7 +2127,7 @@ private fun WatchAdModule(
             adLoadState = adState,
             adsReady = adsEnabled,
             requireAdStatus = true,
-            notice = popupNotice,
+            notice = popupNotice ?: if (!popupCredited && !backendConfigured) AdRewardFlowPolicy.BACKEND_NOT_CONFIGURED_MESSAGE else null,
             onPrimaryClick = {
                 when {
                     popupCredited -> {
