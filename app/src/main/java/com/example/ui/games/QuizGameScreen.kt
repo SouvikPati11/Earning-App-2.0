@@ -26,6 +26,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.EmojiEvents
+import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material.icons.filled.OndemandVideo
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Quiz
@@ -55,6 +56,7 @@ import com.example.core.ArenaBannerAdSlot
 import com.example.core.UnifiedAdsManager
 import com.example.core.findActivity
 import com.example.data.model.AdMobSettingsPayload
+import com.example.data.model.AdNetworkType
 import com.example.data.model.MiniGameRule
 import com.example.data.model.QuizCategory
 import com.example.data.model.QuizConfigPayload
@@ -98,7 +100,7 @@ fun QuizGameScreen(
     adMobSettings: AdMobSettingsPayload,
     unifiedAdsManager: UnifiedAdsManager?,
     userRemoveAdsUnlocked: Boolean = false,
-    onClaimQuestionReward: (questionId: String, attemptId: String, isCorrect: Boolean, verifiedAdClaimId: String?, onDone: (Result<Long>) -> Unit) -> Unit,
+    onClaimQuestionReward: (questionId: String, attemptId: String, isCorrect: Boolean, verifiedAdClaimId: String?, adNetwork: AdNetworkType, onDone: (Result<Long>) -> Unit) -> Unit,
     onExit: () -> Unit
 ) {
     val context = LocalContext.current
@@ -467,16 +469,35 @@ fun QuizGameScreen(
                             Spacer(Modifier.height(14.dp))
 
                             val optionTags = listOf("A", "B", "C", "D")
+                            var eliminatedIndices by remember(question.id) { mutableStateOf<Set<Int>>(emptySet()) }
+                            var isLoadingHintAd by remember(question.id) { mutableStateOf(false) }
+                            var hintNotice by remember(question.id) { mutableStateOf<String?>(null) }
+                            val unityHintAvailable = GameOnlyPerkPolicy.isUnityPerkAvailable(
+                                adsGloballyEnabled = adsGloballyEnabled,
+                                settings = adMobSettings,
+                                placementKey = "quiz"
+                            )
+                            val optionCount = question.options.take(4).size
+
                             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 question.options.take(4).forEachIndexed { idx, optText ->
+                                    val isEliminated = idx in eliminatedIndices
                                     Surface(
                                         shape = RoundedCornerShape(14.dp),
-                                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                        color = if (isEliminated) {
+                                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f)
+                                        } else {
+                                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                                        },
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (isEliminated) MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+                                            else MaterialTheme.colorScheme.outlineVariant
+                                        ),
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .clip(RoundedCornerShape(14.dp))
-                                            .clickable(enabled = popupState == null) {
+                                            .clickable(enabled = popupState == null && !isEliminated && !isLoadingHintAd) {
                                                 val correct = QuizPolicy.evaluateAnswer(question, idx)
                                                 totalAnsweredCount += 1
                                                 if (correct) answeredCorrectCount += 1
@@ -500,25 +521,71 @@ fun QuizGameScreen(
                                                 modifier = Modifier
                                                     .size(30.dp)
                                                     .clip(CircleShape)
-                                                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
+                                                    .background(
+                                                        if (isEliminated) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
+                                                        else MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                                                    ),
                                                 contentAlignment = Alignment.Center
                                             ) {
                                                 Text(
                                                     text = optionTags[idx],
                                                     style = MaterialTheme.typography.labelLarge,
                                                     fontWeight = FontWeight.Bold,
-                                                    color = MaterialTheme.colorScheme.primary
+                                                    color = if (isEliminated) MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                                                    else MaterialTheme.colorScheme.primary
                                                 )
                                             }
                                             Text(
-                                                text = optText,
+                                                text = if (isEliminated) "$optText (Eliminated)" else optText,
                                                 style = MaterialTheme.typography.bodyLarge,
                                                 fontWeight = FontWeight.Medium,
-                                                color = MaterialTheme.colorScheme.onSurface,
+                                                color = if (isEliminated) MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
+                                                else MaterialTheme.colorScheme.onSurface,
                                                 modifier = Modifier.weight(1f)
                                             )
                                         }
                                     }
+                                }
+                            }
+
+                            if (unityHintAvailable && optionCount >= 3) {
+                                Spacer(Modifier.height(12.dp))
+                                UnityGamePerkButton(
+                                    label = "50/50 Hint (Remove 2)",
+                                    usesRemaining = if (eliminatedIndices.isEmpty()) 1 else 0,
+                                    isLoading = isLoadingHintAd,
+                                    enabled = popupState == null,
+                                    accentColor = GoldDeepLight,
+                                    icon = Icons.Filled.Lightbulb,
+                                    testTag = "quiz_unity_hint_button",
+                                    onClick = {
+                                        hintNotice = null
+                                        playUnityGameOnlyPerk(
+                                            activity = context.findActivity(),
+                                            settings = adMobSettings,
+                                            unifiedAdsManager = unifiedAdsManager,
+                                            placementTag = "quiz",
+                                            onLoadingChanged = { isLoadingHintAd = it },
+                                            onGranted = {
+                                                eliminatedIndices = GameOnlyPerkPolicy.pickEliminatedOptionIndices(
+                                                    correctIndex = question.correctIndex,
+                                                    optionCount = optionCount,
+                                                    countToEliminate = 2
+                                                )
+                                                hintNotice = "50/50 Hint unlocked — 2 wrong options removed."
+                                            },
+                                            onMessage = { hintNotice = it }
+                                        )
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                hintNotice?.let { msg ->
+                                    Spacer(Modifier.height(6.dp))
+                                    Text(
+                                        text = msg,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
                                 }
                             }
                         }
@@ -634,7 +701,7 @@ fun QuizGameScreen(
                         if (isClaiming || claimedBcp != null) return@RewardedAdClaimDialog
                         isClaiming = true
                         notice = null
-                        onClaimQuestionReward(st.question.id, st.attemptId, st.isCorrect, null) { res ->
+                        onClaimQuestionReward(st.question.id, st.attemptId, st.isCorrect, null, AdNetworkType.ADMOB) { res ->
                             isClaiming = false
                             res.onSuccess {
                                 claimedBcp = it
@@ -657,10 +724,10 @@ fun QuizGameScreen(
                             settings = adMobSettings,
                             placementTag = "quiz",
                             isCashRewardPlacement = true,
-                            onEarnedReward = { _, _, claimId ->
+                            onEarnedReward = { network, _, claimId ->
                                 isShowingAd = false
                                 isClaiming = true
-                                onClaimQuestionReward(st.question.id, st.attemptId, st.isCorrect, claimId) { res ->
+                                onClaimQuestionReward(st.question.id, st.attemptId, st.isCorrect, claimId, network) { res ->
                                     isClaiming = false
                                     res.onSuccess { credited ->
                                         claimedBcp = credited

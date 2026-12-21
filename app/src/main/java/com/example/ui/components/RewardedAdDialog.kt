@@ -40,6 +40,9 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.core.AdLoadState
 import com.example.ui.theme.CoralDanger
+import com.example.ui.theme.DiamondContainerDark
+import com.example.ui.theme.DiamondContainerLight
+import com.example.ui.theme.DiamondCyan
 import com.example.ui.theme.EmeraldPrimary
 import com.example.ui.theme.EmeraldSkirt
 import com.example.ui.theme.GoldAccent
@@ -56,6 +59,7 @@ fun RewardedAdClaimDialog(
     title: String,
     subtitle: String,
     rewardBcp: Long,
+    rewardDiamonds: Long = 0L,
     availableBalanceBcp: Long? = null,
     description: String,
     icon: ImageVector = Icons.Filled.OndemandVideo,
@@ -223,6 +227,37 @@ fun RewardedAdClaimDialog(
                                     fontWeight = FontWeight.SemiBold,
                                     color = if (isCredited) EmeraldPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = if (creditedTag != null) Modifier.testTag(creditedTag) else Modifier
+                                )
+                            }
+                        }
+                    }
+
+                    if (rewardDiamonds > 0L) {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = DiamondCyan.copy(alpha = 0.13f),
+                            border = BorderStroke(1.dp, DiamondCyan.copy(alpha = 0.42f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center
+                            ) {
+                                Text(
+                                    text = "💎 +$rewardDiamonds Diamond${if (rewardDiamonds == 1L) "" else "s"}",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = DiamondCyan
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = if (isCredited) "Credited" else "Bonus • Tasks only",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                         }

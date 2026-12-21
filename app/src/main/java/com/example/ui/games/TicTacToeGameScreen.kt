@@ -20,6 +20,8 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -115,9 +117,18 @@ fun TicTacToeGameScreen(
     var isDraw by remember(sessionId) { mutableStateOf(false) }
     var showCompletionPopup by remember(sessionId) { mutableStateOf(false) }
     var isRequestingReplayAd by remember { mutableStateOf(false) }
+    var previousBoard by remember(sessionId) { mutableStateOf<List<String>?>(null) }
+    var extraMovesLeft by remember(sessionId) { mutableIntStateOf(2) }
+    var isLoadingExtraMoveAd by remember(sessionId) { mutableStateOf(false) }
+    var perkNotice by remember(sessionId) { mutableStateOf<String?>(null) }
     var playerWins by remember { mutableIntStateOf(0) }
     var draws by remember { mutableIntStateOf(0) }
     var cpuWins by remember { mutableIntStateOf(0) }
+    val unityExtraMoveAvailable = GameOnlyPerkPolicy.isUnityPerkAvailable(
+        adsGloballyEnabled = adsGloballyEnabled,
+        settings = adMobSettings,
+        placementKey = AdPlacementKeys.TIC_TAC_TOE
+    )
 
     val resetMatch: () -> Unit = {
         sessionId = UUID.randomUUID().toString().take(12)
@@ -275,7 +286,9 @@ fun TicTacToeGameScreen(
                                     .clip(RoundedCornerShape(18.dp))
                                     .background(bgBrush)
                                     .border(2.dp, borderColor, RoundedCornerShape(18.dp))
-                                    .clickable(enabled = mark.isEmpty() && isPlayerTurn && winResult == null && !isDraw) {
+                                    .clickable(enabled = mark.isEmpty() && isPlayerTurn && winResult == null && !isDraw && !isLoadingExtraMoveAd) {
+                                        previousBoard = board
+                                        perkNotice = null
                                         val updated = board.toMutableList().apply { this[idx] = "X" }
                                         board = updated
                                         val win = findWinningLine(updated)
@@ -304,11 +317,57 @@ fun TicTacToeGameScreen(
                 }
             }
 
+            if (unityExtraMoveAvailable && !showCompletionPopup) {
+                Spacer(Modifier.height(10.dp))
+                UnityGamePerkButton(
+                    label = "Extra Move (Undo Turn)",
+                    usesRemaining = extraMovesLeft,
+                    isLoading = isLoadingExtraMoveAd,
+                    enabled = GameOnlyPerkPolicy.canUseExtraMove(previousBoard != null, extraMovesLeft) &&
+                        (isPlayerTurn || winResult?.first == "O" || isDraw),
+                    accentColor = EmeraldPrimary,
+                    icon = Icons.AutoMirrored.Filled.Undo,
+                    testTag = "ttt_unity_extra_move_button",
+                    onClick = {
+                        val snap = previousBoard ?: return@UnityGamePerkButton
+                        perkNotice = null
+                        playUnityGameOnlyPerk(
+                            activity = context.findActivity(),
+                            settings = adMobSettings,
+                            unifiedAdsManager = unifiedAdsManager,
+                            placementTag = AdPlacementKeys.TIC_TAC_TOE,
+                            onLoadingChanged = { isLoadingExtraMoveAd = it },
+                            onGranted = {
+                                if (winResult?.first == "O") cpuWins = (cpuWins - 1).coerceAtLeast(0)
+                                if (isDraw) draws = (draws - 1).coerceAtLeast(0)
+                                board = snap
+                                previousBoard = null
+                                winResult = null
+                                isDraw = false
+                                isPlayerTurn = true
+                                extraMovesLeft = (extraMovesLeft - 1).coerceAtLeast(0)
+                                perkNotice = "Last turn undone — take your extra move!"
+                            },
+                            onMessage = { perkNotice = it }
+                        )
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                perkNotice?.let { msg ->
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = msg,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
             Spacer(Modifier.height(14.dp))
             Tactile3dButton(
                 text = if (isRequestingReplayAd) "Loading Ad..." else "New Round",
                 onClick = requestReplayWithAd,
-                enabled = !isRequestingReplayAd,
+                enabled = !isRequestingReplayAd && !isLoadingExtraMoveAd,
                 isLoading = isRequestingReplayAd,
                 containerColor = MaterialTheme.colorScheme.primary,
                 skirtColor = BrandBlueSkirt,

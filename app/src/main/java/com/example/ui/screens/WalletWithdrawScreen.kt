@@ -70,6 +70,9 @@ import com.example.core.AnalyticsManager
 import com.example.core.UiState
 import com.example.data.model.BcpWallet
 import com.example.data.model.CmsPageConfig
+import com.example.data.model.DiamondConfigPayload
+import com.example.data.model.DiamondLedgerEntry
+import com.example.data.model.DiamondWallet
 import com.example.data.model.PaymentMethodRule
 import com.example.data.model.WalletTransaction
 import com.example.data.model.WithdrawalMethod
@@ -85,6 +88,7 @@ import com.example.ui.components.Arena3dIconBadge
 import com.example.ui.components.Arena3dPillTab
 import com.example.ui.components.Arena3dTextField
 import com.example.ui.components.BcpWalletHeroCard
+import com.example.ui.components.DiamondBalanceCard
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.PaymentMethodLogo
 import com.example.ui.components.SectionHeader
@@ -120,6 +124,9 @@ fun WalletWithdrawScreen(
     cmsPage: CmsPageConfig = CmsPageConfig(),
     walletState: UiState<BcpWallet>,
     transactionsState: UiState<List<WalletTransaction>>,
+    diamondWallet: DiamondWallet = DiamondWallet(),
+    diamondLedger: List<DiamondLedgerEntry> = emptyList(),
+    diamondConfig: DiamondConfigPayload = DiamondConfigPayload(),
     withdrawalSettings: WithdrawalSettingsPayload,
     withdrawals: List<WithdrawalRequest>,
     todayWithdrawalDaily: com.example.data.repository.WithdrawalDailyUsage = com.example.data.repository.WithdrawalDailyUsage(),
@@ -130,6 +137,7 @@ fun WalletWithdrawScreen(
     onCancelWithdrawal: (WithdrawalRequest) -> Unit
 ) {
     var showWithdrawTab by remember { mutableStateOf(initialShowWithdraw) }
+    var showDiamondLedgerTab by remember { mutableStateOf(false) }
     var isWithdrawalOpenFormVisible by remember { mutableStateOf(initialShowWithdraw) }
     var txFilter by remember { mutableStateOf("ALL") }
 
@@ -167,6 +175,13 @@ fun WalletWithdrawScreen(
             )
         }
 
+        item {
+            DiamondBalanceCard(
+                diamondWallet = diamondWallet,
+                taskFeeDiamonds = diamondConfig.taskCreationFeeDiamonds
+            )
+        }
+
         if (cmsPage.description.isNotBlank()) {
             item {
                 Text(
@@ -178,26 +193,98 @@ fun WalletWithdrawScreen(
         }
 
         item {
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Arena3dPillTab(
-                    selected = !showWithdrawTab,
-                    label = "Transaction Ledger",
-                    onClick = { showWithdrawTab = false },
-                    modifier = Modifier.testTag("wallet_ledger_tab")
-                )
-                Arena3dPillTab(
-                    selected = showWithdrawTab,
-                    label = "Withdraw (${withdrawals.size})",
-                    onClick = {
-                        showWithdrawTab = true
-                        isWithdrawalOpenFormVisible = true
-                    },
-                    modifier = Modifier.testTag("wallet_withdraw_tab")
-                )
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                item {
+                    Arena3dPillTab(
+                        selected = !showWithdrawTab && !showDiamondLedgerTab,
+                        label = "Transaction Ledger",
+                        onClick = { showWithdrawTab = false; showDiamondLedgerTab = false },
+                        modifier = Modifier.testTag("wallet_ledger_tab")
+                    )
+                }
+                item {
+                    Arena3dPillTab(
+                        selected = showDiamondLedgerTab && !showWithdrawTab,
+                        label = "💎 Ledger (${diamondLedger.size})",
+                        onClick = { showWithdrawTab = false; showDiamondLedgerTab = true },
+                        modifier = Modifier.testTag("wallet_diamond_ledger_tab")
+                    )
+                }
+                item {
+                    Arena3dPillTab(
+                        selected = showWithdrawTab,
+                        label = "Withdraw (${withdrawals.size})",
+                        onClick = {
+                            showWithdrawTab = true
+                            showDiamondLedgerTab = false
+                            isWithdrawalOpenFormVisible = true
+                        },
+                        modifier = Modifier.testTag("wallet_withdraw_tab")
+                    )
+                }
             }
         }
 
-        if (!showWithdrawTab) {
+        if (showDiamondLedgerTab && !showWithdrawTab) {
+            if (diamondLedger.isEmpty()) {
+                item {
+                    EmptyStateCard(
+                        title = "No Diamond Activity Yet",
+                        message = "Complete verified rewarded ads to earn bonus Diamonds for creating tasks. Diamonds are never withdrawable."
+                    )
+                }
+            } else {
+                items(diamondLedger, key = { it.id.ifBlank { it.transactionId } }) { entry ->
+                    val isCredit = entry.type == "CREDIT" || entry.type == "REFUND"
+                    val accent = when (entry.type) {
+                        "DEBIT" -> CoralDanger
+                        "REFUND" -> GoldDeepLight
+                        else -> com.example.ui.theme.DiamondCyan
+                    }
+                    Arena3dCard(
+                        cornerRadius = 18.dp,
+                        elevation = 0.dp,
+                        accentColor = accent,
+                        contentPadding = PaddingValues(14.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = entry.description.ifBlank { entry.source },
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "${entry.type} • ${entry.source} • ${formatTimestamp(entry.createdAt)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Spacer(Modifier.width(10.dp))
+                            Column(horizontalAlignment = Alignment.End) {
+                                StatusPill(
+                                    text = "${if (isCredit) "+" else "-"}${entry.amount} 💎",
+                                    containerColor = accent.copy(alpha = 0.14f),
+                                    contentColor = accent
+                                )
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    text = "Bal ${entry.balanceAfter} 💎",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        } else if (!showWithdrawTab) {
             item {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(listOf("ALL", "CREDITS", "ADS", "CONTESTS", "WITHDRAWALS")) { f ->

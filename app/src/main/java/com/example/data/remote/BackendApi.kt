@@ -34,13 +34,28 @@ data class TrustedRewardResponse(
     val newBalance: Long = 0L,
     val cooldownUntilMillis: Long = 0L,
     val serverTimeMillis: Long = 0L,
-    val message: String = ""
+    val pending: Boolean = false,
+    val status: String = "",
+    val code: String = "",
+    val pendingId: String = "",
+    val adNetwork: String = "",
+    val message: String = "",
+    val diamondReward: Long = 0L,
+    val newDiamondBalance: Long = 0L
 )
 
 @JsonClass(generateAdapter = true)
 data class ServerTimeResponse(
     val serverTimeMillis: Long = 0L,
     val dateKey: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class AdVerificationStatusResponse(
+    val success: Boolean = false,
+    val admob: Boolean = true,
+    val unity: Boolean = false,
+    val meta: Boolean = false
 )
 
 @JsonClass(generateAdapter = true)
@@ -59,7 +74,64 @@ data class TaskClaimResponse(
     val newBalance: Long = 0L,
     val claimTransactionId: String = "",
     val verifiedSsvTransactionId: String = "",
+    val pending: Boolean = false,
+    val status: String = "",
+    val pendingId: String = "",
+    val adNetwork: String = "",
     val code: String = "",
+    val message: String = "",
+    val diamondReward: Long = 0L,
+    val newDiamondBalance: Long = 0L
+)
+
+@JsonClass(generateAdapter = true)
+data class CreateTaskWithDiamondPayload(
+    val title: String,
+    val description: String,
+    val instructions: String,
+    val category: String = "Social",
+    val rewardBcp: Long = 20L,
+    val externalUrl: String = "",
+    val requiresScreenshot: Boolean = false,
+    val requiresText: Boolean = true,
+    val requiresReference: Boolean = false,
+    val requiresUrl: Boolean = false
+)
+
+@JsonClass(generateAdapter = true)
+data class CreateTaskWithDiamondRequest(
+    val idempotencyKey: String,
+    val payload: CreateTaskWithDiamondPayload
+)
+
+@JsonClass(generateAdapter = true)
+data class CreateTaskWithDiamondResponse(
+    val success: Boolean = false,
+    val alreadyProcessed: Boolean = false,
+    val refunded: Boolean = false,
+    val taskId: String = "",
+    val diamondFeePaid: Long = 0L,
+    val newDiamondBalance: Long = 0L,
+    val serverTimeMillis: Long = 0L,
+    val message: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class PendingRewardStatusRequest(
+    val pendingId: String = "",
+    val claimId: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class PendingRewardStatusResponse(
+    val success: Boolean = false,
+    val pendingId: String = "",
+    val status: String = "",
+    val adNetwork: String = "",
+    val featureKey: String = "",
+    val rewardBcp: Long = 0L,
+    val creditedTransactionId: String = "",
+    val expiresAt: String = "",
     val message: String = ""
 )
 
@@ -165,6 +237,9 @@ interface CloudflareBackendApi {
     @GET("api/time")
     suspend fun getServerTime(): Response<ServerTimeResponse>
 
+    @GET("api/ads/verification-status")
+    suspend fun getAdVerificationStatus(): Response<AdVerificationStatusResponse>
+
     @POST("api/rewards/checkin")
     suspend fun claimDailyCheckin(@Body body: IdempotentActionRequest): Response<TrustedRewardResponse>
 
@@ -191,6 +266,9 @@ interface CloudflareBackendApi {
 
     @POST("api/tasks/claim")
     suspend fun claimApprovedTaskReward(@Body body: TaskClaimRequest): Response<TaskClaimResponse>
+
+    @POST("api/tasks/create-with-diamond")
+    suspend fun createTaskWithDiamond(@Body body: CreateTaskWithDiamondRequest): Response<CreateTaskWithDiamondResponse>
 
     @POST("api/ludo/local-win")
     suspend fun claimLocalBotWin(@Body body: IdempotentActionRequest): Response<TrustedRewardResponse>
@@ -224,6 +302,9 @@ interface CloudflareBackendApi {
 
     @GET("api/withdrawals/quota")
     suspend fun getWithdrawalQuota(): Response<WithdrawalQuotaResponse>
+
+    @POST("api/rewards/pending/status")
+    suspend fun getPendingRewardStatus(@Body body: PendingRewardStatusRequest): Response<PendingRewardStatusResponse>
 
     @POST("api/admin/notify")
     suspend fun sendAdminPush(@Body body: TrustedNotificationRequest): Response<TrustedRewardResponse>

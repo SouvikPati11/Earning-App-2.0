@@ -23,6 +23,9 @@ import com.example.data.model.Campaign
 import com.example.data.model.CheckinConfigPayload
 import com.example.data.model.CmsConfigPayload
 import com.example.data.model.DailyCheckinRecord
+import com.example.data.model.DiamondConfigPayload
+import com.example.data.model.DiamondLedgerEntry
+import com.example.data.model.DiamondWallet
 import com.example.data.model.EarningTask
 import com.example.data.model.GameContestConfig
 import com.example.data.model.GameContestsPayload
@@ -68,6 +71,7 @@ import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.snapshots
 import com.google.firebase.messaging.FirebaseMessaging
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -95,6 +99,14 @@ sealed interface AdRewardVerificationState {
     data object Verifying : AdRewardVerificationState
     data class Credited(val amountBcp: Long, val claimId: String) : AdRewardVerificationState
     data class Incomplete(val reason: String) : AdRewardVerificationState
+    data class Pending(
+        val adUnitId: String,
+        val claimId: String,
+        val reason: String,
+        val adNetwork: AdNetworkType = AdNetworkType.ADMOB,
+        val pendingId: String = "",
+        val attempt: Int = 0
+    ) : AdRewardVerificationState
     data class Failed(
         val adUnitId: String,
         val claimId: String,
@@ -158,6 +170,14 @@ class MainViewModel(
     private val _serverClockOffsetMillis = MutableStateFlow(0L)
     val serverClockOffsetMillis: StateFlow<Long> = _serverClockOffsetMillis.asStateFlow()
 
+    private val _unityS2sVerifiedOnServer = MutableStateFlow(false)
+    val unityS2sVerifiedOnServer: StateFlow<Boolean> = _unityS2sVerifiedOnServer.asStateFlow()
+
+    private val _metaSsvVerifiedOnServer = MutableStateFlow(false)
+    val metaSsvVerifiedOnServer: StateFlow<Boolean> = _metaSsvVerifiedOnServer.asStateFlow()
+
+    private var pendingAdPollJob: Job? = null
+
     val userPreferences: StateFlow<UserPreferences> = preferencesManager.preferencesFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_MS), UserPreferences())
 
@@ -176,6 +196,21 @@ class MainViewModel(
 
     val transactions: StateFlow<UiState<List<WalletTransaction>>> =
         walletRepo.observeTransactions(currentUserId).toUiState("transactions")
+
+    val diamondWallet: StateFlow<DiamondWallet> =
+        walletRepo.observeDiamondWallet(currentUserId)
+            .catch { unwrapFirestoreError(it); emit(DiamondWallet(id = currentUserId, userId = currentUserId)) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_MS), DiamondWallet(id = currentUserId, userId = currentUserId))
+
+    val diamondLedger: StateFlow<List<DiamondLedgerEntry>> =
+        walletRepo.observeDiamondLedger(currentUserId)
+            .catch { unwrapFirestoreError(it); emit(emptyList()) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_MS), emptyList())
+
+    val diamondConfig: StateFlow<DiamondConfigPayload> =
+        walletRepo.observeDiamondConfig()
+            .catch { unwrapFirestoreError(it); emit(DiamondConfigPayload()) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_MS), DiamondConfigPayload())
 
     val rewardConfigs: StateFlow<Map<String, RewardConfig>> =
         earningRepo.observeRewardConfigs()
@@ -394,6 +429,9 @@ class MainViewModel(
                 }
                 .onFailure { _toastEvents.tryEmit("Profile sync warning: ${it.localizedMessage}") }
             _serverClockOffsetMillis.value = earningRepo.fetchServerClockOffsetMillis()
+            val ssvStatus = earningRepo.fetchAdVerificationStatus()
+            _unityS2sVerifiedOnServer.value = ssvStatus.unity
+            _metaSsvVerifiedOnServer.value = ssvStatus.meta
             refreshWithdrawalQuota()
             try {
                 val token = FirebaseMessaging.getInstance().token.await()
@@ -642,6 +680,7 @@ class MainViewModel(
     // --- EARNING ---
     fun claimDailyCheckin(
         verifiedAdClaimId: String? = null,
+        adNetwork: AdNetworkType = AdNetworkType.ADMOB,
         onResult: (Result<DailyCheckinRecord>) -> Unit = {}
     ) = viewModelScope.launch {
         if (!appConfig.value.checkinEnabled) {
@@ -657,7 +696,8 @@ class MainViewModel(
                 config = rewardConfigs.value["daily_checkin"],
                 pastCheckins = checkins.value,
                 verifiedAdClaimId = verifiedAdClaimId,
-                serverClockOffsetMillis = _serverClockOffsetMillis.value
+                serverClockOffsetMillis = _serverClockOffsetMillis.value,
+                adNetwork = adNetwork
             )
             res.onSuccess {
                 walletRepo.fetchWalletSnapshot(currentUserId)
@@ -700,7 +740,8 @@ class MainViewModel(
         verifiedAdClaimId: String? = null,
         clientRoundId: String? = null,
         fixedRewardBcp: Long? = null,
-        onResult: (Result<ScratchSession>) -> Unit
+        onResult: (Result<ScratchSession>) -> Unit,
+        adNetwork: AdNetworkType = AdNetworkType.ADMOB
     ) = viewModelScope.launch {
         if (!appConfig.value.scratchEnabled) {
             val err = IllegalStateException("Scratch Card is temporarily disabled.")
@@ -723,7 +764,8 @@ class MainViewModel(
                 fixedRewardBcp = fixedRewardBcp,
                 cooldownConfig = adCooldownConfig.value,
                 currentScratchCooldown = adCooldowns.value["scratch"],
-                serverClockOffsetMillis = _serverClockOffsetMillis.value
+                serverClockOffsetMillis = _serverClockOffsetMillis.value,
+                adNetwork = adNetwork
             )
             res.onSuccess {
                 walletRepo.fetchWalletSnapshot(currentUserId)
@@ -740,7 +782,8 @@ class MainViewModel(
         preferredSegmentIndex: Int? = null,
         clientRoundId: String? = null,
         fixedRewardBcp: Long? = null,
-        onResult: (Result<SpinSession>) -> Unit
+        onResult: (Result<SpinSession>) -> Unit,
+        adNetwork: AdNetworkType = AdNetworkType.ADMOB
     ) = viewModelScope.launch {
         if (!appConfig.value.spinEnabled) {
             val err = IllegalStateException("Spin Wheel is temporarily disabled.")
@@ -764,7 +807,8 @@ class MainViewModel(
                 fixedRewardBcp = fixedRewardBcp,
                 cooldownConfig = adCooldownConfig.value,
                 currentSpinCooldown = adCooldowns.value["spin"],
-                serverClockOffsetMillis = _serverClockOffsetMillis.value
+                serverClockOffsetMillis = _serverClockOffsetMillis.value,
+                adNetwork = adNetwork
             )
             res.onSuccess {
                 walletRepo.fetchWalletSnapshot(currentUserId)
@@ -780,7 +824,8 @@ class MainViewModel(
         gameKey: String,
         sessionId: String,
         verifiedAdClaimId: String?,
-        onResult: (Result<Long>) -> Unit
+        onResult: (Result<Long>) -> Unit,
+        adNetwork: AdNetworkType = AdNetworkType.ADMOB
     ) = viewModelScope.launch {
         if (!appConfig.value.ludoEnabled) {
             val err = IllegalStateException("Game section is currently disabled by Admin.")
@@ -802,7 +847,8 @@ class MainViewModel(
                 userId = currentUserId,
                 rule = rule,
                 sessionId = sessionId,
-                verifiedAdClaimId = verifiedAdClaimId
+                verifiedAdClaimId = verifiedAdClaimId,
+                adNetwork = adNetwork
             )
             res.onSuccess { credited ->
                 walletRepo.fetchWalletSnapshot(currentUserId)
@@ -820,7 +866,8 @@ class MainViewModel(
         isCorrect: Boolean,
         verifiedAdClaimId: String?,
         onResult: (Result<Long>) -> Unit,
-        selectedOptionIndex: Int? = null
+        selectedOptionIndex: Int? = null,
+        adNetwork: AdNetworkType = AdNetworkType.ADMOB
     ) = viewModelScope.launch {
         val rule = miniGamesConfig.value.ruleFor(com.example.data.model.MiniGameKeys.QUIZ)
         val lockKey = "qz_${questionId}_$attemptId"
@@ -833,7 +880,8 @@ class MainViewModel(
                 isCorrect = isCorrect,
                 rule = rule,
                 verifiedAdClaimId = verifiedAdClaimId,
-                selectedOptionIndex = selectedOptionIndex
+                selectedOptionIndex = selectedOptionIndex,
+                adNetwork = adNetwork
             )
             res.onSuccess { credited ->
                 walletRepo.fetchWalletSnapshot(currentUserId)
@@ -864,11 +912,17 @@ class MainViewModel(
     fun recordAdMobReward(
         adUnitId: String,
         claimId: String,
-        adNetwork: AdNetworkType = AdNetworkType.ADMOB
-    ) = viewModelScope.launch {
+        adNetwork: AdNetworkType = AdNetworkType.ADMOB,
+        attempt: Int = 0,
+        onVerificationEvent: ((AdNetworkType, String, String) -> Unit)? = null
+    ): Job = viewModelScope.launch {
         if (!adMobSettings.value.adsEnabled) {
             _adVerificationState.value = AdRewardVerificationState.Incomplete("Watch Ad rewards are currently disabled.")
             return@launch
+        }
+        if (attempt == 0) {
+            pendingAdPollJob?.cancel()
+            pendingAdPollJob = null
         }
         if (!acquireActionLock("ad_reward")) return@launch
         _adVerificationState.value = AdRewardVerificationState.Verifying
@@ -892,13 +946,54 @@ class MainViewModel(
                 currentWatchCooldown = adCooldowns.value["watch_ad"],
                 serverClockOffsetMillis = _serverClockOffsetMillis.value
             ).onSuccess {
+                pendingAdPollJob?.cancel()
+                pendingAdPollJob = null
                 walletRepo.fetchWalletSnapshot(currentUserId)
                 _adVerificationState.value = AdRewardVerificationState.Credited(it.rewardBcp, it.idempotencyKey)
+                onVerificationEvent?.invoke(adNetwork, "VERIFIED", "+${it.rewardBcp} BCP credited")
                 emitMessage("Rewarded! +${it.rewardBcp} BCP Points credited.")
             }.onFailure { err ->
-                val msg = err.localizedMessage ?: "Could not verify ad reward."
-                _adVerificationState.value = AdRewardVerificationState.Failed(adUnitId, claimId, msg, adNetwork)
-                emitMessage(msg)
+                if (err is EarningRepository.AdRewardVerificationPendingException) {
+                    val msg = err.message.ifBlank {
+                        "Waiting for ${adNetwork.name} server verification before crediting BCP Points."
+                    }
+                    _adVerificationState.value = AdRewardVerificationState.Pending(
+                        adUnitId = adUnitId,
+                        claimId = claimId,
+                        reason = msg,
+                        adNetwork = adNetwork,
+                        pendingId = err.pendingId,
+                        attempt = attempt
+                    )
+                    onVerificationEvent?.invoke(adNetwork, "PENDING", msg)
+                    val retryDelaysMs = longArrayOf(4_000L, 8_000L, 15_000L)
+                    if (attempt < retryDelaysMs.size) {
+                        val nextDelay = retryDelaysMs[attempt]
+                        pendingAdPollJob?.cancel()
+                        pendingAdPollJob = viewModelScope.launch {
+                            delay(nextDelay)
+                            val cur = _adVerificationState.value
+                            if (cur is AdRewardVerificationState.Pending && cur.claimId == claimId) {
+                                recordAdMobReward(
+                                    adUnitId = adUnitId,
+                                    claimId = claimId,
+                                    adNetwork = adNetwork,
+                                    attempt = attempt + 1,
+                                    onVerificationEvent = onVerificationEvent
+                                )
+                            }
+                        }
+                    } else if (attempt == 0) {
+                        emitMessage(msg)
+                    }
+                } else {
+                    pendingAdPollJob?.cancel()
+                    pendingAdPollJob = null
+                    val msg = err.localizedMessage ?: "Could not verify ad reward."
+                    _adVerificationState.value = AdRewardVerificationState.Failed(adUnitId, claimId, msg, adNetwork)
+                    onVerificationEvent?.invoke(adNetwork, "FAILED", msg)
+                    emitMessage(msg)
+                }
             }
         } finally {
             releaseActionLock("ad_reward")
@@ -906,9 +1001,16 @@ class MainViewModel(
     }
 
     fun retryPendingAdRewardVerification() {
-        val current = _adVerificationState.value
-        if (current is AdRewardVerificationState.Failed) {
-            recordAdMobReward(current.adUnitId, current.claimId, current.adNetwork)
+        when (val current = _adVerificationState.value) {
+            is AdRewardVerificationState.Failed -> {
+                recordAdMobReward(current.adUnitId, current.claimId, current.adNetwork)
+            }
+            is AdRewardVerificationState.Pending -> {
+                pendingAdPollJob?.cancel()
+                pendingAdPollJob = null
+                recordAdMobReward(current.adUnitId, current.claimId, current.adNetwork, attempt = current.attempt + 1)
+            }
+            else -> Unit
         }
     }
 
@@ -975,7 +1077,8 @@ class MainViewModel(
                 userId = currentUserId,
                 submission = submission,
                 verifiedAdClaimId = verifiedAdClaimId,
-                adNetwork = adNetwork
+                adNetwork = adNetwork,
+                allowUnityS2s = _unityS2sVerifiedOnServer.value
             ).onSuccess { credited ->
                 walletRepo.fetchWalletSnapshot(currentUserId)
                 emitMessage("Reward claimed! +$credited BCP Points credited.")
@@ -1529,6 +1632,53 @@ class MainViewModel(
                 if (latest.active && !latest.isPassAndPlay && latest.winnerId == null && latest.playerIds[latest.currentTurnIndex] == nextId && !latest.awaitingMove) {
                     performLocalRoll(latest)
                 }
+            }
+        }
+    }
+
+    fun createTaskWithDiamond(
+        idempotencyKey: String,
+        title: String,
+        description: String,
+        instructions: String,
+        category: String,
+        rewardBcp: Long,
+        externalUrl: String,
+        requiresScreenshot: Boolean,
+        requiresText: Boolean,
+        requiresReference: Boolean,
+        requiresUrl: Boolean,
+        onResult: (Result<String>) -> Unit
+    ) {
+        val actionKey = "create_task_diamond"
+        if (_inFlightActions.value.contains(actionKey)) return
+        _inFlightActions.update { it + actionKey }
+        viewModelScope.launch {
+            try {
+                val res = earningRepo.createTaskWithDiamond(
+                    idempotencyKey = idempotencyKey,
+                    title = title,
+                    description = description,
+                    instructions = instructions,
+                    category = category,
+                    rewardBcp = rewardBcp,
+                    externalUrl = externalUrl,
+                    requiresScreenshot = requiresScreenshot,
+                    requiresText = requiresText,
+                    requiresReference = requiresReference,
+                    requiresUrl = requiresUrl
+                )
+                res.onSuccess { body ->
+                    val msg = body.message.ifBlank { "Task created! ${body.diamondFeePaid} Diamonds deducted." }
+                    emitMessage(msg)
+                    onResult(Result.success(msg))
+                }.onFailure { err ->
+                    val msg = err.localizedMessage ?: "Failed to create task."
+                    emitMessage(msg)
+                    onResult(Result.failure(err))
+                }
+            } finally {
+                _inFlightActions.update { it - actionKey }
             }
         }
     }

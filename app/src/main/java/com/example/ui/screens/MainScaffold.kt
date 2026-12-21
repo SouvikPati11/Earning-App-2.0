@@ -102,6 +102,7 @@ import com.example.core.PreferencesManager
 import com.example.core.UiState
 import com.example.core.UnifiedAdsManager
 import com.example.core.findActivity
+import com.example.data.model.AdNetworkType
 import com.example.data.model.BcpWallet
 import com.example.data.model.CmsPageConfig
 import com.example.data.model.CustomCmsPage
@@ -166,6 +167,9 @@ fun AuthenticatedAppScaffold(
     val adminRole by mainViewModel.adminRole.collectAsState()
     val walletState by mainViewModel.wallet.collectAsState()
     val transactionsState by mainViewModel.transactions.collectAsState()
+    val diamondWallet by mainViewModel.diamondWallet.collectAsState()
+    val diamondLedger by mainViewModel.diamondLedger.collectAsState()
+    val diamondConfig by mainViewModel.diamondConfig.collectAsState()
     val rewardConfigs by mainViewModel.rewardConfigs.collectAsState()
     val adCooldownConfig by mainViewModel.adCooldownConfig.collectAsState()
     val adCooldowns by mainViewModel.adCooldowns.collectAsState()
@@ -199,6 +203,8 @@ fun AuthenticatedAppScaffold(
     val announcements by mainViewModel.announcements.collectAsState()
     val supportRequests by mainViewModel.supportRequests.collectAsState()
     val adVerificationState by mainViewModel.adVerificationState.collectAsState()
+    val unityS2sVerifiedOnServer by mainViewModel.unityS2sVerifiedOnServer.collectAsState()
+    val metaSsvVerifiedOnServer by mainViewModel.metaSsvVerifiedOnServer.collectAsState()
     val inFlightActions by mainViewModel.inFlightActions.collectAsState()
 
     var openWalletInWithdrawMode by remember { mutableStateOf(false) }
@@ -258,10 +264,15 @@ fun AuthenticatedAppScaffold(
         }
     }
 
-    LaunchedEffect(adMobSettings, userProfile?.removeAdsUnlocked) {
+    LaunchedEffect(unityS2sVerifiedOnServer) {
+        activeAdsManager.setUnityS2sVerifiedOnServer(unityS2sVerifiedOnServer)
+    }
+
+    LaunchedEffect(adMobSettings, userProfile?.removeAdsUnlocked, unityS2sVerifiedOnServer, currentUserId) {
         val removeAds = userProfile?.removeAdsUnlocked == true
+        activeAdsManager.setUnityS2sVerifiedOnServer(unityS2sVerifiedOnServer)
         if (adMobSettings.adsEnabled) {
-            activeAdsManager.preloadConfiguredAds(adMobSettings, userRemoveAdsUnlocked = removeAds)
+            activeAdsManager.preloadConfiguredAds(adMobSettings, userRemoveAdsUnlocked = removeAds, userId = currentUserId)
         }
         appOpenAdManager?.preloadIfEligible(adMobSettings)
     }
@@ -681,6 +692,8 @@ fun AuthenticatedAppScaffold(
                                     rewardConfigs = rewardConfigs,
                                     referralSettings = referralSettings,
                                     adMobSettings = adMobSettings,
+                                    diamondWallet = diamondWallet,
+                                    diamondConfig = diamondConfig,
                                     unifiedAdsManager = activeAdsManager,
                                     cmsPage = cmsConfig.pages["home"] ?: CmsPageConfig(),
                                     customPages = cmsConfig.customPages.filter { it.enabled }.sortedBy { it.displayOrder },
@@ -741,6 +754,7 @@ fun AuthenticatedAppScaffold(
                                     adRewards = adRewards,
                                     campaigns = campaigns,
                                     adMobSettings = adMobSettings,
+                                    diamondConfig = diamondConfig,
                                     unifiedAdsManager = activeAdsManager,
                                     scratchConfig = mainViewModel.parseScratchConfig(),
                                     spinSegments = mainViewModel.parseSpinSegments(),
@@ -749,17 +763,36 @@ fun AuthenticatedAppScaffold(
                                     userRemoveAdsUnlocked = userProfile?.removeAdsUnlocked == true,
                                     soundEnabled = prefs.soundEffectsEnabled,
                                     hapticsEnabled = prefs.hapticsEnabled,
-                                    onClaimCheckin = { claimId -> mainViewModel.claimDailyCheckin(claimId) },
+                                    onClaimCheckin = { claimId, net -> mainViewModel.claimDailyCheckin(claimId, net) },
                                     onPreviewScratchReward = { mainViewModel.previewScratchRewardBcp() },
                                     onPreviewSpinOutcome = { mainViewModel.previewSpinOutcome() },
-                                    onPlayScratch = { claimId, roundId, fixedBcp, cb ->
-                                        mainViewModel.playScratchCard(claimId, roundId, fixedBcp, cb)
+                                    onPlayScratch = { claimId, roundId, fixedBcp, net, cb ->
+                                        mainViewModel.playScratchCard(claimId, roundId, fixedBcp, cb, adNetwork = net)
                                     },
-                                    onPlaySpin = { claimId, preferredIdx, roundId, fixedBcp, cb ->
-                                        mainViewModel.playSpinWheel(claimId, preferredIdx, roundId, fixedBcp, cb)
+                                    onPlaySpin = { claimId, preferredIdx, roundId, fixedBcp, net, cb ->
+                                        mainViewModel.playSpinWheel(claimId, preferredIdx, roundId, fixedBcp, cb, adNetwork = net)
                                     },
                                     onAdRewardEarned = { network, unitId, claimId ->
-                                        mainViewModel.recordAdMobReward(unitId, claimId, network)
+                                        mainViewModel.recordAdMobReward(
+                                            adUnitId = unitId,
+                                            claimId = claimId,
+                                            adNetwork = network,
+                                            onVerificationEvent = { net, status, message ->
+                                                val stage = when (status) {
+                                                    "VERIFIED" -> com.example.core.AdDiagnosticStage.REWARD
+                                                    "FAILED" -> com.example.core.AdDiagnosticStage.FAILED
+                                                    else -> com.example.core.AdDiagnosticStage.POLICY
+                                                }
+                                                activeAdsManager.recordDiagnostic(
+                                                    network = net,
+                                                    stage = stage,
+                                                    format = com.example.data.model.AdFormatType.REWARDED,
+                                                    placement = "watch_ad",
+                                                    errorCode = "SSV_$status",
+                                                    message = message
+                                                )
+                                            }
+                                        )
                                     },
                                     onAdDismissedWithoutReward = { mainViewModel.onAdDismissedWithoutReward() },
                                     onAdFailedToShow = { msg -> mainViewModel.onAdFailedToShow(msg) },
@@ -775,12 +808,19 @@ fun AuthenticatedAppScaffold(
                                 TasksScreen(
                                     tasksState = activeTasksState,
                                     submissions = mySubmissions,
+                                    diamondWallet = diamondWallet,
+                                    diamondConfig = diamondConfig,
                                     cmsPage = cmsConfig.pages["tasks"] ?: CmsPageConfig(),
                                     tasksEnabled = appConfig.tasksEnabled,
                                     inFlightActions = inFlightActions,
                                     claimingSubmissionId = claimingSubmissionId,
                                     onSubmitTask = { task, ans, ref, url, onDone ->
                                         mainViewModel.submitTask(task, ans, ref, url, onDone)
+                                    },
+                                    onCreateTaskWithDiamond = { key, title, desc, instr, cat, reward, url, reqShot, reqText, reqRef, reqUrl, onResult ->
+                                        mainViewModel.createTaskWithDiamond(
+                                            key, title, desc, instr, cat, reward, url, reqShot, reqText, reqRef, reqUrl, onResult
+                                        )
                                     },
                                     onClaimApprovedTask = { sub, onDone ->
                                         val act = context.findActivity()
@@ -860,6 +900,9 @@ fun AuthenticatedAppScaffold(
                                     cmsPage = cmsConfig.pages["wallet"] ?: CmsPageConfig(),
                                     walletState = walletState,
                                     transactionsState = transactionsState,
+                                    diamondWallet = diamondWallet,
+                                    diamondLedger = diamondLedger,
+                                    diamondConfig = diamondConfig,
                                     withdrawalSettings = withdrawalSettings,
                                     withdrawals = withdrawals,
                                     todayWithdrawalDaily = todayWithdrawalDaily,
@@ -903,8 +946,8 @@ fun AuthenticatedAppScaffold(
                                         mainViewModel.claimLocalWinnerAdBonus(net, unitId, claimId)
                                     },
                                     onExitLocalPractice = { mainViewModel.exitLocalPractice() },
-                                    onClaimMiniGameReward = { gameKey, sessionId, claimId, cb ->
-                                        mainViewModel.claimMiniGameReward(gameKey, sessionId, claimId, cb)
+                                    onClaimMiniGameReward = { gameKey, sessionId, claimId, net, cb ->
+                                        mainViewModel.claimMiniGameReward(gameKey, sessionId, claimId, cb, adNetwork = net)
                                     },
                                     onMiniGameActiveChanged = { isMiniGameActive = it },
                                     onShowMessage = { msg -> mainViewModel.emitMessage(msg) }
@@ -921,8 +964,8 @@ fun AuthenticatedAppScaffold(
                                     adMobSettings = adMobSettings,
                                     unifiedAdsManager = activeAdsManager,
                                     userRemoveAdsUnlocked = userProfile?.removeAdsUnlocked == true,
-                                    onClaimQuestionReward = { questionId, attemptId, isCorrect, claimId, cb ->
-                                        mainViewModel.claimQuizQuestionReward(questionId, attemptId, isCorrect, claimId, cb)
+                                    onClaimQuestionReward = { questionId, attemptId, isCorrect, claimId, net, cb ->
+                                        mainViewModel.claimQuizQuestionReward(questionId, attemptId, isCorrect, claimId, cb, adNetwork = net)
                                     },
                                     onExit = { navController.popBackStack() }
                                 )
@@ -1063,6 +1106,8 @@ fun AuthenticatedAppScaffold(
                                         rewardConfigs = rewardConfigs,
                                         withdrawalSettings = withdrawalSettings,
                                         unifiedAdsManager = activeAdsManager,
+                                        unityS2sVerified = unityS2sVerifiedOnServer,
+                                        metaSsvVerified = metaSsvVerifiedOnServer,
                                         onBack = { navController.popBackStack() }
                                     )
                                 } else {

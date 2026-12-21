@@ -13,6 +13,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -32,10 +34,12 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.core.UnifiedAdsManager
+import com.example.core.findActivity
 import com.example.data.model.AdMobSettingsPayload
 import com.example.data.model.AdNetworkType
 import com.example.data.model.MiniGameRule
@@ -90,21 +94,35 @@ fun TowerCrash3DScreen(
     var movingDir by remember(sessionId) { mutableFloatStateOf(1f) }
     var movingWidth by remember(sessionId) { mutableFloatStateOf(0.44f) }
     var showCompletionPopup by remember(sessionId) { mutableStateOf(false) }
+    var extraLifeUsesLeft by remember(sessionId) { mutableIntStateOf(1) }
+    var crashShieldActive by remember(sessionId) { mutableStateOf(false) }
+    var isLoadingLifeAd by remember(sessionId) { mutableStateOf(false) }
+    var perkNotice by remember(sessionId) { mutableStateOf<String?>(null) }
+    val context = LocalContext.current
+    val unityExtraLifeAvailable = GameOnlyPerkPolicy.isUnityPerkAvailable(
+        adsGloballyEnabled = adsGloballyEnabled,
+        settings = adMobSettings,
+        placementKey = "games"
+    )
 
     val resetRound: () -> Unit = {
         sessionId = UUID.randomUUID().toString().take(12)
     }
 
-    LaunchedEffect(sessionId) {
+    LaunchedEffect(sessionId, isLoadingLifeAd, showCompletionPopup) {
+        if (isLoadingLifeAd || showCompletionPopup) return@LaunchedEffect
         while (timeLeft > 0) {
             delay(1000L)
+            if (isLoadingLifeAd || showCompletionPopup) break
             timeLeft -= 1
         }
-        showCompletionPopup = true
+        if (timeLeft <= 0 && !isLoadingLifeAd) {
+            showCompletionPopup = true
+        }
     }
 
-    LaunchedEffect(sessionId, timeLeft > 0) {
-        while (timeLeft > 0) {
+    LaunchedEffect(sessionId, timeLeft > 0, isLoadingLifeAd) {
+        while (timeLeft > 0 && !isLoadingLifeAd) {
             val speed = (0.011f + (stack.size * 0.0007f)).coerceAtMost(0.025f)
             var next = movingLeft + movingDir * speed
             if (next <= 0.04f) {
@@ -131,6 +149,7 @@ fun TowerCrash3DScreen(
             accentColor = IndigoAccent,
             timeLeftSeconds = timeLeft,
             hasTimeLimit = true,
+            isPaused = isLoadingLifeAd,
             scoreText = "Score: $score",
             onExit = onExit
         )
@@ -186,15 +205,22 @@ fun TowerCrash3DScreen(
                             val overlapWidth = overlapRight - overlapLeft
 
                             if (overlapWidth <= 0.03f) {
-                                // Tower missed completely -> Crash & rebuild fresh base
-                                combo = 0
-                                statusText = "CRASH! Rebuilding new tower (+5 pts effort)"
-                                score += 5
-                                stack = listOf(
-                                    TowerBlock3D(0.28f, 0.44f, TowerBlockPalette[0].first, TowerBlockPalette[0].second)
-                                )
-                                movingWidth = 0.44f
-                                movingLeft = 0.06f
+                                if (crashShieldActive) {
+                                    crashShieldActive = false
+                                    movingWidth = GameOnlyPerkPolicy.applyTowerWidthRestore(movingWidth)
+                                    movingLeft = prev.leftNorm
+                                    statusText = "EXTRA LIFE SAVED TOWER! Keep stacking!"
+                                } else {
+                                    // Tower missed completely -> Crash & rebuild fresh base
+                                    combo = 0
+                                    statusText = "CRASH! Rebuilding new tower (+5 pts effort)"
+                                    score += 5
+                                    stack = listOf(
+                                        TowerBlock3D(0.28f, 0.44f, TowerBlockPalette[0].first, TowerBlockPalette[0].second)
+                                    )
+                                    movingWidth = 0.44f
+                                    movingLeft = 0.06f
+                                }
                             } else {
                                 val perfect = abs(curLeft - prev.leftNorm) <= 0.028f
                                 val placedLeft = if (perfect) prev.leftNorm else overlapLeft
@@ -268,6 +294,45 @@ fun TowerCrash3DScreen(
                     val nextPal = TowerBlockPalette[stack.size % TowerBlockPalette.size]
                     val activeTopY = baseBottomY - (visibleBlocks.size + 1.4f) * blockHeight
                     drawBlock3D(movingLeft, movingWidth, activeTopY, nextPal.first, nextPal.second)
+                }
+            }
+            if (unityExtraLifeAvailable) {
+                Spacer(Modifier.height(10.dp))
+                UnityGamePerkButton(
+                    label = if (crashShieldActive) "Extra Life Shield Active" else "Extra Life (Full Width + Shield)",
+                    usesRemaining = extraLifeUsesLeft,
+                    isLoading = isLoadingLifeAd,
+                    enabled = timeLeft > 0 && extraLifeUsesLeft > 0 && !crashShieldActive,
+                    accentColor = IndigoAccent,
+                    icon = Icons.Filled.Favorite,
+                    testTag = "tower_unity_extra_life_button",
+                    onClick = {
+                        perkNotice = null
+                        playUnityGameOnlyPerk(
+                            activity = context.findActivity(),
+                            settings = adMobSettings,
+                            unifiedAdsManager = unifiedAdsManager,
+                            placementTag = "games",
+                            onLoadingChanged = { isLoadingLifeAd = it },
+                            onGranted = {
+                                movingWidth = GameOnlyPerkPolicy.applyTowerWidthRestore(movingWidth)
+                                crashShieldActive = true
+                                extraLifeUsesLeft = (extraLifeUsesLeft - 1).coerceAtLeast(0)
+                                statusText = "Extra life shield active & full width restored!"
+                                perkNotice = "Extra life unlocked (game perk only, no BCP)."
+                            },
+                            onMessage = { perkNotice = it }
+                        )
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                perkNotice?.let { msg ->
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = msg,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
         }

@@ -137,7 +137,7 @@ fun LudoScreen(
     onMoveLocalToken: (Int) -> Unit,
     onClaimLocalWinnerAdBonus: (AdNetworkType, String, String) -> Unit = { _, _, _ -> },
     onExitLocalPractice: () -> Unit,
-    onClaimMiniGameReward: (gameKey: String, sessionId: String, verifiedAdClaimId: String?, onDone: (Result<Long>) -> Unit) -> Unit = { _, _, _, cb -> cb(Result.success(0L)) },
+    onClaimMiniGameReward: (gameKey: String, sessionId: String, verifiedAdClaimId: String?, adNetwork: AdNetworkType, onDone: (Result<Long>) -> Unit) -> Unit = { _, _, _, _, cb -> cb(Result.success(0L)) },
     onMiniGameActiveChanged: (Boolean) -> Unit = {},
     onShowMessage: (String) -> Unit = {}
 ) {
@@ -215,8 +215,8 @@ fun LudoScreen(
             adsGloballyEnabled = adsGloballyEnabled,
             adMobSettings = adMobSettings,
             unifiedAdsManager = unifiedAdsManager,
-            onClaimReward = { sid, claimId, _, done ->
-                onClaimMiniGameReward(currentHtml.miniGameKey(), sid, claimId, done)
+            onClaimReward = { sid, claimId, net, done ->
+                onClaimMiniGameReward(currentHtml.miniGameKey(), sid, claimId, net, done)
             },
             onExit = { activeHtmlGame = null }
         )
@@ -233,8 +233,8 @@ fun LudoScreen(
                 adsGloballyEnabled = adsGloballyEnabled,
                 adMobSettings = adMobSettings,
                 unifiedAdsManager = unifiedAdsManager,
-                onClaimReward = { sid, claimId, _, done ->
-                    onClaimMiniGameReward(MiniGameKeys.TIC_TAC_TOE, sid, claimId, done)
+                onClaimReward = { sid, claimId, net, done ->
+                    onClaimMiniGameReward(MiniGameKeys.TIC_TAC_TOE, sid, claimId, net, done)
                 },
                 onExit = { activeMiniGameKey = null }
             )

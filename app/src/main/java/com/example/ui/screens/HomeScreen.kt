@@ -63,6 +63,8 @@ import com.example.core.ArenaCompactAdSlot
 import com.example.core.UiState
 import com.example.core.UnifiedAdsManager
 import com.example.data.model.AdMobSettingsPayload
+import com.example.data.model.DiamondConfigPayload
+import com.example.data.model.DiamondWallet
 import com.example.data.model.AdPlacementKeys
 import com.example.data.model.Announcement
 import com.example.data.model.AppConfigPayload
@@ -85,6 +87,7 @@ import com.example.ui.components.Arena3dCompactButton
 import com.example.ui.components.Arena3dIconBadge
 import com.example.ui.components.ArenaRadialRingCanvas
 import com.example.ui.components.BcpWalletHeroCard
+import com.example.ui.components.DiamondBalanceCard
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.ShimmerPlaceholder
@@ -127,6 +130,8 @@ fun HomeScreen(
     rewardConfigs: Map<String, RewardConfig>,
     referralSettings: ReferralSettingsPayload = ReferralSettingsPayload(),
     adMobSettings: AdMobSettingsPayload = AdMobSettingsPayload(),
+    diamondWallet: DiamondWallet = DiamondWallet(),
+    diamondConfig: DiamondConfigPayload = DiamondConfigPayload(),
     unifiedAdsManager: UnifiedAdsManager? = null,
     cmsPage: CmsPageConfig = CmsPageConfig(),
     customPages: List<CustomCmsPage> = emptyList(),
@@ -280,6 +285,17 @@ fun HomeScreen(
                     onHistoryClick = onNavigateWallet
                 )
             }
+        }
+
+        // Independent Diamond Utility Balance Card (Task Creation Only • Not Withdrawable)
+        item {
+            DiamondBalanceCard(
+                diamondWallet = diamondWallet,
+                taskFeeDiamonds = diamondConfig.taskCreationFeeDiamonds,
+                actionLabel = "Tasks",
+                actionTestTag = "home_diamond_tasks_button",
+                onActionClick = onNavigateTasks
+            )
         }
 
         // Asymmetric Bento Row: Daily Quest Ring + Invite & Earn Referral Card

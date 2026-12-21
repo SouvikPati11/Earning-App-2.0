@@ -28,6 +28,9 @@ import com.example.data.model.TransactionSource
 import com.example.data.model.TransactionStatus
 import com.example.data.model.TransactionType
 import com.example.data.remote.BackendClientProvider
+import com.example.data.remote.CreateTaskWithDiamondPayload
+import com.example.data.remote.CreateTaskWithDiamondRequest
+import com.example.data.remote.CreateTaskWithDiamondResponse
 import com.example.data.remote.IdempotentActionRequest
 import com.example.domain.AdCooldownPolicy
 import com.example.domain.AdGatePolicy
@@ -158,6 +161,45 @@ class EarningRepository(
         return 0L
     }
 
+    data class AdVerificationAvailability(
+        val admob: Boolean = true,
+        val unity: Boolean = false,
+        val meta: Boolean = false
+    )
+
+    class AdRewardVerificationPendingException(
+        val adNetwork: String,
+        val pendingId: String,
+        override val message: String
+    ) : IllegalStateException(message)
+
+    /**
+     * Queries the Worker for live SSV capability status. Always fails closed (unity/meta = false)
+     * when offline, unconfigured, or on any error.
+     */
+    suspend fun fetchAdVerificationStatus(): AdVerificationAvailability {
+        val backendApi = BackendClientProvider.createOrNull(auth) ?: return AdVerificationAvailability()
+        return try {
+            val res = backendApi.getAdVerificationStatus()
+            val body = res.body()
+            if (res.isSuccessful && body != null && body.success) {
+                AdVerificationAvailability(
+                    admob = body.admob,
+                    unity = body.unity,
+                    meta = body.meta
+                )
+            } else {
+                AdVerificationAvailability()
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            AdVerificationAvailability()
+        }
+    }
+
+    suspend fun fetchUnityS2sVerified(): Boolean = fetchAdVerificationStatus().unity
+
     fun observeCheckins(userId: String): Flow<List<DailyCheckinRecord>> =
         db.collection("users").document(userId).collection("checkins")
             .snapshots()
@@ -234,7 +276,8 @@ class EarningRepository(
         config: RewardConfig?,
         pastCheckins: List<DailyCheckinRecord>,
         verifiedAdClaimId: String? = null,
-        serverClockOffsetMillis: Long = 0L
+        serverClockOffsetMillis: Long = 0L,
+        adNetwork: AdNetworkType = AdNetworkType.ADMOB
     ): Result<DailyCheckinRecord> {
         val dateKey = todayKey(serverClockOffsetMillis)
         RewardEngineLogic.canClaimCheckinToday(
@@ -261,7 +304,11 @@ class EarningRepository(
             )
 
         return try {
-            val payload = if (!verifiedAdClaimId.isNullOrBlank()) mapOf("adClaimId" to verifiedAdClaimId) else emptyMap()
+            val payload = if (!verifiedAdClaimId.isNullOrBlank()) {
+                mapOf("adClaimId" to verifiedAdClaimId, "adNetwork" to adNetwork.name)
+            } else {
+                emptyMap()
+            }
             val resp = backendApi.claimDailyCheckin(
                 IdempotentActionRequest(idempotencyKey = safeKey, payload = payload)
             )
@@ -297,7 +344,8 @@ class EarningRepository(
         fixedRewardBcp: Long? = null,
         cooldownConfig: AdCooldownConfigPayload = AdCooldownConfigPayload(),
         currentScratchCooldown: AdCooldownRecord? = null,
-        serverClockOffsetMillis: Long = 0L
+        serverClockOffsetMillis: Long = 0L,
+        adNetwork: AdNetworkType = AdNetworkType.ADMOB
     ): Result<ScratchSession> {
         val limit = (config?.dailyLimit ?: 3L)
         RewardEngineLogic.canAttemptDailyFeature(
@@ -340,7 +388,10 @@ class EarningRepository(
 
         return try {
             val payload = buildMap {
-                if (!verifiedAdClaimId.isNullOrBlank()) put("adClaimId", verifiedAdClaimId)
+                if (!verifiedAdClaimId.isNullOrBlank()) {
+                    put("adClaimId", verifiedAdClaimId)
+                    put("adNetwork", adNetwork.name)
+                }
             }
             val resp = backendApi.playScratchCard(IdempotentActionRequest(idempotencyKey = idempotencyKey, payload = payload))
             val body = resp.body()
@@ -376,7 +427,8 @@ class EarningRepository(
         fixedRewardBcp: Long? = null,
         cooldownConfig: AdCooldownConfigPayload = AdCooldownConfigPayload(),
         currentSpinCooldown: AdCooldownRecord? = null,
-        serverClockOffsetMillis: Long = 0L
+        serverClockOffsetMillis: Long = 0L,
+        adNetwork: AdNetworkType = AdNetworkType.ADMOB
     ): Result<SpinSession> {
         val limit = (config?.dailyLimit ?: 3L)
         RewardEngineLogic.canAttemptDailyFeature(
@@ -420,7 +472,10 @@ class EarningRepository(
 
         return try {
             val payload = buildMap {
-                if (!verifiedAdClaimId.isNullOrBlank()) put("adClaimId", verifiedAdClaimId)
+                if (!verifiedAdClaimId.isNullOrBlank()) {
+                    put("adClaimId", verifiedAdClaimId)
+                    put("adNetwork", adNetwork.name)
+                }
             }
             val resp = backendApi.playSpinWheel(
                 IdempotentActionRequest(idempotencyKey = idempotencyKey, payload = payload)
@@ -514,7 +569,8 @@ class EarningRepository(
                     payload = mapOf(
                         "adUnitId" to adUnitId.take(128),
                         "adNetwork" to adNetwork.name,
-                        "featureKey" to featureKey
+                        "featureKey" to featureKey,
+                        "adClaimId" to safeKey
                     )
                 )
             )
@@ -531,6 +587,16 @@ class EarningRepository(
                         rewardBcp = body.rewardBcp.coerceAtLeast(1L),
                         withdrawableEligible = false,
                         idempotencyKey = safeKey
+                    )
+                )
+            } else if (body?.pending == true || body?.code == "SSV_PENDING_OR_MISSING" || resp.code() == 202) {
+                val msg = body?.message?.takeIf { it.isNotBlank() }
+                    ?: "Waiting for ${adNetwork.name} server verification before crediting BCP Points."
+                Result.failure(
+                    AdRewardVerificationPendingException(
+                        adNetwork = adNetwork.name,
+                        pendingId = body?.pendingId.orEmpty(),
+                        message = msg
                     )
                 )
             } else {
@@ -644,7 +710,8 @@ class EarningRepository(
         userId: String,
         submission: TaskSubmission,
         verifiedAdClaimId: String,
-        adNetwork: String
+        adNetwork: String,
+        allowUnityS2s: Boolean = false
     ): Result<Long> {
         val cleanClaimId = verifiedAdClaimId.trim().take(120)
         if (cleanClaimId.isEmpty()) {
@@ -658,7 +725,8 @@ class EarningRepository(
             return Result.failure(IllegalStateException("Only approved tasks can be claimed."))
         }
         val normalizedNetwork = adNetwork.trim().uppercase()
-        if (normalizedNetwork != "ADMOB") {
+        val networkAllowed = normalizedNetwork == "ADMOB" || (normalizedNetwork == "UNITY" && allowUnityS2s)
+        if (!networkAllowed) {
             return Result.failure(
                 IllegalStateException(
                     "$normalizedNetwork does not have server-side verification enabled for task claims. Please use AdMob verified ads."
@@ -687,6 +755,22 @@ class EarningRepository(
                     result = if (body.alreadyClaimed) "already_claimed" else "claimed"
                 )
                 Result.success(body.rewardBcp)
+            } else if (body?.pending == true || body?.code == "SSV_PENDING_OR_MISSING" || response.code() == 202) {
+                val msg = body?.message?.takeIf { it.isNotBlank() }
+                    ?: "Waiting for $normalizedNetwork server verification before crediting BCP Points."
+                AnalyticsManager.logTaskEvent(
+                    eventName = AnalyticsManager.EVENT_TASK_CLAIM_FAILED,
+                    verificationMode = submission.verificationMode,
+                    result = "pending_verification",
+                    failureReason = msg.take(80)
+                )
+                Result.failure(
+                    AdRewardVerificationPendingException(
+                        adNetwork = normalizedNetwork,
+                        pendingId = body?.pendingId.orEmpty(),
+                        message = msg
+                    )
+                )
             } else {
                 val msg = body?.message?.takeIf { it.isNotBlank() }
                     ?: BackendClientProvider.parseErrorMessage(
@@ -718,7 +802,8 @@ class EarningRepository(
         userId: String,
         rule: MiniGameRule,
         sessionId: String,
-        verifiedAdClaimId: String?
+        verifiedAdClaimId: String?,
+        adNetwork: AdNetworkType = AdNetworkType.ADMOB
     ): Result<Long> {
         if (!rule.enabled) {
             return Result.failure(IllegalStateException("${rule.title} is currently disabled by Admin."))
@@ -741,7 +826,10 @@ class EarningRepository(
             val payload = buildMap {
                 put("gameKey", rule.gameKey)
                 put("sessionId", sessionId)
-                if (!verifiedAdClaimId.isNullOrBlank()) put("adClaimId", verifiedAdClaimId)
+                if (!verifiedAdClaimId.isNullOrBlank()) {
+                    put("adClaimId", verifiedAdClaimId)
+                    put("adNetwork", adNetwork.name)
+                }
             }
             val resp = backendApi.claimMiniGameReward(
                 IdempotentActionRequest(idempotencyKey = safeKey, payload = payload)
@@ -767,7 +855,8 @@ class EarningRepository(
         isCorrect: Boolean,
         rule: MiniGameRule,
         verifiedAdClaimId: String?,
-        selectedOptionIndex: Int? = null
+        selectedOptionIndex: Int? = null,
+        adNetwork: AdNetworkType = AdNetworkType.ADMOB
     ): Result<Long> {
         if (!rule.enabled) {
             return Result.failure(IllegalStateException("Quiz is currently disabled by Admin."))
@@ -792,7 +881,10 @@ class EarningRepository(
                 put("attemptId", attemptId)
                 put("isCorrect", isCorrect.toString())
                 if (selectedOptionIndex != null) put("selectedOptionIndex", selectedOptionIndex.toString())
-                if (!verifiedAdClaimId.isNullOrBlank()) put("adClaimId", verifiedAdClaimId)
+                if (!verifiedAdClaimId.isNullOrBlank()) {
+                    put("adClaimId", verifiedAdClaimId)
+                    put("adNetwork", adNetwork.name)
+                }
             }
             val resp = backendApi.claimQuizQuestionReward(
                 IdempotentActionRequest(idempotencyKey = safeKey, payload = payload)
@@ -808,6 +900,56 @@ class EarningRepository(
             throw e
         } catch (e: Exception) {
             Result.failure(IllegalStateException("Network error contacting reward server. Please try again.", e))
+        }
+    }
+
+    suspend fun createTaskWithDiamond(
+        idempotencyKey: String,
+        title: String,
+        description: String,
+        instructions: String,
+        category: String,
+        rewardBcp: Long,
+        externalUrl: String,
+        requiresScreenshot: Boolean,
+        requiresText: Boolean,
+        requiresReference: Boolean,
+        requiresUrl: Boolean
+    ): Result<CreateTaskWithDiamondResponse> {
+        val backendApi = BackendClientProvider.createOrNull(auth)
+            ?: return Result.failure(
+                IllegalStateException("Task creation server is not configured. Please try again later.")
+            )
+        return try {
+            val resp = backendApi.createTaskWithDiamond(
+                CreateTaskWithDiamondRequest(
+                    idempotencyKey = idempotencyKey,
+                    payload = CreateTaskWithDiamondPayload(
+                        title = title.trim(),
+                        description = description.trim(),
+                        instructions = instructions.trim(),
+                        category = category.trim().ifBlank { "Social" },
+                        rewardBcp = rewardBcp,
+                        externalUrl = externalUrl.trim(),
+                        requiresScreenshot = requiresScreenshot,
+                        requiresText = requiresText,
+                        requiresReference = requiresReference,
+                        requiresUrl = requiresUrl
+                    )
+                )
+            )
+            val body = resp.body()
+            if (resp.isSuccessful && body?.success == true) {
+                Result.success(body)
+            } else {
+                val fallback = body?.message?.takeIf { it.isNotBlank() } ?: "Could not create task with Diamonds."
+                val msg = extractServerErrorMessage(resp.errorBody()?.string(), fallback)
+                Result.failure(IllegalStateException(msg))
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(IllegalStateException("Network error while creating task. Please try again.", e))
         }
     }
 

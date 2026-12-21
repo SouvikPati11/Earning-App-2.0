@@ -905,5 +905,21 @@ service cloud.firestore {
     match /{path=**}/ad_claims/{claimId} {
       allow get, list: if isAdmin();
     }
+
+    // Separate non-withdrawable Diamond utility currency (task creation only).
+    // Strictly server-authoritative: zero client writes allowed.
+    match /diamond_wallets/{userId} {
+      allow get: if isValidId(userId) && ((request.auth != null && request.auth.uid == userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create, update, delete: if false;
+    }
+
+    match /diamond_ledger/{txId} {
+      allow get: if isValidId(txId) && request.auth != null &&
+                    (isAdmin() || (resource != null && resource.data.userId == request.auth.uid));
+      allow list: if request.auth != null &&
+                    (isAdmin() || resource.data.userId == request.auth.uid);
+      allow create, update, delete: if false;
+    }
   }
 }

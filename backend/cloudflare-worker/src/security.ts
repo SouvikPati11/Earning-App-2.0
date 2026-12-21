@@ -122,6 +122,53 @@ export const DEFAULT_WITHDRAWAL_RULES: Record<SupportedWithdrawalMethod, Withdra
  */
 export const VERIFIED_TASK_AD_NETWORKS = new Set(["ADMOB"]);
 
+export function extractSubmissionIdFromCustomData(customData: string): string {
+  // Supported format for task claim binding: "tc|<submissionId>|<nonce>" or "tc__<submissionId>__<nonce>"
+  const pipeParts = String(customData ?? "").split("|");
+  if (pipeParts.length >= 2 && pipeParts[0] === "tc") {
+    return sanitizeKey(pipeParts[1], 120);
+  }
+  const underParts = String(customData ?? "").split("__");
+  if (underParts.length >= 3 && underParts[0] === "tc") {
+    return sanitizeKey(underParts[1], 120);
+  }
+  return "";
+}
+
+export function isNetworkVerifiedForTaskClaim(
+  adNetworkRaw: string,
+  ssvAvailability?: AdSsvAvailability
+): boolean {
+  const net = String(adNetworkRaw ?? "").trim().toUpperCase();
+  if (VERIFIED_TASK_AD_NETWORKS.has(net)) return true;
+  if (net === "UNITY") return Boolean(ssvAvailability?.unityS2sEnabled);
+  return false;
+}
+
+export function parseUnityS2sSid(
+  sidRaw: string
+):
+  | { ok: true; userId: string; claimKey: string; submissionId: string }
+  | { ok: false; message: string } {
+  const sid = String(sidRaw ?? "").trim();
+  if (!sid || sid.length > 260) {
+    return { ok: false, message: "Invalid or oversized Unity S2S sid parameter." };
+  }
+  const sepIdx = sid.indexOf("__");
+  if (sepIdx <= 0 || sepIdx + 2 >= sid.length) {
+    return { ok: false, message: "Unity S2S sid must bind both userId and claimKey (<uid>__<claimKey>)." };
+  }
+  const userIdRaw = sid.slice(0, sepIdx);
+  const claimRaw = sid.slice(sepIdx + 2);
+  const userId = sanitizeKey(userIdRaw, 128);
+  const claimKey = sanitizeKey(claimRaw, 120);
+  if (!userId || !claimKey) {
+    return { ok: false, message: "Unity S2S sid contains empty userId or claimKey after sanitization." };
+  }
+  const submissionId = extractSubmissionIdFromCustomData(claimRaw);
+  return { ok: true, userId, claimKey, submissionId };
+}
+
 export function sanitizeKey(raw: string, maxLen = 100): string {
   return String(raw ?? "")
     .trim()
@@ -726,19 +773,30 @@ export function selectScratchPrize(
   return Math.max(0, Math.min(1000, Math.floor(fallbackReward)));
 }
 
+export interface AdSsvAvailability {
+  unityS2sEnabled?: boolean;
+  metaSsvEnabled?: boolean;
+}
+
 /**
  * Policy gate for rewarded-ad claims: cash-convertible (withdrawable) rewards
- * MUST use a network with cryptographic server-side verification (AdMob SSV only).
+ * MUST use a network with server-side verification configured (AdMob SSV always,
+ * Unity S2S / Meta SSV only when their backend verification secrets are set).
  */
 export function validateAdNetworkForRewardPolicy(
   adNetworkRaw: string,
-  withdrawableEligible: boolean
+  withdrawableEligible: boolean,
+  ssvAvailability?: AdSsvAvailability
 ): { ok: true; network: "ADMOB" | "UNITY" | "META"; requiresSsv: boolean } | { ok: false; status: number; message: string } {
   const net = (adNetworkRaw || "ADMOB").trim().toUpperCase();
   if (net !== "ADMOB" && net !== "UNITY" && net !== "META") {
     return { ok: false, status: 400, message: `Unsupported ad network: ${net}` };
   }
-  if (withdrawableEligible && !VERIFIED_TASK_AD_NETWORKS.has(net)) {
+  const hasServerVerification =
+    VERIFIED_TASK_AD_NETWORKS.has(net) ||
+    (net === "UNITY" && Boolean(ssvAvailability?.unityS2sEnabled)) ||
+    (net === "META" && Boolean(ssvAvailability?.metaSsvEnabled));
+  if (withdrawableEligible && !hasServerVerification) {
     return {
       ok: false,
       status: 403,
@@ -1042,26 +1100,218 @@ export function validateRoomCancelRefund(room: {
   return { ok: true, refundTargets, entryFeeBcp: fee };
 }
 
+export function timingSafeEqualString(a: string, b: string): boolean {
+  const enc = new TextEncoder();
+  const ab = enc.encode(a);
+  const bb = enc.encode(b);
+  if (ab.length !== bb.length || ab.length === 0) return false;
+  let diff = 0;
+  for (let i = 0; i < ab.length; i++) {
+    diff |= ab[i] ^ bb[i];
+  }
+  return diff === 0;
+}
+
+function bytesToHex(bytes: Uint8Array): string {
+  let out = "";
+  for (let i = 0; i < bytes.length; i++) {
+    out += bytes[i].toString(16).padStart(2, "0");
+  }
+  return out;
+}
+
+// Pure RFC 1321 MD5 for legacy Unity Ads S2S HMAC-MD5 callbacks (WebCrypto does not include MD5).
+function md5Bytes(input: Uint8Array): Uint8Array {
+  const origBitLen = input.length * 8;
+  const withOne = input.length + 1;
+  const paddedLen = Math.ceil((withOne + 8) / 64) * 64;
+  const buf = new Uint8Array(paddedLen);
+  buf.set(input, 0);
+  buf[input.length] = 0x80;
+  const dv = new DataView(buf.buffer);
+  dv.setUint32(paddedLen - 8, origBitLen >>> 0, true);
+  dv.setUint32(paddedLen - 4, Math.floor(origBitLen / 0x100000000) >>> 0, true);
+
+  const s = [
+    7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22,
+    5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20,
+    4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23,
+    6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21,
+  ];
+  const k = new Uint32Array(64);
+  for (let i = 0; i < 64; i++) {
+    k[i] = Math.floor(Math.abs(Math.sin(i + 1)) * 0x100000000) >>> 0;
+  }
+
+  let a0 = 0x67452301;
+  let b0 = 0xefcdab89;
+  let c0 = 0x98badcfe;
+  let d0 = 0x10325476;
+
+  for (let offset = 0; offset < buf.length; offset += 64) {
+    const m = new Uint32Array(16);
+    for (let j = 0; j < 16; j++) {
+      m[j] = dv.getUint32(offset + j * 4, true);
+    }
+    let a = a0, b = b0, c = c0, d = d0;
+    for (let i = 0; i < 64; i++) {
+      let f = 0, g = 0;
+      if (i < 16) {
+        f = (b & c) | (~b & d);
+        g = i;
+      } else if (i < 32) {
+        f = (d & b) | (~d & c);
+        g = (5 * i + 1) % 16;
+      } else if (i < 48) {
+        f = b ^ c ^ d;
+        g = (3 * i + 5) % 16;
+      } else {
+        f = c ^ (b | ~d);
+        g = (7 * i) % 16;
+      }
+      f = (f + a + k[i] + m[g]) >>> 0;
+      a = d;
+      d = c;
+      c = b;
+      b = (b + ((f << s[i]) | (f >>> (32 - s[i])))) >>> 0;
+    }
+    a0 = (a0 + a) >>> 0;
+    b0 = (b0 + b) >>> 0;
+    c0 = (c0 + c) >>> 0;
+    d0 = (d0 + d) >>> 0;
+  }
+
+  const out = new Uint8Array(16);
+  const odv = new DataView(out.buffer);
+  odv.setUint32(0, a0, true);
+  odv.setUint32(4, b0, true);
+  odv.setUint32(8, c0, true);
+  odv.setUint32(12, d0, true);
+  return out;
+}
+
+export function hmacMd5Hex(secret: string, message: string): string {
+  const enc = new TextEncoder();
+  const blockSize = 64;
+  let keyBytes = enc.encode(secret);
+  if (keyBytes.length > blockSize) keyBytes = md5Bytes(keyBytes);
+  const kPad = new Uint8Array(blockSize);
+  kPad.set(keyBytes, 0);
+  const ipad = new Uint8Array(blockSize);
+  const opad = new Uint8Array(blockSize);
+  for (let i = 0; i < blockSize; i++) {
+    ipad[i] = kPad[i] ^ 0x36;
+    opad[i] = kPad[i] ^ 0x5c;
+  }
+  const msgBytes = enc.encode(message);
+  const inner = new Uint8Array(blockSize + msgBytes.length);
+  inner.set(ipad, 0);
+  inner.set(msgBytes, blockSize);
+  const innerHash = md5Bytes(inner);
+  const outer = new Uint8Array(blockSize + innerHash.length);
+  outer.set(opad, 0);
+  outer.set(innerHash, blockSize);
+  return bytesToHex(md5Bytes(outer));
+}
+
+export async function hmacSha256Hex(secret: string, message: string): Promise<string> {
+  const enc = new TextEncoder();
+  const key = await crypto.subtle.importKey(
+    "raw",
+    enc.encode(secret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"]
+  );
+  const sig = await crypto.subtle.sign("HMAC", key, enc.encode(message));
+  return bytesToHex(new Uint8Array(sig));
+}
+
+export function buildUnityS2sCanonicalString(searchParams: URLSearchParams): string {
+  const entries: Array<[string, string]> = [];
+  for (const [k, v] of searchParams.entries()) {
+    if (k.toLowerCase() === "hmac") continue;
+    entries.push([k, v]);
+  }
+  entries.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+  return entries.map(([k, v]) => `${k}=${v}`).join(",");
+}
+
+export async function verifyUnityS2sSignature(
+  search: string,
+  secret: string,
+  algorithm: "sha256" | "md5" = "sha256"
+): Promise<{ valid: boolean; reason?: string }> {
+  const cleanSecret = (secret ?? "").trim();
+  if (!cleanSecret) {
+    return { valid: false, reason: "UNITY_S2S_SECRET is not configured" };
+  }
+  const params = new URLSearchParams(search.startsWith("?") ? search.slice(1) : search);
+  const providedHmac = (params.get("hmac") ?? "").trim().toLowerCase();
+  if (!providedHmac) {
+    return { valid: false, reason: "Missing hmac parameter" };
+  }
+  const canonical = buildUnityS2sCanonicalString(params);
+  if (!canonical) {
+    return { valid: false, reason: "No signed parameters present" };
+  }
+  const expected = algorithm === "md5"
+    ? hmacMd5Hex(cleanSecret, canonical)
+    : await hmacSha256Hex(cleanSecret, canonical);
+  if (!timingSafeEqualString(expected, providedHmac)) {
+    return { valid: false, reason: "HMAC signature mismatch" };
+  }
+  return { valid: true };
+}
+
+export function verifyMetaSsvToken(
+  providedToken: string,
+  expectedSecret: string
+): { valid: boolean; reason?: string } {
+  const cleanSecret = (expectedSecret ?? "").trim();
+  const cleanProvided = (providedToken ?? "").trim();
+  if (!cleanSecret) {
+    return { valid: false, reason: "META_SSV_TOKEN is not configured" };
+  }
+  if (!cleanProvided) {
+    return { valid: false, reason: "Missing token parameter" };
+  }
+  if (!timingSafeEqualString(cleanSecret, cleanProvided)) {
+    return { valid: false, reason: "Invalid Meta SSV token" };
+  }
+  return { valid: true };
+}
+
 export function requireVerifiedSsvForRewardedAd(
   adNetworkRaw: string,
-  allowUnverifiedFlag?: string
-): { ok: true; network: "ADMOB"; requireSsv: true } | { ok: true; network: "ADMOB" | "UNITY" | "META"; requireSsv: false } | { ok: false; status: number; message: string } {
+  allowUnverifiedFlag?: string,
+  ssvAvailability?: AdSsvAvailability
+):
+  | { ok: true; network: "ADMOB" | "UNITY" | "META"; requireSsv: true }
+  | { ok: true; network: "ADMOB" | "UNITY" | "META"; requireSsv: false }
+  | { ok: false; status: number; message: string } {
   const net = (adNetworkRaw || "ADMOB").trim().toUpperCase();
   if (net !== "ADMOB" && net !== "UNITY" && net !== "META") {
     return { ok: false, status: 400, message: `Unsupported ad network: ${net}` };
   }
   const allowUnverified = String(allowUnverifiedFlag ?? "").toLowerCase() === "true";
-  if ((net === "UNITY" || net === "META") && !allowUnverified) {
-    return {
-      ok: false,
-      status: 403,
-      message: `${net} server-side reward verification is not enabled. Use AdMob verified ads.`,
-    };
+  if (allowUnverified) {
+    return { ok: true, network: net, requireSsv: false };
   }
-  if (net === "ADMOB" && !allowUnverified) {
+  if (net === "ADMOB") {
     return { ok: true, network: "ADMOB", requireSsv: true };
   }
-  return { ok: true, network: net, requireSsv: false };
+  if (net === "UNITY" && ssvAvailability?.unityS2sEnabled) {
+    return { ok: true, network: "UNITY", requireSsv: true };
+  }
+  if (net === "META" && ssvAvailability?.metaSsvEnabled) {
+    return { ok: true, network: "META", requireSsv: true };
+  }
+  return {
+    ok: false,
+    status: 403,
+    message: `${net} server-side reward verification is not enabled. Use AdMob verified ads.`,
+  };
 }
 
 export function isBoundSsvSubmissionValid(boundSubmissionId: string, targetSubmissionId: string): boolean {
@@ -1070,5 +1320,311 @@ export function isBoundSsvSubmissionValid(boundSubmissionId: string, targetSubmi
   return Boolean(bound && target && bound === target);
 }
 
+export type PendingAdRewardStatus = "PENDING" | "CREDITED" | "REJECTED" | "EXPIRED";
 
+export function buildPendingAdRewardDocKey(userId: string, claimKey: string): string {
+  const uidPart = sanitizeKey(userId, 52);
+  const claimPart = sanitizeKey(claimKey, 60);
+  if (!uidPart || !claimPart) return "";
+  return sanitizeKey(`pend_${uidPart}_${claimPart}`, 120);
+}
+
+export function evaluatePendingAdRewardTransition(input: {
+  status: string;
+  recordUserId: string;
+  requesterUid: string;
+  recordNetwork: string;
+  expectedNetwork: "ADMOB" | "UNITY" | "META";
+  expiresAtMs: number;
+  nowMs: number;
+  ssvArrived: boolean;
+  ssvVerified?: boolean;
+  ssvFresh?: boolean;
+  ssvConsumed?: boolean;
+  ssvNetwork?: string;
+  ssvUserId?: string;
+}):
+  | { action: "SETTLE_TO_CREDITED"; status: 200 }
+  | { action: "ALREADY_CREDITED"; status: 200; message: string }
+  | { action: "STILL_PENDING"; status: 202; message: string }
+  | { action: "EXPIRE"; status: 403; message: string }
+  | { action: "REJECT"; status: 403 | 409; message: string } {
+  const status = String(input.status ?? "PENDING").trim().toUpperCase();
+  if (!input.requesterUid || input.recordUserId !== input.requesterUid) {
+    return { action: "REJECT", status: 403, message: "Cross-user pending reward access is forbidden." };
+  }
+  const recNet = String(input.recordNetwork ?? "").trim().toUpperCase();
+  if (!recNet || recNet !== input.expectedNetwork) {
+    return { action: "REJECT", status: 403, message: `Pending reward network mismatch (expected ${input.expectedNetwork}).` };
+  }
+  if (status === "CREDITED") {
+    return { action: "ALREADY_CREDITED", status: 200, message: "Reward has already been verified and credited." };
+  }
+  if (status === "REJECTED") {
+    return { action: "REJECT", status: 403, message: "This pending ad reward was rejected and cannot be credited." };
+  }
+  if (status === "EXPIRED" || (input.expiresAtMs > 0 && input.nowMs > input.expiresAtMs)) {
+    return { action: "EXPIRE", status: 403, message: "Pending ad reward expired before verification arrived." };
+  }
+  if (!input.ssvArrived) {
+    return {
+      action: "STILL_PENDING",
+      status: 202,
+      message: `Waiting for ${input.expectedNetwork} server-side verification before crediting BCP Points.`,
+    };
+  }
+  if (!input.ssvVerified) {
+    return { action: "REJECT", status: 403, message: "Ad verification callback failed validation." };
+  }
+  if (String(input.ssvNetwork ?? "").trim().toUpperCase() !== input.expectedNetwork) {
+    return { action: "REJECT", status: 403, message: `Verification network mismatch (expected ${input.expectedNetwork}).` };
+  }
+  if (String(input.ssvUserId ?? "") !== input.requesterUid) {
+    return { action: "REJECT", status: 403, message: "Verification user mismatch." };
+  }
+  if (input.ssvConsumed) {
+    return { action: "REJECT", status: 409, message: "This verified ad claim has already been credited." };
+  }
+  if (input.ssvFresh === false) {
+    return { action: "EXPIRE", status: 403, message: "Ad verification expired. Please watch a new rewarded ad." };
+  }
+  return { action: "SETTLE_TO_CREDITED", status: 200 };
+}
+
+// --- Separate Non-Withdrawable Diamond Utility Currency (Task Creation Only) ---
+
+export const DIAMOND_ELIGIBLE_PLACEMENTS = [
+  "watch_ad",
+  "scratch_card",
+  "spin_wheel",
+  "daily_checkin",
+  "mini_game",
+  "quiz",
+  "winner_ad_bonus",
+  "task_claim",
+] as const;
+
+export type DiamondEligiblePlacement = (typeof DIAMOND_ELIGIBLE_PLACEMENTS)[number];
+
+export interface DiamondConfig {
+  enabled: boolean;
+  taskCreationFeeDiamonds: number;
+  rewardByPlacement: Record<string, number>;
+}
+
+export interface DiamondWalletState {
+  balance: number;
+  totalEarned: number;
+  totalSpent: number;
+  totalRefunded: number;
+}
+
+export const DEFAULT_DIAMOND_CONFIG: DiamondConfig = {
+  enabled: true,
+  taskCreationFeeDiamonds: 50,
+  rewardByPlacement: {
+    watch_ad: 10,
+    scratch_card: 5,
+    spin_wheel: 5,
+    daily_checkin: 5,
+    mini_game: 5,
+    quiz: 3,
+    winner_ad_bonus: 10,
+    task_claim: 5,
+  },
+};
+
+export function normalizeDiamondConfig(raw: Partial<DiamondConfig> | null | undefined): DiamondConfig {
+  if (!raw || typeof raw !== "object") {
+    return {
+      enabled: DEFAULT_DIAMOND_CONFIG.enabled,
+      taskCreationFeeDiamonds: DEFAULT_DIAMOND_CONFIG.taskCreationFeeDiamonds,
+      rewardByPlacement: { ...DEFAULT_DIAMOND_CONFIG.rewardByPlacement },
+    };
+  }
+  const enabled = raw.enabled !== false;
+  const rawFee = Number(raw.taskCreationFeeDiamonds);
+  const taskCreationFeeDiamonds = Number.isFinite(rawFee)
+    ? Math.max(1, Math.min(100_000, Math.floor(rawFee)))
+    : DEFAULT_DIAMOND_CONFIG.taskCreationFeeDiamonds;
+  const merged: Record<string, number> = { ...DEFAULT_DIAMOND_CONFIG.rewardByPlacement };
+  if (raw.rewardByPlacement && typeof raw.rewardByPlacement === "object") {
+    for (const [k, v] of Object.entries(raw.rewardByPlacement)) {
+      const key = sanitizeKey(k, 40).toLowerCase();
+      if (!key) continue;
+      const num = Number(v);
+      if (Number.isFinite(num)) {
+        merged[key] = Math.max(0, Math.min(10_000, Math.floor(num)));
+      }
+    }
+  }
+  return { enabled, taskCreationFeeDiamonds, rewardByPlacement: merged };
+}
+
+export function resolveDiamondRewardForPlacement(
+  config: DiamondConfig,
+  placementKey: string,
+  ssvVerified: boolean
+): number {
+  if (!config.enabled || !ssvVerified) return 0;
+  const key = sanitizeKey(placementKey, 40).toLowerCase();
+  if (!(DIAMOND_ELIGIBLE_PLACEMENTS as readonly string[]).includes(key)) return 0;
+  const amt = Math.floor(Number(config.rewardByPlacement[key] ?? 0));
+  if (!Number.isFinite(amt) || amt <= 0) return 0;
+  return Math.min(10_000, amt);
+}
+
+export function allocateDiamondCredit(
+  current: Partial<DiamondWalletState> | null | undefined,
+  amountDiamonds: number
+): { ok: true; next: DiamondWalletState; credited: number } | { ok: false; status: number; message: string } {
+  const amt = Math.floor(Number(amountDiamonds));
+  if (!Number.isFinite(Number(amountDiamonds)) || amt <= 0 || amt > 10_000) {
+    return { ok: false, status: 400, message: "Diamond credit amount must be a positive integer." };
+  }
+  const bal = Math.max(0, Math.floor(Number(current?.balance ?? 0)));
+  const earned = Math.max(0, Math.floor(Number(current?.totalEarned ?? 0)));
+  const spent = Math.max(0, Math.floor(Number(current?.totalSpent ?? 0)));
+  const refunded = Math.max(0, Math.floor(Number(current?.totalRefunded ?? 0)));
+  return {
+    ok: true,
+    credited: amt,
+    next: {
+      balance: bal + amt,
+      totalEarned: earned + amt,
+      totalSpent: spent,
+      totalRefunded: refunded,
+    },
+  };
+}
+
+export function allocateDiamondDebit(
+  current: Partial<DiamondWalletState> | null | undefined,
+  feeDiamonds: number
+): { ok: true; next: DiamondWalletState; debited: number } | { ok: false; status: number; message: string } {
+  const fee = Math.floor(Number(feeDiamonds));
+  if (!Number.isFinite(Number(feeDiamonds)) || fee <= 0 || fee > 100_000) {
+    return { ok: false, status: 400, message: "Task creation Diamond fee must be a positive integer." };
+  }
+  const bal = Math.max(0, Math.floor(Number(current?.balance ?? 0)));
+  const earned = Math.max(0, Math.floor(Number(current?.totalEarned ?? 0)));
+  const spent = Math.max(0, Math.floor(Number(current?.totalSpent ?? 0)));
+  const refunded = Math.max(0, Math.floor(Number(current?.totalRefunded ?? 0)));
+  if (bal < fee) {
+    return {
+      ok: false,
+      status: 400,
+      message: `Insufficient Diamonds. Required: ${fee} Diamonds, available: ${bal} Diamonds.`,
+    };
+  }
+  return {
+    ok: true,
+    debited: fee,
+    next: {
+      balance: bal - fee,
+      totalEarned: earned,
+      totalSpent: spent + fee,
+      totalRefunded: refunded,
+    },
+  };
+}
+
+export function allocateDiamondRefund(
+  current: Partial<DiamondWalletState> | null | undefined,
+  refundDiamonds: number
+): { ok: true; next: DiamondWalletState; refunded: number } | { ok: false; status: number; message: string } {
+  const amt = Math.floor(Number(refundDiamonds));
+  if (!Number.isFinite(Number(refundDiamonds)) || amt <= 0 || amt > 100_000) {
+    return { ok: false, status: 400, message: "Diamond refund amount must be a positive integer." };
+  }
+  const bal = Math.max(0, Math.floor(Number(current?.balance ?? 0)));
+  const earned = Math.max(0, Math.floor(Number(current?.totalEarned ?? 0)));
+  const spent = Math.max(0, Math.floor(Number(current?.totalSpent ?? 0)));
+  const refunded = Math.max(0, Math.floor(Number(current?.totalRefunded ?? 0)));
+  return {
+    ok: true,
+    refunded: amt,
+    next: {
+      balance: bal + amt,
+      totalEarned: earned,
+      totalSpent: Math.max(0, spent - amt),
+      totalRefunded: refunded + amt,
+    },
+  };
+}
+
+export interface UserTaskCreateInput {
+  title?: string;
+  description?: string;
+  instructions?: string;
+  category?: string;
+  rewardBcp?: number;
+  externalUrl?: string;
+  requiresScreenshot?: boolean;
+  requiresText?: boolean;
+  requiresReference?: boolean;
+  requiresUrl?: boolean;
+}
+
+export function validateUserTaskCreatePayload(input: UserTaskCreateInput | null | undefined):
+  | {
+      ok: true;
+      task: {
+        title: string;
+        description: string;
+        instructions: string;
+        category: string;
+        rewardBcp: number;
+        externalUrl: string;
+        requiresScreenshot: boolean;
+        requiresText: boolean;
+        requiresReference: boolean;
+        requiresUrl: boolean;
+      };
+    }
+  | { ok: false; status: number; message: string } {
+  if (!input || typeof input !== "object") {
+    return { ok: false, status: 400, message: "Task payload is required." };
+  }
+  const title = String(input.title ?? "").trim();
+  const description = String(input.description ?? "").trim();
+  const instructions = String(input.instructions ?? "").trim();
+  const category = String(input.category ?? "Social").trim();
+  const externalUrl = String(input.externalUrl ?? "").trim();
+  const rewardBcp = Math.floor(Number(input.rewardBcp ?? 20));
+
+  if (title.length < 2 || title.length > 120) {
+    return { ok: false, status: 400, message: "Task title must be between 2 and 120 characters." };
+  }
+  if (description.length < 2 || description.length > 500) {
+    return { ok: false, status: 400, message: "Task description must be between 2 and 500 characters." };
+  }
+  if (instructions.length < 2 || instructions.length > 1500) {
+    return { ok: false, status: 400, message: "Task instructions must be between 2 and 1500 characters." };
+  }
+  if (category.length < 2 || category.length > 40) {
+    return { ok: false, status: 400, message: "Task category must be between 2 and 40 characters." };
+  }
+  if (!Number.isFinite(Number(input.rewardBcp ?? 20)) || rewardBcp < 1 || rewardBcp > 500) {
+    return { ok: false, status: 400, message: "Task BCP reward must be between 1 and 500." };
+  }
+  if (externalUrl && (!/^https?:\/\/\S+$/i.test(externalUrl) || externalUrl.length > 500)) {
+    return { ok: false, status: 400, message: "External URL must start with http:// or https://." };
+  }
+  return {
+    ok: true,
+    task: {
+      title,
+      description,
+      instructions,
+      category,
+      rewardBcp,
+      externalUrl,
+      requiresScreenshot: Boolean(input.requiresScreenshot),
+      requiresText: input.requiresText !== false,
+      requiresReference: Boolean(input.requiresReference),
+      requiresUrl: Boolean(input.requiresUrl),
+    },
+  };
+}
 

@@ -19,6 +19,8 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Autorenew
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -32,10 +34,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.core.UnifiedAdsManager
+import com.example.core.findActivity
 import com.example.data.model.AdMobSettingsPayload
 import com.example.data.model.AdNetworkType
 import com.example.data.model.MiniGameRule
@@ -112,17 +116,30 @@ fun ElementBlocksScreen(
     var selectedSlot by remember(sessionId) { mutableIntStateOf(0) }
     var hintMsg by remember(sessionId) { mutableStateOf("Pick an element block below, then tap the 8x8 grid!") }
     var showCompletionPopup by remember(sessionId) { mutableStateOf(false) }
+    var rerollUsesLeft by remember(sessionId) { mutableIntStateOf(2) }
+    var isLoadingRerollAd by remember(sessionId) { mutableStateOf(false) }
+    var perkNotice by remember(sessionId) { mutableStateOf<String?>(null) }
+    val context = LocalContext.current
+    val unityRerollAvailable = GameOnlyPerkPolicy.isUnityPerkAvailable(
+        adsGloballyEnabled = adsGloballyEnabled,
+        settings = adMobSettings,
+        placementKey = "games"
+    )
 
     val resetRound: () -> Unit = {
         sessionId = UUID.randomUUID().toString().take(12)
     }
 
-    LaunchedEffect(sessionId) {
+    LaunchedEffect(sessionId, isLoadingRerollAd, showCompletionPopup) {
+        if (isLoadingRerollAd || showCompletionPopup) return@LaunchedEffect
         while (timeLeft > 0) {
             delay(1000L)
+            if (isLoadingRerollAd || showCompletionPopup) break
             timeLeft -= 1
         }
-        showCompletionPopup = true
+        if (timeLeft <= 0 && !isLoadingRerollAd) {
+            showCompletionPopup = true
+        }
     }
 
     Column(
@@ -139,6 +156,7 @@ fun ElementBlocksScreen(
             accentColor = GoldAccent,
             timeLeftSeconds = timeLeft,
             hasTimeLimit = true,
+            isPaused = isLoadingRerollAd,
             scoreText = "Score: $score",
             onExit = onExit
         )
@@ -301,6 +319,45 @@ fun ElementBlocksScreen(
                             }
                         }
                     }
+                }
+            }
+            if (unityRerollAvailable) {
+                Spacer(Modifier.height(12.dp))
+                UnityGamePerkButton(
+                    label = "Unlock Easy Pieces",
+                    usesRemaining = rerollUsesLeft,
+                    isLoading = isLoadingRerollAd,
+                    enabled = timeLeft > 0 && rerollUsesLeft > 0,
+                    accentColor = GoldAccent,
+                    icon = Icons.Filled.Autorenew,
+                    testTag = "element_unity_reroll_button",
+                    onClick = {
+                        perkNotice = null
+                        playUnityGameOnlyPerk(
+                            activity = context.findActivity(),
+                            settings = adMobSettings,
+                            unifiedAdsManager = unifiedAdsManager,
+                            placementTag = "games",
+                            onLoadingChanged = { isLoadingRerollAd = it },
+                            onGranted = {
+                                tray = listOf(ElementShapes[0], ElementShapes[1], ElementShapes[2])
+                                selectedSlot = 0
+                                rerollUsesLeft = (rerollUsesLeft - 1).coerceAtLeast(0)
+                                hintMsg = "Easy tray unlocked! Place Spark or Duo blocks."
+                                perkNotice = "Easy piece tray unlocked (game perk only, no BCP)."
+                            },
+                            onMessage = { perkNotice = it }
+                        )
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                perkNotice?.let { msg ->
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = msg,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
         }

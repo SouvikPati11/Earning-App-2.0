@@ -18,6 +18,9 @@ import com.example.data.model.AuditLog
 import com.example.data.model.BcpWallet
 import com.example.data.model.Campaign
 import com.example.data.model.CmsConfigPayload
+import com.example.data.model.DiamondConfigPayload
+import com.example.data.model.DiamondLedgerEntry
+import com.example.data.model.DiamondWallet
 import com.example.data.model.EarningTask
 import com.example.data.model.GameContestsPayload
 import com.example.data.model.HtmlGameConfig
@@ -111,6 +114,18 @@ class AdminViewModel(
     val wallets: StateFlow<Map<String, BcpWallet>> = repo.observeAllWallets()
         .catch { unwrapFirestoreError(it); emit(emptyMap()) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyMap())
+
+    val diamondWallets: StateFlow<Map<String, DiamondWallet>> = repo.observeAllDiamondWallets()
+        .catch { unwrapFirestoreError(it); emit(emptyMap()) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyMap())
+
+    val diamondLedger: StateFlow<List<DiamondLedgerEntry>> = repo.observeAllDiamondLedger()
+        .catch { unwrapFirestoreError(it); emit(emptyList()) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val diamondConfig: StateFlow<DiamondConfigPayload> = repo.observeDiamondConfig()
+        .catch { unwrapFirestoreError(it); emit(DiamondConfigPayload()) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), DiamondConfigPayload())
 
     val allTransactions: StateFlow<List<WalletTransaction>> = repo.observeAllTransactions()
         .catch { unwrapFirestoreError(it); emit(emptyList()) }
@@ -361,6 +376,13 @@ class AdminViewModel(
             repo.saveAdMobSettings(settings)
                 .onSuccess { _adminEvents.tryEmit("Ad mediation settings saved.") }
                 .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Save failed.") }
+        }
+
+    fun saveDiamondConfig(config: DiamondConfigPayload) =
+        runLockedAction("save_diamond_config") {
+            repo.saveDiamondConfig(config)
+                .onSuccess { _adminEvents.tryEmit("Diamond currency settings saved.") }
+                .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Diamond save failed.") }
         }
 
     fun saveAdMobAppIdConfig(rawAppId: String) =

@@ -58,10 +58,16 @@ data class AdPlacementConfig(
     val network: String = AdNetworkType.ADMOB.name,
     val format: String = AdFormatType.BANNER.name,
     val adUnitId: String = "",
-    val frequencySeconds: Long = 0L
+    val frequencySeconds: Long = 0L,
+    // Empty = follow global network toggles (backward compatible). When non-empty, only listed networks may serve this placement.
+    val enabledNetworks: List<String> = emptyList()
 ) {
     fun networkEnum(): AdNetworkType = safeEnumValueOf(network.trim().uppercase(), AdNetworkType.ADMOB)
     fun formatEnum(): AdFormatType = safeEnumValueOf(format.trim().uppercase(), AdFormatType.BANNER)
+    fun isNetworkEnabledForPlacement(networkType: AdNetworkType): Boolean {
+        if (enabledNetworks.isEmpty()) return true
+        return enabledNetworks.any { it.trim().equals(networkType.name, ignoreCase = true) }
+    }
 }
 
 enum class AdAnalyticsEventType {
@@ -760,7 +766,9 @@ data class AdMobSettingsPayload(
     val admobTestMode: Boolean = false,
     val unityTestMode: Boolean = false,
     val metaTestMode: Boolean = true,
-    val admobCashRewardPolicyApproved: Boolean = false,
+    // AdMob supports cryptographic ECDSA P-256 SSV in the backend, so default true while honoring explicit Admin false.
+    // Unity/Meta default false because backend rejects unverified rewarded claims unless SSV is enabled server-side.
+    val admobCashRewardPolicyApproved: Boolean = true,
     val metaCashRewardPolicyApproved: Boolean = false,
     val unityCashRewardPolicyApproved: Boolean = false,
     val rewardedEnabled: Boolean = true,
@@ -899,7 +907,8 @@ data class AdMobSettingsPayload(
             network = saved.network.ifBlank { base.network },
             format = saved.format.ifBlank { base.format },
             adUnitId = saved.adUnitId.trim(),
-            frequencySeconds = saved.frequencySeconds.coerceAtLeast(0L)
+            frequencySeconds = saved.frequencySeconds.coerceAtLeast(0L),
+            enabledNetworks = saved.enabledNetworks.map { it.trim().uppercase() }.filter { it.isNotBlank() }.distinct()
         )
     }
 

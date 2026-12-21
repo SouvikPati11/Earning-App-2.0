@@ -1,0 +1,365 @@
+name: Production Backend Deploy (Manual Only)
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Choose validation only or which production target to deploy'
+        required: true
+        type: choice
+        default: validate_only
+        options:
+          - validate_only
+          - deploy_all
+          - deploy_rules_only
+          - deploy_worker_only
+      confirm_production:
+        description: 'Type DEPLOY to allow production deployment (keep NO for validate_only)'
+        required: true
+        type: string
+        default: 'NO'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bcp-reward-production-deploy
+  cancel-in-progress: false
+
+jobs:
+  validate_and_test:
+    name: Pre-Deployment Validation & Tests
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: backend/cloudflare-worker/package-lock.json
+
+      - name: Set up JDK 21 (for Firestore Rules Emulator)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Verify Repository Deployment Targets (Fail-Closed Guard)
+        run: |
+          node - <<'JS'
+          const fs = require("node:fs");
+          const assert = require("node:assert/strict");
+
+          const EXPECTED_PROJECT = "lifereset-e709f";
+          const EXPECTED_NUMBER = "182193506454";
+          const EXPECTED_DB = "ai-studio-android-bcparena-88d38fd4-6367-42fe-8cde-0dc154b6ac64";
+          const EXPECTED_WORKER = "bcp-arena-worker";
+          const EXPECTED_ADMIN = "souvikpati22@gmail.com";
+
+          const rc = JSON.parse(fs.readFileSync(".firebaserc", "utf8"));
+          assert.equal(rc?.projects?.default, EXPECTED_PROJECT, ".firebaserc default project mismatch");
+
+          const fb = JSON.parse(fs.readFileSync("firebase.json", "utf8"));
+          assert.ok(Array.isArray(fb.firestore) && fb.firestore.length === 1, "firebase.json must declare exactly one Firestore database");
+          assert.equal(fb.firestore[0].database, EXPECTED_DB, "firebase.json database ID mismatch");
+          assert.equal(fb.firestore[0].rules, "firestore.rules", "firebase.json rules path mismatch");
+
+          const toml = fs.readFileSync("backend/cloudflare-worker/wrangler.toml", "utf8");
+          const readVar = (k) => (toml.match(new RegExp(`^${k}\\s*=\\s*"([^"]*)"`, "m")) || [])[1];
+          assert.equal(readVar("name"), EXPECTED_WORKER, "wrangler.toml worker name mismatch");
+          assert.equal(readVar("FIREBASE_PROJECT_ID"), EXPECTED_PROJECT, "wrangler.toml FIREBASE_PROJECT_ID mismatch");
+          assert.equal(readVar("FIREBASE_PROJECT_NUMBER"), EXPECTED_NUMBER, "wrangler.toml FIREBASE_PROJECT_NUMBER mismatch");
+          assert.equal(readVar("FIRESTORE_DATABASE_ID"), EXPECTED_DB, "wrangler.toml FIRESTORE_DATABASE_ID mismatch");
+          assert.equal(readVar("BOOTSTRAP_ADMIN_EMAIL"), EXPECTED_ADMIN, "wrangler.toml BOOTSTRAP_ADMIN_EMAIL mismatch");
+          assert.equal(readVar("ENFORCE_APP_CHECK"), "false", "ENFORCE_APP_CHECK must remain false");
+
+          const xml = fs.readFileSync("app/src/main/res/values/firebase_applet_config.xml", "utf8");
+          const xmlDb = (xml.match(/name="firestore_database_id"[^>]*>([^<]+)</) || [])[1];
+          assert.equal(xmlDb, EXPECTED_DB, "firebase_applet_config.xml database ID mismatch");
+
+          const gradle = fs.readFileSync("app/build.gradle.kts", "utf8");
+          assert.match(gradle, /applicationId\s*=\s*"com\.aistudio\.bcparena\.qzkmvx"/, "Android applicationId mismatch");
+          assert.match(gradle, /versionCode\s*=\s*3\b/, "Android versionCode mismatch");
+          assert.match(gradle, /versionName\s*=\s*"1\.1\.0"/, "Android versionName mismatch");
+
+          console.log("Verified deployment targets match:");
+          console.log(`  Firebase Project ID: ${EXPECTED_PROJECT}`);
+          console.log(`  Firebase Project Number: ${EXPECTED_NUMBER}`);
+          console.log(`  Firestore Database ID: ${EXPECTED_DB}`);
+          console.log(`  Cloudflare Worker: ${EXPECTED_WORKER}`);
+          console.log("  ENFORCE_APP_CHECK: false");
+          console.log("  Android Release: com.aistudio.bcparena.qzkmvx v1.1.0 (versionCode 3)");
+          JS
+
+      - name: Install Cloudflare Worker Dependencies (lockfile)
+        run: npm --prefix backend/cloudflare-worker ci --no-audit --no-fund
+
+      - name: Run Worker TypeScript Typecheck (tsc --noEmit)
+        run: npm --prefix backend/cloudflare-worker run typecheck
+
+      - name: Run Cloudflare Worker Security & Diamond Tests
+        run: node --test backend/cloudflare-worker/test/security.test.mjs
+
+      - name: Run Firestore Rules Emulator Tests
+        run: |
+          mkdir -p /tmp/rules-test
+          npm --prefix /tmp/rules-test install --no-save --no-audit --no-fund @firebase/rules-unit-testing
+          NODE_PATH=/tmp/rules-test/node_modules npx --yes firebase-tools@15.38.1 emulators:exec --only firestore --project demo-no-project "node --test firestore.test.js"
+
+      - name: Clean Up Ephemeral Emulator Logs
+        if: always()
+        run: rm -f firestore-debug.log firebase-debug.log
+
+  deploy_production:
+    name: Deploy Firestore Rules & Cloudflare Worker
+    needs: validate_and_test
+    if: ${{ inputs.mode != 'validate_only' }}
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: backend/cloudflare-worker/package-lock.json
+
+      - name: Require Explicit Production Confirmation
+        env:
+          CONFIRM_PRODUCTION: ${{ inputs.confirm_production }}
+          DEPLOY_MODE: ${{ inputs.mode }}
+        run: |
+          if [ "$CONFIRM_PRODUCTION" != "DEPLOY" ]; then
+            echo "ERROR: Deployment halted safely. To deploy mode '$DEPLOY_MODE', type exactly DEPLOY in confirm_production." >&2
+            exit 1
+          fi
+          echo "Explicit production confirmation accepted for mode: $DEPLOY_MODE"
+
+      - name: Validate & Deploy Firestore Rules (lifereset-e709f)
+        if: ${{ inputs.mode == 'deploy_all' || inputs.mode == 'deploy_rules_only' }}
+        env:
+          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+        run: |
+          set -euo pipefail
+          if [ -z "${FIREBASE_SERVICE_ACCOUNT_JSON//[$'\t\r\n ']}" ]; then
+            echo "ERROR: GitHub Actions secret 'FIREBASE_SERVICE_ACCOUNT_JSON' is missing or empty." >&2
+            echo "Add a service account JSON with Firebase Rules deploy permission under Settings -> Secrets and variables -> Actions." >&2
+            exit 1
+          fi
+
+          SA_PATH="$RUNNER_TEMP/firebase-sa.json"
+          python3 - "$SA_PATH" <<'PY'
+          import json, os, sys
+          sa_path = sys.argv[1]
+          raw = os.environ["FIREBASE_SERVICE_ACCOUNT_JSON"]
+          try:
+              data = json.loads(raw)
+          except Exception as exc:
+              sys.stderr.write(f"ERROR: FIREBASE_SERVICE_ACCOUNT_JSON is not valid JSON ({type(exc).__name__}).\n")
+              sys.exit(1)
+          for key in ("project_id", "client_email", "private_key"):
+              if not isinstance(data.get(key), str) or not data[key].strip():
+                  sys.stderr.write(f"ERROR: FIREBASE_SERVICE_ACCOUNT_JSON is missing required field '{key}'.\n")
+                  sys.exit(1)
+          if data["project_id"].strip() != "lifereset-e709f":
+              sys.stderr.write(
+                  f"ERROR: Service account project_id '{data['project_id']}' does not match expected 'lifereset-e709f'. Stopping safely.\n"
+              )
+              sys.exit(1)
+          with open(sa_path, "w", encoding="utf-8") as f:
+              json.dump(data, f)
+          os.chmod(sa_path, 0o600)
+          print("Verified service account JSON targets project 'lifereset-e709f' (secret values hidden).")
+          PY
+
+          export GOOGLE_APPLICATION_CREDENTIALS="$SA_PATH"
+          npx --yes firebase-tools@15.38.1 deploy --only firestore:rules --project lifereset-e709f --non-interactive
+          echo "Firestore Rules deployed to project 'lifereset-e709f' (database 'ai-studio-android-bcparena-88d38fd4-6367-42fe-8cde-0dc154b6ac64')."
+
+      - name: Clean Up Temporary Firebase Service Account File
+        if: always()
+        run: rm -f "$RUNNER_TEMP/firebase-sa.json"
+
+      - name: Install Cloudflare Worker Dependencies (lockfile)
+        if: ${{ inputs.mode == 'deploy_all' || inputs.mode == 'deploy_worker_only' }}
+        run: npm --prefix backend/cloudflare-worker ci --no-audit --no-fund
+
+      - name: Check Required Cloudflare Auth & Worker Secret Names (Pre-Deploy)
+        id: pre_cf_check
+        if: ${{ inputs.mode == 'deploy_all' || inputs.mode == 'deploy_worker_only' }}
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          if [ -z "${CLOUDFLARE_API_TOKEN//[$'\t\r\n ']}" ]; then
+            echo "ERROR: GitHub Actions secret 'CLOUDFLARE_API_TOKEN' is missing or empty." >&2
+            exit 1
+          fi
+          if [ -z "${CLOUDFLARE_ACCOUNT_ID//[$'\t\r\n ']}" ]; then
+            echo "ERROR: GitHub Actions secret 'CLOUDFLARE_ACCOUNT_ID' is missing or empty." >&2
+            exit 1
+          fi
+
+          # Check if Worker already exists and inspect secret NAMES ONLY (never values).
+          SECRET_LIST_OUT="$RUNNER_TEMP/cf-secrets.json"
+          if npx --prefix backend/cloudflare-worker wrangler secret list --config backend/cloudflare-worker/wrangler.toml --format json > "$SECRET_LIST_OUT" 2>/tmp/cf-secret-err.log; then
+            echo "worker_existed=true" >> "$GITHUB_OUTPUT"
+            node - "$SECRET_LIST_OUT" <<'JS'
+            const fs = require("node:fs");
+            const list = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+            const names = new Set((Array.isArray(list) ? list : []).map((item) => item?.name).filter(Boolean));
+            const required = ["GOOGLE_CLIENT_EMAIL", "GOOGLE_PRIVATE_KEY"];
+            const optional = ["UNITY_S2S_SECRET", "META_SSV_TOKEN"];
+            console.log("Existing Worker secret names:", [...names].sort().join(", ") || "(none)");
+            const missing = required.filter((k) => !names.has(k));
+            const optPresent = optional.filter((k) => names.has(k));
+            console.log("Optional SSV secret names present:", optPresent.join(", ") || "(none)");
+            if (missing.length > 0) {
+              console.error("ERROR: Missing required Cloudflare Worker secret(s):", missing.join(", "));
+              console.error("Add them in Cloudflare Dashboard -> Workers & Pages -> bcp-arena-worker -> Settings -> Variables and Secrets (Type: Secret).");
+              process.exit(1);
+            }
+            JS
+          else
+            echo "worker_existed=false" >> "$GITHUB_OUTPUT"
+            echo "INFO: Could not list existing secrets yet (Worker may not exist before first deploy). Will re-check immediately after deploy."
+          fi
+          rm -f "$SECRET_LIST_OUT" /tmp/cf-secret-err.log
+
+      - name: Deploy Cloudflare Worker (bcp-arena-worker)
+        id: deploy_worker
+        if: ${{ inputs.mode == 'deploy_all' || inputs.mode == 'deploy_worker_only' }}
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          LOG_FILE="$RUNNER_TEMP/wrangler-deploy.log"
+          npx --prefix backend/cloudflare-worker wrangler deploy --config backend/cloudflare-worker/wrangler.toml 2>&1 | tee "$LOG_FILE"
+
+          WORKER_URL="$(grep -Eo 'https://[a-zA-Z0-9._-]+(\.[a-zA-Z0-9._-]+)*\.workers\.dev' "$LOG_FILE" | tail -n 1 || true)"
+          if [ -z "$WORKER_URL" ]; then
+            WORKER_URL="$(grep -Eo 'https://[a-zA-Z0-9._-]+\.[a-zA-Z]{2,}' "$LOG_FILE" | grep -v 'developers\.cloudflare\.com\|dash\.cloudflare\.com\|npmjs\.com' | tail -n 1 || true)"
+          fi
+          rm -f "$LOG_FILE"
+
+          if [ -n "$WORKER_URL" ]; then
+            echo "worker_url=$WORKER_URL" >> "$GITHUB_OUTPUT"
+            echo "Detected deployed Worker URL: $WORKER_URL"
+          else
+            echo "worker_url=" >> "$GITHUB_OUTPUT"
+            echo "WARNING: Could not parse Worker HTTPS URL automatically from Wrangler output. Copy it from Cloudflare Dashboard -> Workers & Pages -> bcp-arena-worker."
+          fi
+
+      - name: Verify Worker Secret Names (Post-Deploy) & Live Health Checks
+        id: verify_worker
+        if: ${{ inputs.mode == 'deploy_all' || inputs.mode == 'deploy_worker_only' }}
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          WORKER_URL: ${{ steps.deploy_worker.outputs.worker_url }}
+        run: |
+          set -euo pipefail
+          SECRET_LIST_OUT="$RUNNER_TEMP/cf-secrets-post.json"
+          MISSING_SECRETS=""
+          if npx --prefix backend/cloudflare-worker wrangler secret list --config backend/cloudflare-worker/wrangler.toml --format json > "$SECRET_LIST_OUT" 2>/dev/null; then
+            MISSING_SECRETS="$(node - "$SECRET_LIST_OUT" <<'JS'
+            const fs = require("node:fs");
+            const list = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+            const names = new Set((Array.isArray(list) ? list : []).map((item) => item?.name).filter(Boolean));
+            const required = ["GOOGLE_CLIENT_EMAIL", "GOOGLE_PRIVATE_KEY"];
+            const missing = required.filter((k) => !names.has(k));
+            process.stdout.write(missing.join(","));
+            JS
+            )"
+          fi
+          rm -f "$SECRET_LIST_OUT"
+          echo "missing_secrets=$MISSING_SECRETS" >> "$GITHUB_OUTPUT"
+
+          if [ -n "$WORKER_URL" ]; then
+            HEALTH_OK="false"
+            for i in 1 2 3 4 5; do
+              BODY="$(curl -fsS --max-time 10 "${WORKER_URL}/health" 2>/dev/null || true)"
+              if echo "$BODY" | grep -q '"status":"ok"' && echo "$BODY" | grep -q '"service":"bcp-arena-worker"'; then
+                echo "Health check OK (attempt $i): $BODY"
+                HEALTH_OK="true"
+                break
+              fi
+              sleep 3
+            done
+            if [ "$HEALTH_OK" != "true" ]; then
+              echo "ERROR: Worker health check failed at ${WORKER_URL}/health" >&2
+              exit 1
+            fi
+
+            TIME_CODE="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "${WORKER_URL}/api/time")"
+            echo "GET /api/time HTTP status: $TIME_CODE"
+            if [ "$TIME_CODE" != "200" ]; then
+              echo "ERROR: Expected HTTP 200 from /api/time, got $TIME_CODE" >&2
+              exit 1
+            fi
+
+            AUTH_CODE="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 -X POST -H 'Content-Type: application/json' -d '{}' "${WORKER_URL}/api/tasks/create-with-diamond")"
+            echo "Unauthenticated POST /api/tasks/create-with-diamond HTTP status: $AUTH_CODE (expected 401)"
+            if [ "$AUTH_CODE" != "401" ]; then
+              echo "ERROR: Expected fail-closed HTTP 401 for unauthenticated request, got $AUTH_CODE" >&2
+              exit 1
+            fi
+          fi
+
+          if [ -n "$MISSING_SECRETS" ]; then
+            echo "ERROR: Worker deployed, but required secret(s) are still missing: $MISSING_SECRETS" >&2
+            echo "Add them in Cloudflare Dashboard -> Workers & Pages -> bcp-arena-worker -> Settings -> Variables and Secrets (Type: Secret)." >&2
+            exit 1
+          fi
+
+      - name: Write Mobile-Friendly Deployment Summary
+        if: always()
+        env:
+          DEPLOY_MODE: ${{ inputs.mode }}
+          WORKER_URL: ${{ steps.deploy_worker.outputs.worker_url }}
+          MISSING_SECRETS: ${{ steps.verify_worker.outputs.missing_secrets }}
+        run: |
+          {
+            echo "## BCP Reward Production Deployment Summary"
+            echo ""
+            echo "- **Mode:** \`$DEPLOY_MODE\`"
+            echo "- **Firebase Project ID:** \`lifereset-e709f\` (\`182193506454\`)"
+            echo "- **Firestore Database ID:** \`ai-studio-android-bcparena-88d38fd4-6367-42fe-8cde-0dc154b6ac64\`"
+            echo "- **Cloudflare Worker:** \`bcp-arena-worker\` (\`ENFORCE_APP_CHECK = false\`)"
+            if [ -n "$WORKER_URL" ]; then
+              echo "- **Deployed Worker HTTPS URL:** \`$WORKER_URL\`"
+              echo ""
+              echo "### Next Step: Set GitHub Secret \`BACKEND_BASE_URL\`"
+              echo "Open **GitHub -> Settings -> Secrets and variables -> Actions -> BACKEND_BASE_URL** and paste:"
+              echo "\`\`\`"
+              echo "$WORKER_URL"
+              echo "\`\`\`"
+            fi
+            if [ -n "$MISSING_SECRETS" ]; then
+              echo ""
+              echo "### Action Required: Missing Cloudflare Worker Secrets"
+              echo "Add these secrets in **Cloudflare Dashboard -> Workers & Pages -> bcp-arena-worker -> Settings -> Variables and Secrets** (Type: **Secret**):"
+              echo "- \`$MISSING_SECRETS\`"
+            fi
+            echo ""
+            echo "### Post-Deployment Smoke Tests (Check on Android Phone)"
+            echo "1. Open \`<WORKER_URL>/health\` in Chrome and confirm \`\"status\":\"ok\"\`."
+            echo "2. Complete one eligible rewarded ad and verify **both** BCP Points and Diamonds increase independently."
+            echo "3. Create one task using Diamonds and confirm **only** Diamonds are deducted (BCP balance unchanged)."
+            echo "4. Verify a failed task creation refunds the exact Diamond fee once (never double-refunds)."
+            echo "5. Verify existing BCP Wallet balance, transaction history, and withdrawal flow remain unchanged."
+            echo "6. **No Play Store release was published by this workflow.**"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Clean Up Temporary Files
+        if: always()
+        run: rm -f "$RUNNER_TEMP/firebase-sa.json" "$RUNNER_TEMP/wrangler-deploy.log" "$RUNNER_TEMP/cf-secrets.json" "$RUNNER_TEMP/cf-secrets-post.json" /tmp/cf-secret-err.log

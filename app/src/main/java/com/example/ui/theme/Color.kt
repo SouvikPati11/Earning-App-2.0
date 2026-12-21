@@ -78,6 +78,13 @@ val GamePointsSkirt = Color(0xFF0F766E)
 val GamePointsContainerLight = Color(0xFFCCFBF1)
 val GamePointsContainerDark = Color(0xFF134E4A)
 
+// Separate Diamond Utility Currency (Non-Withdrawable • Task Creation Only)
+val DiamondCyan = Color(0xFF06B6D4)
+val DiamondCyanBright = Color(0xFF38BDF8)
+val DiamondSkirt = Color(0xFF0284C7)
+val DiamondContainerLight = Color(0xFFE0F2FE)
+val DiamondContainerDark = Color(0xFF0C4A6E)
+
 // 3D Ludo Tabletop & Dice Tokens
 val LudoBoardFrameTop = Color(0xFF1E293B)
 val LudoBoardFrameBottom = Color(0xFF090F1D)

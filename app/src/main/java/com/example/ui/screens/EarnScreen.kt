@@ -97,6 +97,7 @@ import com.example.data.model.Campaign
 import com.example.data.model.CheckinConfigPayload
 import com.example.data.model.CmsPageConfig
 import com.example.data.model.DailyCheckinRecord
+import com.example.data.model.DiamondConfigPayload
 import com.example.data.model.RewardConfig
 import com.example.data.model.ScratchConfigPayload
 import com.example.data.model.ScratchSession
@@ -188,6 +189,7 @@ fun EarnScreen(
     adRewards: List<AdRewardRecord>,
     campaigns: List<Campaign>,
     adMobSettings: AdMobSettingsPayload,
+    diamondConfig: DiamondConfigPayload = DiamondConfigPayload(),
     unifiedAdsManager: UnifiedAdsManager,
     scratchConfig: ScratchConfigPayload,
     spinSegments: List<SpinSegment>,
@@ -196,11 +198,11 @@ fun EarnScreen(
     userRemoveAdsUnlocked: Boolean = false,
     soundEnabled: Boolean,
     hapticsEnabled: Boolean,
-    onClaimCheckin: (verifiedAdClaimId: String?) -> Unit,
+    onClaimCheckin: (verifiedAdClaimId: String?, adNetwork: AdNetworkType) -> Unit,
     onPreviewScratchReward: () -> Long = { rewardConfigs["scratch_card"]?.baseRewardBcp ?: 10L },
     onPreviewSpinOutcome: () -> Pair<Int, Long> = { 0 to 10L },
-    onPlayScratch: (verifiedAdClaimId: String?, clientRoundId: String?, fixedRewardBcp: Long?, (Result<ScratchSession>) -> Unit) -> Unit,
-    onPlaySpin: (verifiedAdClaimId: String?, preferredSegmentIndex: Int?, clientRoundId: String?, fixedRewardBcp: Long?, (Result<SpinSession>) -> Unit) -> Unit,
+    onPlayScratch: (verifiedAdClaimId: String?, clientRoundId: String?, fixedRewardBcp: Long?, adNetwork: AdNetworkType, (Result<ScratchSession>) -> Unit) -> Unit,
+    onPlaySpin: (verifiedAdClaimId: String?, preferredSegmentIndex: Int?, clientRoundId: String?, fixedRewardBcp: Long?, adNetwork: AdNetworkType, (Result<SpinSession>) -> Unit) -> Unit,
     onAdRewardEarned: (AdNetworkType, String, String) -> Unit,
     onAdDismissedWithoutReward: () -> Unit,
     onAdFailedToShow: (String) -> Unit,
@@ -236,6 +238,8 @@ fun EarnScreen(
         adMobSettings.metaTestMode,
         adMobSettings.metaPlacementRewarded,
         adMobSettings.metaCashRewardPolicyApproved,
+        adMobSettings.fallbackEnabled,
+        adMobSettings.placementConfigs[rewardedPlacementKey],
         rewardedPlacementKey
     ) {
         if (adMobSettings.adsEnabled && adState !is AdLoadState.Ready && adState !is AdLoadState.Loading) {
@@ -276,10 +280,10 @@ fun EarnScreen(
         placementKey: String,
         cashRewardPlacement: Boolean,
         onAbortedOrFailed: () -> Unit,
-        onUnlocked: (String?) -> Unit
+        onUnlocked: (String?, AdNetworkType) -> Unit
     ) -> Unit = { requireAd, placementKey, cashRewardPlacement, onAbortedOrFailed, onUnlocked ->
         if (!requireAd) {
-            onUnlocked(null)
+            onUnlocked(null, AdNetworkType.ADMOB)
         } else if (activity == null) {
             onShowMessage("Screen not ready to show ad.")
             onAbortedOrFailed()
@@ -290,8 +294,8 @@ fun EarnScreen(
                 settings = adMobSettings,
                 placementTag = placementKey,
                 isCashRewardPlacement = cashRewardPlacement,
-                onEarnedReward = { _, _, claimId ->
-                    onUnlocked(claimId)
+                onEarnedReward = { network, _, claimId ->
+                    onUnlocked(claimId, network)
                 },
                 onDismissedWithoutReward = {
                     onAdDismissedWithoutReward()
@@ -352,10 +356,10 @@ fun EarnScreen(
                     checkins = checkins,
                     onReloadAd = { unifiedAdsManager.loadRewardedAd(adMobSettings, forceReload = false, placementTag = AdPlacementKeys.WATCH_AD) },
                     onClaimCheckin = {
-                        runWithOptionalAdGate(requireAd, AdPlacementKeys.WATCH_AD, true, {}) { claimId ->
+                        runWithOptionalAdGate(requireAd, AdPlacementKeys.WATCH_AD, true, {}) { claimId, net ->
                             ArenaFeedback.playTone(context, soundEnabled, ArenaFeedback.CueType.REWARD)
                             ArenaFeedback.vibrate(context, hapticsEnabled)
-                            onClaimCheckin(claimId)
+                            onClaimCheckin(claimId, net)
                         }
                     }
                 )
@@ -373,6 +377,7 @@ fun EarnScreen(
                     cooldownSecondsRemaining = scratchCooldownSec,
                     adCooldownConfig = adCooldownConfig,
                     config = cfg,
+                    diamondReward = diamondConfig.rewardFor("scratch_card"),
                     sessions = scratchSessions,
                     onPreviewRewardBcp = onPreviewScratchReward,
                     onReloadAd = { unifiedAdsManager.loadRewardedAd(adMobSettings, forceReload = false, placementTag = "scratch") },
@@ -392,8 +397,8 @@ fun EarnScreen(
                                 "scratch",
                                 true,
                                 { onAdAborted("Ad skipped or failed — 0 BCP awarded. Watch full ad to claim.") }
-                            ) { claimId ->
-                                onPlayScratch(claimId, roundId, fixedBcp) { res ->
+                            ) { claimId, net ->
+                                onPlayScratch(claimId, roundId, fixedBcp, net) { res ->
                                     res.onSuccess {
                                         ArenaFeedback.playTone(context, soundEnabled, ArenaFeedback.CueType.REWARD)
                                         ArenaFeedback.vibrate(context, hapticsEnabled)
@@ -418,6 +423,7 @@ fun EarnScreen(
                     cooldownSecondsRemaining = spinCooldownSec,
                     adCooldownConfig = adCooldownConfig,
                     config = cfg,
+                    diamondReward = diamondConfig.rewardFor("spin_wheel"),
                     segments = spinSegments,
                     sessions = spinSessions,
                     onPreviewSpinOutcome = onPreviewSpinOutcome,
@@ -438,8 +444,8 @@ fun EarnScreen(
                                 "spin",
                                 true,
                                 { onAdAborted("Ad skipped or failed — 0 BCP awarded. Watch full ad to claim.") }
-                            ) { claimId ->
-                                onPlaySpin(claimId, chosenSegIndex, roundId, fixedBcp) { res ->
+                            ) { claimId, net ->
+                                onPlaySpin(claimId, chosenSegIndex, roundId, fixedBcp, net) { res ->
                                     res.onSuccess {
                                         ArenaFeedback.playTone(context, soundEnabled, ArenaFeedback.CueType.REWARD)
                                         ArenaFeedback.vibrate(context, hapticsEnabled)
@@ -463,6 +469,7 @@ fun EarnScreen(
                     adShowPhase = adShowPhase,
                     adVerificationState = adVerificationState,
                     cooldownSecondsRemaining = watchCooldownSec,
+                    diamondReward = diamondConfig.rewardFor("watch_ad"),
                     adRewards = adRewards,
                     onLoadAd = {
                         onResetAdVerification()
@@ -760,6 +767,7 @@ private fun ScratchCardModule(
     cooldownSecondsRemaining: Long,
     adCooldownConfig: AdCooldownConfigPayload,
     config: RewardConfig?,
+    diamondReward: Long = 0L,
     sessions: List<ScratchSession>,
     onPreviewRewardBcp: () -> Long,
     onReloadAd: () -> Unit,
@@ -1157,6 +1165,7 @@ private fun ScratchCardModule(
             title = if (alreadyClaimed) "Reward Credited!" else "You Won!",
             subtitle = "Scratch Card",
             rewardBcp = claimedAmount ?: pendingRewardBcp,
+            rewardDiamonds = diamondReward,
             availableBalanceBcp = availableBalanceBcp,
             description = if (alreadyClaimed) {
                 "+${claimedAmount ?: pendingRewardBcp} BCP has been added to your BCP Wallet."
@@ -1211,6 +1220,7 @@ private fun SpinWheelModule(
     cooldownSecondsRemaining: Long,
     adCooldownConfig: AdCooldownConfigPayload,
     config: RewardConfig?,
+    diamondReward: Long = 0L,
     segments: List<SpinSegment>,
     sessions: List<SpinSession>,
     onPreviewSpinOutcome: () -> Pair<Int, Long>,
@@ -1547,6 +1557,7 @@ private fun SpinWheelModule(
             title = if (alreadyClaimed) "Reward Credited!" else "You Won!",
             subtitle = segments.getOrNull(pendingSpinSegmentIdx)?.label ?: "Spin Wheel",
             rewardBcp = pendingWonBcp,
+            rewardDiamonds = diamondReward,
             availableBalanceBcp = availableBalanceBcp,
             description = if (alreadyClaimed) {
                 "+$pendingWonBcp BCP has been added to your BCP Wallet."
@@ -1603,6 +1614,7 @@ private fun WatchAdModule(
     adShowPhase: AdShowPhase,
     adVerificationState: AdRewardVerificationState,
     cooldownSecondsRemaining: Long,
+    diamondReward: Long = 0L,
     adRewards: List<AdRewardRecord>,
     onLoadAd: () -> Unit,
     onWatchAd: () -> Unit,
@@ -1751,6 +1763,40 @@ private fun WatchAdModule(
                     }
                 }
             }
+            is AdRewardVerificationState.Pending -> {
+                Surface(
+                    color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.65f),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth().testTag("ad_pending_banner")
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "Verification Pending (${adVerificationState.adNetwork.name})",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onTertiaryContainer
+                            )
+                        }
+                        Text(
+                            text = adVerificationState.reason,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer
+                        )
+                        Arena3dSecondaryButton(
+                            text = "Check Status",
+                            icon = Icons.Filled.Refresh,
+                            onClick = onRetryVerification,
+                            accentColor = GoldDeepLight,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("check_pending_ad_button")
+                        )
+                    }
+                }
+            }
             is AdRewardVerificationState.Failed -> {
                 Surface(
                     color = MaterialTheme.colorScheme.errorContainer,
@@ -1839,8 +1885,10 @@ private fun WatchAdModule(
 
     if (showWatchAdPopup) {
         val popupCredited = popupWatchTriggered && adVerificationState is AdRewardVerificationState.Credited
+        val popupPending = popupWatchTriggered && adVerificationState is AdRewardVerificationState.Pending
         val popupNotice = if (popupWatchTriggered) {
             when (adVerificationState) {
+                is AdRewardVerificationState.Pending -> "Verification pending (${adVerificationState.adNetwork.name}): ${adVerificationState.reason}"
                 is AdRewardVerificationState.Incomplete -> adVerificationState.reason
                 is AdRewardVerificationState.Failed -> adVerificationState.reason
                 else -> null
@@ -1856,27 +1904,33 @@ private fun WatchAdModule(
         val adPlaying = adShowPhase is AdShowPhase.Playing || adShowPhase is AdShowPhase.Loading
 
         RewardedAdClaimDialog(
-            title = if (popupCredited) "Reward Credited!" else "Watch Rewarded Ad",
+            title = when {
+                popupCredited -> "Reward Credited!"
+                popupPending -> "Verification Pending"
+                else -> "Watch Rewarded Ad"
+            },
             subtitle = "Daily Watch Ad • $todayCount/${adMobSettings.dailyAdLimit}",
             rewardBcp = popupReward,
+            rewardDiamonds = diamondReward,
             availableBalanceBcp = availableBalanceBcp,
-            description = if (popupCredited) {
-                "+$popupReward BCP has been verified and credited to your wallet."
-            } else {
-                "Watch the full video ad to earn +$nextTierReward BCP instantly. Closing early awards 0 BCP."
+            description = when {
+                popupCredited -> "+$popupReward BCP has been verified and credited to your wallet."
+                popupPending -> "Waiting for server-side verification before crediting BCP Points. You can check status shortly."
+                else -> "Watch the full video ad to earn +$nextTierReward BCP instantly. Closing early awards 0 BCP."
             },
             icon = if (popupCredited) Icons.Filled.CheckCircle else Icons.Filled.OndemandVideo,
             accentColor = if (popupCredited) EmeraldPrimary else GoldDeepLight,
             primaryButtonText = when {
                 popupCredited -> "Done"
+                popupPending -> "Check Status"
                 isVerifying -> "Verifying Reward..."
                 adPlaying -> "Showing Ad..."
                 adState is AdLoadState.Loading -> "Loading Ad..."
                 else -> "Watch Ad (+$nextTierReward BCP)"
             },
             primaryButtonTag = "watch_ad_popup_confirm_button",
-            primaryButtonEnabled = if (popupCredited) true else (adsEnabled && !inCooldown && !isVerifying && !adPlaying && adState !is AdLoadState.Loading),
-            primaryButtonLoading = !popupCredited && (isVerifying || adPlaying || adState is AdLoadState.Loading),
+            primaryButtonEnabled = if (popupCredited || popupPending) true else (adsEnabled && !inCooldown && !isVerifying && !adPlaying && adState !is AdLoadState.Loading),
+            primaryButtonLoading = !popupCredited && !popupPending && (isVerifying || adPlaying || adState is AdLoadState.Loading),
             primaryButtonColor = if (popupCredited) EmeraldPrimary else GoldDeepLight,
             primaryButtonSkirt = if (popupCredited) EmeraldSkirt else GoldSkirt,
             primaryButtonIcon = if (popupCredited) Icons.Filled.CheckCircle else Icons.Filled.OndemandVideo,
@@ -1895,6 +1949,7 @@ private fun WatchAdModule(
                         showWatchAdPopup = false
                         popupWatchTriggered = false
                     }
+                    popupPending -> onRetryVerification()
                     adState !is AdLoadState.Ready -> onLoadAd()
                     else -> {
                         popupWatchTriggered = true

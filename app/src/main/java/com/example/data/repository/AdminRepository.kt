@@ -22,6 +22,9 @@ import com.example.data.model.BcpWallet
 import com.example.data.model.Campaign
 import com.example.data.model.CheckinConfigPayload
 import com.example.data.model.CmsConfigPayload
+import com.example.data.model.DiamondConfigPayload
+import com.example.data.model.DiamondLedgerEntry
+import com.example.data.model.DiamondWallet
 import com.example.data.model.EarningTask
 import com.example.data.model.GameContestsPayload
 import com.example.data.model.LudoRoom
@@ -2005,5 +2008,41 @@ class AdminRepository(
             handleFirestoreError(e, OperationType.DELETE, ref.path)
             Result.failure(e)
         }
+    }
+
+    fun observeAllDiamondWallets(): Flow<Map<String, DiamondWallet>> =
+        db.collection("diamond_wallets").snapshots().map { snap ->
+            snap.toObjects(DiamondWallet::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                .associateBy { it.userId.ifBlank { it.id } }
+        }
+
+    fun observeAllDiamondLedger(): Flow<List<DiamondLedgerEntry>> =
+        db.collection("diamond_ledger").snapshots().map { snap ->
+            snap.toObjects(DiamondLedgerEntry::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                .sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+        }
+
+    fun observeDiamondConfig(): Flow<DiamondConfigPayload> =
+        db.collection("app_settings").document("diamond_config").snapshots().map { snap ->
+            val setting = snap.toObject(AppSetting::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            if (setting != null && setting.payloadJson.isNotBlank()) {
+                try {
+                    json.decodeFromString<DiamondConfigPayload>(setting.payloadJson).normalized()
+                } catch (_: Exception) {
+                    DiamondConfigPayload()
+                }
+            } else DiamondConfigPayload()
+        }
+
+    suspend fun saveDiamondConfig(config: DiamondConfigPayload): Result<Unit> {
+        val normalized = config.normalized()
+        if (normalized.taskCreationFeeDiamonds !in 1L..100_000L) {
+            return Result.failure(IllegalArgumentException("Task creation fee must be between 1 and 100,000 Diamonds."))
+        }
+        return saveSetting(
+            "diamond_config",
+            json.encodeToString(normalized),
+            "Updated Diamond config (enabled=${normalized.enabled}, taskFee=${normalized.taskCreationFeeDiamonds})"
+        )
     }
 }

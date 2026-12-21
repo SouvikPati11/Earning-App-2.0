@@ -13,6 +13,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AddAlarm
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -31,10 +33,12 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.core.UnifiedAdsManager
+import com.example.core.findActivity
 import com.example.data.model.AdMobSettingsPayload
 import com.example.data.model.AdNetworkType
 import com.example.data.model.MiniGameRule
@@ -74,24 +78,37 @@ fun ArcheryWorldTourScreen(
     var lastHitLabel by remember(sessionId) { mutableStateOf("Tap target to shoot arrows!") }
     var arrowHits by remember(sessionId) { mutableStateOf(emptyList<ArrowHitMark>()) }
     var showCompletionPopup by remember(sessionId) { mutableStateOf(false) }
+    var continueUsesLeft by remember(sessionId) { mutableIntStateOf(1) }
+    var isLoadingContinueAd by remember(sessionId) { mutableStateOf(false) }
+    var perkNotice by remember(sessionId) { mutableStateOf<String?>(null) }
+    val context = LocalContext.current
+    val unityContinueAvailable = GameOnlyPerkPolicy.isUnityPerkAvailable(
+        adsGloballyEnabled = adsGloballyEnabled,
+        settings = adMobSettings,
+        placementKey = "games"
+    )
 
     val resetRound: () -> Unit = {
         sessionId = UUID.randomUUID().toString().take(12)
     }
 
-    LaunchedEffect(sessionId) {
+    LaunchedEffect(sessionId, isLoadingContinueAd, showCompletionPopup) {
+        if (isLoadingContinueAd || showCompletionPopup) return@LaunchedEffect
         while (timeLeft > 0) {
             delay(1000L)
+            if (isLoadingContinueAd || showCompletionPopup) break
             timeLeft -= 1
             if (timeLeft % 5 == 0 && timeLeft > 0) {
                 windX = (Random.nextFloat() - 0.5f) * 0.08f
             }
         }
-        showCompletionPopup = true
+        if (timeLeft <= 0 && !isLoadingContinueAd) {
+            showCompletionPopup = true
+        }
     }
 
-    LaunchedEffect(sessionId, timeLeft > 0) {
-        while (timeLeft > 0) {
+    LaunchedEffect(sessionId, timeLeft > 0, isLoadingContinueAd) {
+        while (timeLeft > 0 && !isLoadingContinueAd) {
             targetPhase += 0.055f
             delay(16L)
         }
@@ -112,6 +129,7 @@ fun ArcheryWorldTourScreen(
             accentColor = EmeraldPrimary,
             timeLeftSeconds = timeLeft,
             hasTimeLimit = true,
+            isPaused = isLoadingContinueAd,
             scoreText = "Score: $score",
             onExit = onExit
         )
@@ -243,6 +261,45 @@ fun ArcheryWorldTourScreen(
                             center = Offset(ax, ay)
                         )
                     }
+                }
+            }
+            if (unityContinueAvailable) {
+                Spacer(Modifier.height(10.dp))
+                UnityGamePerkButton(
+                    label = "+15s Continue & Calm Wind",
+                    usesRemaining = continueUsesLeft,
+                    isLoading = isLoadingContinueAd,
+                    enabled = timeLeft > 0 && continueUsesLeft > 0,
+                    accentColor = EmeraldPrimary,
+                    icon = Icons.Filled.AddAlarm,
+                    testTag = "archery_unity_continue_button",
+                    onClick = {
+                        perkNotice = null
+                        playUnityGameOnlyPerk(
+                            activity = context.findActivity(),
+                            settings = adMobSettings,
+                            unifiedAdsManager = unifiedAdsManager,
+                            placementTag = "games",
+                            onLoadingChanged = { isLoadingContinueAd = it },
+                            onGranted = {
+                                timeLeft = GameOnlyPerkPolicy.applyExtraContinueTime(timeLeft, bonusSeconds = 15)
+                                windX = 0f
+                                continueUsesLeft = (continueUsesLeft - 1).coerceAtLeast(0)
+                                lastHitLabel = "+15s bonus & calm wind unlocked!"
+                                perkNotice = "Continue time added (game perk only, no BCP)."
+                            },
+                            onMessage = { perkNotice = it }
+                        )
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                perkNotice?.let { msg ->
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = msg,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
         }

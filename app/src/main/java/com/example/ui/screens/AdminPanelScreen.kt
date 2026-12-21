@@ -121,6 +121,7 @@ private enum class AdminTab(val label: String, val icon: ImageVector) {
     USERS("Users & Ledger", Icons.Filled.People),
     TASKS("Tasks", Icons.Filled.AssignmentTurnedIn),
     REWARDS("Rewards & Ref", Icons.Filled.CardGiftcard),
+    DIAMONDS("Diamonds", Icons.Filled.AutoAwesome),
     ADS("Ads & Limits", Icons.Filled.PlayCircle),
     AD_ANALYTICS("Ad Analytics", Icons.Filled.Analytics),
     CONTESTS("Games & Quiz", Icons.Filled.EmojiEvents),
@@ -136,6 +137,8 @@ fun AdminPanelScreen(
     rewardConfigs: Map<String, RewardConfig>,
     withdrawalSettings: WithdrawalSettingsPayload,
     unifiedAdsManager: UnifiedAdsManager? = null,
+    unityS2sVerified: Boolean = false,
+    metaSsvVerified: Boolean = false,
     onBack: () -> Unit
 ) {
     BackHandler { onBack() }
@@ -152,6 +155,9 @@ fun AdminPanelScreen(
 
     val users by adminViewModel.users.collectAsState()
     val wallets by adminViewModel.wallets.collectAsState()
+    val diamondWallets by adminViewModel.diamondWallets.collectAsState()
+    val diamondLedger by adminViewModel.diamondLedger.collectAsState()
+    val diamondConfig by adminViewModel.diamondConfig.collectAsState()
     val allTransactions by adminViewModel.allTransactions.collectAsState()
     val allAdClaims by adminViewModel.allAdClaims.collectAsState()
     val recentTransactions by adminViewModel.recentTransactions.collectAsState()
@@ -981,6 +987,8 @@ fun AdminPanelScreen(
                         networkHealth = networkHealth,
                         networkStatus = networkStatus,
                         diagnostics = adDiagnostics,
+                        unityS2sVerified = unityS2sVerified,
+                        metaSsvVerified = metaSsvVerified,
                         inFlightActions = inFlightActions,
                         onSaveAdMob = { adminViewModel.saveAdMobSettings(it) },
                         onSaveAdMobAppId = { adminViewModel.saveAdMobAppIdConfig(it) },
@@ -1191,6 +1199,19 @@ fun AdminPanelScreen(
                             )
                         }
                     }
+                }
+            }
+
+            AdminTab.DIAMONDS -> {
+                item {
+                    AdminDiamondSection(
+                        config = diamondConfig,
+                        diamondWallets = diamondWallets,
+                        diamondLedger = diamondLedger,
+                        users = users,
+                        isSaving = "save_diamond_config" in inFlightActions,
+                        onSaveConfig = { adminViewModel.saveDiamondConfig(it) }
+                    )
                 }
             }
 

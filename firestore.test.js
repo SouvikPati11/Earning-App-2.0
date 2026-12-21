@@ -2698,4 +2698,185 @@ test("v1.1.0 Final hardening: removeAdsUnlocked self-grant and paid Ludo room ta
   );
 });
 
+test("Diamond wallet & ledger: client writes denied, owner reads work, cross-user denied, admin access works, diamond_config & Diamond tasks enforced", async () => {
+  const unauth = testEnv.unauthenticatedContext().firestore();
+  const alice = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bob = testEnv.authenticatedContext(BOB_UID).firestore();
+  const admin = testEnv.authenticatedContext(ADMIN_UID, {
+    email: ADMIN_EMAIL,
+    email_verified: true,
+  }).firestore();
+  const ts = pastDate(5000);
+
+  // Seed Diamond wallet, ledger, config, and Diamond-created task as trusted backend Worker
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("diamond_wallets").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      balance: 100,
+      totalEarned: 150,
+      totalSpent: 50,
+      totalRefunded: 0,
+      updatedAt: ts,
+    });
+    await db.collection("diamond_wallets").doc(BOB_UID).set({
+      userId: BOB_UID,
+      balance: 20,
+      totalEarned: 20,
+      totalSpent: 0,
+      totalRefunded: 0,
+      updatedAt: ts,
+    });
+    await db.collection("diamond_ledger").doc("dia_cr_alice_1").set({
+      transactionId: "dia_cr_alice_1",
+      userId: ALICE_UID,
+      type: "CREDIT",
+      amount: 10,
+      source: "WATCH_AD",
+      referenceId: "ref_1",
+      description: "Watch Ad Diamond bonus",
+      status: "COMPLETED",
+      balanceAfter: 100,
+      createdAt: ts,
+    });
+    await db.collection("diamond_ledger").doc("dia_cr_bob_1").set({
+      transactionId: "dia_cr_bob_1",
+      userId: BOB_UID,
+      type: "CREDIT",
+      amount: 20,
+      source: "DAILY_CHECKIN_AD",
+      referenceId: "ref_2",
+      description: "Daily check-in Diamond bonus",
+      status: "COMPLETED",
+      balanceAfter: 20,
+      createdAt: ts,
+    });
+    await db.collection("tasks").doc("utask_dia_1").set({
+      title: "Diamond Funded Task",
+      description: "Community follow task paid with Diamonds.",
+      instructions: "Open channel and submit handle.",
+      category: "Social",
+      rewardBcp: 25,
+      externalUrl: "https://example.com/channel",
+      requiresScreenshot: false,
+      requiresText: true,
+      requiresReference: false,
+      requiresUrl: false,
+      withdrawableEligible: false,
+      verificationMode: "MANUAL",
+      active: true,
+      paidWithDiamonds: true,
+      createdByUserId: ALICE_UID,
+      diamondFeePaid: 50,
+      createdAt: ts,
+      updatedAt: ts,
+    });
+  });
+
+  // 1. Unauthenticated reads/writes strictly denied
+  await assertFails(unauth.collection("diamond_wallets").doc(ALICE_UID).get());
+  await assertFails(unauth.collection("diamond_wallets").get());
+  await assertFails(unauth.collection("diamond_ledger").doc("dia_cr_alice_1").get());
+  await assertFails(unauth.collection("diamond_ledger").get());
+  await assertFails(
+    unauth.collection("diamond_wallets").doc(ALICE_UID).set({ userId: ALICE_UID, balance: 999 })
+  );
+
+  // 2. Client writes (create/update/delete) strictly denied for users AND admins on diamond_wallets / diamond_ledger
+  await assertFails(
+    alice.collection("diamond_wallets").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      balance: 9999,
+      totalEarned: 9999,
+      totalSpent: 0,
+      totalRefunded: 0,
+      updatedAt: pastDate(1000),
+    })
+  );
+  await assertFails(
+    alice.collection("diamond_wallets").doc(ALICE_UID).update({ balance: 500 })
+  );
+  await assertFails(alice.collection("diamond_wallets").doc(ALICE_UID).delete());
+  await assertFails(
+    admin.collection("diamond_wallets").doc(ALICE_UID).update({ balance: 500 })
+  );
+  await assertFails(
+    alice.collection("diamond_ledger").doc("dia_cr_forged").set({
+      transactionId: "dia_cr_forged",
+      userId: ALICE_UID,
+      type: "CREDIT",
+      amount: 500,
+      source: "FORGED",
+      status: "COMPLETED",
+      balanceAfter: 600,
+      createdAt: pastDate(1000),
+    })
+  );
+  await assertFails(
+    alice.collection("diamond_ledger").doc("dia_cr_alice_1").update({ amount: 999 })
+  );
+  await assertFails(
+    alice.collection("diamond_ledger").doc("dia_cr_alice_1").delete()
+  );
+  await assertFails(
+    admin.collection("diamond_ledger").doc("dia_cr_alice_1").delete()
+  );
+
+  // 3. Authorized owner reads work; cross-user & unfiltered list queries denied
+  await assertSucceeds(alice.collection("diamond_wallets").doc(ALICE_UID).get());
+  await assertFails(bob.collection("diamond_wallets").doc(ALICE_UID).get());
+  await assertFails(alice.collection("diamond_wallets").get());
+
+  await assertSucceeds(alice.collection("diamond_ledger").doc("dia_cr_alice_1").get());
+  await assertSucceeds(
+    alice.collection("diamond_ledger").where("userId", "==", ALICE_UID).get()
+  );
+  await assertFails(bob.collection("diamond_ledger").doc("dia_cr_alice_1").get());
+  await assertFails(alice.collection("diamond_ledger").get());
+  await assertFails(
+    alice.collection("diamond_ledger").where("userId", "==", BOB_UID).get()
+  );
+
+  // 4. Admin get & list access works on both diamond_wallets and diamond_ledger
+  await assertSucceeds(admin.collection("diamond_wallets").doc(ALICE_UID).get());
+  await assertSucceeds(admin.collection("diamond_wallets").get());
+  await assertSucceeds(admin.collection("diamond_ledger").doc("dia_cr_bob_1").get());
+  await assertSucceeds(admin.collection("diamond_ledger").get());
+
+  // 5. app_settings/diamond_config: user cannot write; admin writes; user reads
+  await assertFails(
+    alice.collection("app_settings").doc("diamond_config").set({
+      settingKey: "diamond_config",
+      payloadJson: '{"enabled":false}',
+      updatedBy: ALICE_UID,
+      updatedAt: pastDate(1000),
+    })
+  );
+  await assertSucceeds(
+    admin.collection("app_settings").doc("diamond_config").set({
+      settingKey: "diamond_config",
+      payloadJson: '{"enabled":true,"taskCreationFeeDiamonds":50}',
+      updatedBy: ADMIN_UID,
+      updatedAt: pastDate(1000),
+    })
+  );
+  await assertSucceeds(alice.collection("app_settings").doc("diamond_config").get());
+
+  // 6. Diamond-created task with additive fields: user read allowed, user write denied, admin edit allowed
+  await assertSucceeds(alice.collection("tasks").doc("utask_dia_1").get());
+  await assertFails(
+    alice.collection("tasks").doc("utask_dia_1").update({
+      rewardBcp: 500,
+      updatedAt: pastDate(1000),
+    })
+  );
+  await assertSucceeds(
+    admin.collection("tasks").doc("utask_dia_1").update({
+      active: false,
+      updatedAt: pastDate(1000),
+    })
+  );
+});
+
+
 

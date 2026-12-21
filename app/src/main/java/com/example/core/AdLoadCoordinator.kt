@@ -119,7 +119,9 @@ class AdLoadCoordinator(
         minReloadIntervalMs: Long = DEFAULT_MIN_RELOAD_MS,
         staleLoadTimeoutMs: Long = DEFAULT_STALE_LOAD_MS,
         maxAutoRetries: Int = Int.MAX_VALUE,
-        ignoreCooldown: Boolean = false
+        ignoreCooldown: Boolean = false,
+        manualRetryFloorMs: Long = MANUAL_RETRY_FLOOR_MS,
+        respectBackoffOnManualRetry: Boolean = false
     ): LoadGateDecision {
         val now = clockMs()
         val state = states[key] ?: return LoadGateDecision.Allowed
@@ -142,7 +144,7 @@ class AdLoadCoordinator(
             )
         }
 
-        if (!ignoreCooldown && now < state.nextAllowedLoadAtMs) {
+        if ((!ignoreCooldown || respectBackoffOnManualRetry) && now < state.nextAllowedLoadAtMs) {
             return LoadGateDecision.BlockedBackoff(
                 remainingMs = (state.nextAllowedLoadAtMs - now).coerceAtLeast(0L),
                 isRateLimited = false
@@ -156,7 +158,11 @@ class AdLoadCoordinator(
         val effectiveMinInterval = if (state.rateLimited) {
             maxOf(minReloadIntervalMs, META_RATE_LIMIT_BASE_BACKOFF_MS)
         } else if (ignoreCooldown) {
-            minOf(minReloadIntervalMs, MANUAL_RETRY_FLOOR_MS)
+            if (respectBackoffOnManualRetry) {
+                maxOf(minReloadIntervalMs, manualRetryFloorMs)
+            } else {
+                minOf(minReloadIntervalMs, manualRetryFloorMs)
+            }
         } else {
             minReloadIntervalMs
         }

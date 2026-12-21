@@ -10,28 +10,39 @@
 
 import {
   AdMobVerifierKey,
+  DEFAULT_DIAMOND_CONFIG,
   DEFAULT_WITHDRAWAL_RULES,
   DailyCounterState,
+  DiamondConfig,
   SUPPORTED_WITHDRAWAL_METHODS,
-  VERIFIED_TASK_AD_NETWORKS,
+  extractSubmissionIdFromCustomData,
+  isNetworkVerifiedForTaskClaim,
+  parseUnityS2sSid,
   WithdrawalRuleConfig,
   allocateAllBcpWithdrawal,
   allocateBcpDebit,
+  allocateDiamondCredit,
+  allocateDiamondDebit,
+  allocateDiamondRefund,
   buildDataOnlyFcmMessage,
+  buildPendingAdRewardDocKey,
   calculateWithdrawalBreakdown,
   canRestoreQuotaOnCancel,
   computeCheckinStreakAndReward,
   computeUtcDateKey,
   decrementDailyQuotaForCancellation,
   evaluateAndIncrementDailyQuota,
+  evaluatePendingAdRewardTransition,
   evaluateRemainingQuotaCount,
   isBoundSsvSubmissionValid,
   isCorsOriginAllowed,
   isNonWithdrawableSource,
   isSsvTimestampFresh,
   isSupportedWithdrawalMethod,
+  normalizeDiamondConfig,
   requireVerifiedSsvForRewardedAd,
   resolveContestRule,
+  resolveDiamondRewardForPlacement,
   sanitizeKey,
   selectScratchPrize,
   selectWeightedSpinSegment,
@@ -41,7 +52,10 @@ import {
   validateReferralEligibility,
   validateRoomCancelRefund,
   validateRoomJoinEligibility,
+  validateUserTaskCreatePayload,
   verifyAdMobSsvSignature,
+  verifyMetaSsvToken,
+  verifyUnityS2sSignature,
 } from "./security";
 
 export interface Env {
@@ -54,6 +68,16 @@ export interface Env {
   ENFORCE_APP_CHECK?: string;
   ALLOWED_CORS_ORIGINS?: string;
   ALLOW_UNVERIFIED_AD_REWARDS?: string;
+  UNITY_S2S_SECRET?: string;
+  UNITY_S2S_ALGO?: string;
+  META_SSV_TOKEN?: string;
+}
+
+function getSsvAvailability(env: Env): { unityS2sEnabled: boolean; metaSsvEnabled: boolean } {
+  return {
+    unityS2sEnabled: Boolean(env.UNITY_S2S_SECRET?.trim()),
+    metaSsvEnabled: Boolean(env.META_SSV_TOKEN?.trim()),
+  };
 }
 
 interface VerifiedFirebaseUser {
@@ -123,6 +147,14 @@ export default {
       return await handleAdMobSsvCallback(url, env);
     }
 
+    if (request.method === "GET" && url.pathname === "/api/unity/ssv") {
+      return await handleUnityS2sCallback(url, env);
+    }
+
+    if (request.method === "GET" && url.pathname === "/api/meta/ssv") {
+      return await handleMetaSsvCallback(url, env);
+    }
+
     try {
       const user = await verifyFirebaseBearerToken(request, env.FIREBASE_PROJECT_ID);
       await verifyAppCheckIfRequired(request, env);
@@ -131,6 +163,16 @@ export default {
 
       let res: Response;
       switch (`${request.method} ${url.pathname}`) {
+        case "GET /api/ads/verification-status": {
+          const avail = getSsvAvailability(env);
+          res = jsonResponse({
+            success: true,
+            admob: true,
+            unity: avail.unityS2sEnabled,
+            meta: avail.metaSsvEnabled,
+          });
+          break;
+        }
         case "POST /api/rewards/checkin":
           res = await handleDailyCheckin(request, env, accessToken, user);
           break;
@@ -152,11 +194,17 @@ export default {
         case "POST /api/rewards/winner-ad-bonus":
           res = await handleWinnerAdBonus(request, env, accessToken, user);
           break;
+        case "POST /api/rewards/pending/status":
+          res = await handlePendingRewardStatus(request, env, accessToken, user);
+          break;
         case "POST /api/tasks/submit-auto":
           res = await handleAutoTaskSubmit(request, env, accessToken, user);
           break;
         case "POST /api/tasks/claim":
           res = await handleTaskRewardClaim(request, env, accessToken, user);
+          break;
+        case "POST /api/tasks/create-with-diamond":
+          res = await handleCreateTaskWithDiamond(request, env, accessToken, user);
           break;
         case "POST /api/ludo/local-win":
           res = await handleLocalBotWin(request, env, accessToken, user);
@@ -563,7 +611,8 @@ async function resolveAndBuildSsvConsumeWrites(
   rawClaimId: string,
   rawSsvTxId: string,
   nowMs: number,
-  nowIso: string
+  nowIso: string,
+  expectedNetwork: "ADMOB" | "UNITY" | "META" = "ADMOB"
 ): Promise<
   | { ok: true; ssvTxId: string; adClaimDocId: string; writes: Array<Record<string, unknown>> }
   | { ok: false; status: number; code?: string; message: string }
@@ -577,13 +626,13 @@ async function resolveAndBuildSsvConsumeWrites(
         ok: false,
         status: 409,
         code: "SSV_PENDING_OR_MISSING",
-        message: "Ad completion has not been verified by Google yet. Please retry in a few seconds.",
+        message: `Ad completion has not been verified by ${expectedNetwork} yet. Please retry in a few seconds.`,
       };
     }
     ssvTxId = sanitizeKey(readStringField(indexDoc, "transactionId", ""), 120);
   }
   if (!ssvTxId) {
-    return { ok: false, status: 403, message: "Server-verified AdMob SSV proof is required." };
+    return { ok: false, status: 403, message: `Server-verified ${expectedNetwork} SSV proof is required.` };
   }
   const ssvPath = `ssv_verifications/${ssvTxId}`;
   const ssvDoc = await getFirestoreDoc(env, accessToken, ssvPath);
@@ -593,8 +642,9 @@ async function resolveAndBuildSsvConsumeWrites(
   if (!readBoolField(ssvDoc, "verified", false)) {
     return { ok: false, status: 403, message: "SSV record is not cryptographically verified." };
   }
-  if (readStringField(ssvDoc, "adNetwork", "") !== "ADMOB") {
-    return { ok: false, status: 403, message: "SSV record is not from a verified network." };
+  const recordedNetwork = readStringField(ssvDoc, "adNetwork", "");
+  if (recordedNetwork !== expectedNetwork) {
+    return { ok: false, status: 403, message: `SSV record network mismatch (expected ${expectedNetwork}).` };
   }
   if (readStringField(ssvDoc, "userId", "") !== userUid) {
     return { ok: false, status: 403, message: "SSV verification user mismatch." };
@@ -607,43 +657,262 @@ async function resolveAndBuildSsvConsumeWrites(
   if (!receivedAtMs || !isSsvTimestampFresh(receivedAtMs, nowMs)) {
     return { ok: false, status: 403, message: "Ad verification expired. Please watch a new rewarded ad." };
   }
-  const adClaimDocId = sanitizeKey(readStringField(ssvDoc, "customClaimKey", ssvTxId), 120);
+  const recordedClaimKey = sanitizeKey(readStringField(ssvDoc, "customClaimKey", ""), 120);
+  if (safeClaimKey && recordedClaimKey && recordedClaimKey !== safeClaimKey) {
+    return { ok: false, status: 403, message: "SSV verification claim key mismatch." };
+  }
+  const adClaimDocId = recordedClaimKey || sanitizeKey(ssvTxId, 120);
+  const pendingSettleWrite = await buildPendingAdRewardSettleWriteIfExists(
+    env,
+    accessToken,
+    userUid,
+    safeClaimKey || recordedClaimKey,
+    expectedNetwork,
+    ssvTxId,
+    rewardBcp,
+    "",
+    nowMs,
+    nowIso
+  );
+  if (pendingSettleWrite && !pendingSettleWrite.ok) {
+    return { ok: false, status: pendingSettleWrite.status, message: pendingSettleWrite.message };
+  }
   const prefix = docPrefix(env);
+  const writes: Array<Record<string, unknown>> = [
+    {
+      currentDocument: { exists: false },
+      update: {
+        name: `${prefix}/ad_claims/${adClaimDocId}`,
+        fields: {
+          claimId: { stringValue: adClaimDocId },
+          ssvTransactionId: { stringValue: ssvTxId },
+          userId: { stringValue: userUid },
+          adNetwork: { stringValue: expectedNetwork },
+          featureKey: { stringValue: featureKey },
+          rewardBcp: { integerValue: String(rewardBcp) },
+          verifiedByServer: { booleanValue: true },
+          createdAt: { timestampValue: nowIso },
+        },
+      },
+    },
+    {
+      currentDocument: { updateTime: readUpdateTime(ssvDoc) },
+      updateMask: { fieldPaths: ["consumed", "consumedByFeature", "consumedAt"] },
+      update: {
+        name: `${prefix}/${ssvPath}`,
+        fields: {
+          consumed: { booleanValue: true },
+          consumedByFeature: { stringValue: featureKey },
+          consumedAt: { timestampValue: nowIso },
+        },
+      },
+    },
+  ];
+  if (pendingSettleWrite?.ok && pendingSettleWrite.write) {
+    writes.push(pendingSettleWrite.write);
+  }
   return {
     ok: true,
     ssvTxId,
     adClaimDocId,
-    writes: [
-      {
-        currentDocument: { exists: false },
-        update: {
-          name: `${prefix}/ad_claims/${adClaimDocId}`,
-          fields: {
-            claimId: { stringValue: adClaimDocId },
-            ssvTransactionId: { stringValue: ssvTxId },
-            userId: { stringValue: userUid },
-            adNetwork: { stringValue: "ADMOB" },
-            featureKey: { stringValue: featureKey },
-            rewardBcp: { integerValue: String(rewardBcp) },
-            verifiedByServer: { booleanValue: true },
-            createdAt: { timestampValue: nowIso },
-          },
-        },
-      },
-      {
-        currentDocument: { updateTime: readUpdateTime(ssvDoc) },
-        updateMask: { fieldPaths: ["consumed", "consumedByFeature", "consumedAt"] },
-        update: {
-          name: `${prefix}/${ssvPath}`,
-          fields: {
-            consumed: { booleanValue: true },
-            consumedByFeature: { stringValue: featureKey },
-            consumedAt: { timestampValue: nowIso },
-          },
-        },
-      },
-    ],
+    writes,
   };
+}
+
+const PENDING_AD_REWARD_TTL_MS = 24 * 60 * 60 * 1000;
+
+async function buildPendingAdRewardSettleWriteIfExists(
+  env: Env,
+  accessToken: string,
+  userUid: string,
+  rawClaimKey: string,
+  expectedNetwork: "ADMOB" | "UNITY" | "META",
+  ssvTxId: string,
+  rewardBcp: number,
+  creditedTransactionId: string,
+  nowMs: number,
+  nowIso: string
+): Promise<{ ok: true; write: Record<string, unknown> | null } | { ok: false; status: number; message: string }> {
+  const pendingKey = buildPendingAdRewardDocKey(userUid, rawClaimKey);
+  if (!pendingKey) return { ok: true, write: null };
+  const pendingDoc = await getFirestoreDoc(env, accessToken, `pending_ad_rewards/${pendingKey}`);
+  if (!pendingDoc) return { ok: true, write: null };
+
+  const expiresAtStr = readTimestampString(pendingDoc, "expiresAt");
+  const expiresAtMs = expiresAtStr ? Date.parse(expiresAtStr) : 0;
+  const decision = evaluatePendingAdRewardTransition({
+    status: readStringField(pendingDoc, "status", "PENDING"),
+    recordUserId: readStringField(pendingDoc, "userId", ""),
+    requesterUid: userUid,
+    recordNetwork: readStringField(pendingDoc, "adNetwork", ""),
+    expectedNetwork,
+    expiresAtMs,
+    nowMs,
+    ssvArrived: true,
+    ssvVerified: true,
+    ssvFresh: true,
+    ssvConsumed: false,
+    ssvNetwork: expectedNetwork,
+    ssvUserId: userUid,
+  });
+  if (decision.action === "ALREADY_CREDITED") {
+    return { ok: false, status: 409, message: decision.message };
+  }
+  if (decision.action !== "SETTLE_TO_CREDITED") {
+    return { ok: false, status: decision.status, message: decision.message };
+  }
+  const fields: Record<string, unknown> = {
+    status: { stringValue: "CREDITED" },
+    ssvTransactionId: { stringValue: ssvTxId },
+    rewardBcp: { integerValue: String(rewardBcp) },
+    verifiedAt: { timestampValue: nowIso },
+    updatedAt: { timestampValue: nowIso },
+  };
+  const fieldPaths = ["status", "ssvTransactionId", "rewardBcp", "verifiedAt", "updatedAt"];
+  if (creditedTransactionId) {
+    fields.creditedTransactionId = { stringValue: creditedTransactionId };
+    fieldPaths.push("creditedTransactionId");
+  }
+  return {
+    ok: true,
+    write: {
+      currentDocument: { updateTime: readUpdateTime(pendingDoc) },
+      updateMask: { fieldPaths },
+      update: {
+        name: `${docPrefix(env)}/pending_ad_rewards/${pendingKey}`,
+        fields,
+      },
+    },
+  };
+}
+
+async function respondPendingSsv(
+  env: Env,
+  accessToken: string,
+  input: {
+    userUid: string;
+    featureKey: string;
+    adNetwork: "ADMOB" | "UNITY" | "META";
+    claimKey: string;
+    expectedRewardBcp: number;
+    withdrawableEligible: boolean;
+    submissionId?: string;
+    message?: string;
+    nowMs: number;
+    nowIso: string;
+  }
+): Promise<Response> {
+  const safeClaimKey = sanitizeKey(input.claimKey, 120);
+  const pendingKey = buildPendingAdRewardDocKey(input.userUid, safeClaimKey);
+  if (pendingKey) {
+    const expiresIso = new Date(input.nowMs + PENDING_AD_REWARD_TTL_MS).toISOString();
+    const prefix = docPrefix(env);
+    await fetch(`https://firestore.googleapis.com/v1/${prefix}:commit`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        writes: [
+          {
+            currentDocument: { exists: false },
+            update: {
+              name: `${prefix}/pending_ad_rewards/${pendingKey}`,
+              fields: {
+                pendingId: { stringValue: pendingKey },
+                userId: { stringValue: input.userUid },
+                featureKey: { stringValue: sanitizeKey(input.featureKey, 60) },
+                adNetwork: { stringValue: input.adNetwork },
+                claimKey: { stringValue: safeClaimKey },
+                submissionId: { stringValue: sanitizeKey(input.submissionId ?? "", 120) },
+                expectedRewardBcp: { integerValue: String(Math.max(0, Math.floor(input.expectedRewardBcp))) },
+                withdrawableEligible: { booleanValue: Boolean(input.withdrawableEligible) },
+                status: { stringValue: "PENDING" },
+                createdAt: { timestampValue: input.nowIso },
+                expiresAt: { timestampValue: expiresIso },
+                updatedAt: { timestampValue: input.nowIso },
+              },
+            },
+          },
+        ],
+      }),
+    }).catch(() => null); // 409 ALREADY_EXISTS is expected on polling retries
+  }
+
+  return jsonResponse(
+    {
+      success: false,
+      pending: true,
+      status: "PENDING",
+      code: "SSV_PENDING_OR_MISSING",
+      pendingId: pendingKey,
+      adNetwork: input.adNetwork,
+      message:
+        input.message ??
+        `Ad completion received. Waiting for ${input.adNetwork} server verification before crediting BCP Points.`,
+    },
+    202
+  );
+}
+
+async function handlePendingRewardStatus(
+  request: Request,
+  env: Env,
+  accessToken: string,
+  user: VerifiedFirebaseUser
+): Promise<Response> {
+  const body = (await request.json().catch(() => ({}))) as { pendingId?: string; claimId?: string };
+  const pendingKey = sanitizeKey(
+    body.pendingId || buildPendingAdRewardDocKey(user.uid, body.claimId ?? ""),
+    120
+  );
+  if (!pendingKey) {
+    return jsonResponse({ success: false, message: "pendingId or claimId is required." }, 400);
+  }
+  const pendingDoc = await getFirestoreDoc(env, accessToken, `pending_ad_rewards/${pendingKey}`);
+  if (!pendingDoc) {
+    return jsonResponse({ success: false, message: "Pending ad reward not found." }, 404);
+  }
+  if (readStringField(pendingDoc, "userId", "") !== user.uid) {
+    return jsonResponse({ success: false, message: "Cross-user pending reward access is forbidden." }, 403);
+  }
+
+  let status = readStringField(pendingDoc, "status", "PENDING");
+  const expiresAtStr = readTimestampString(pendingDoc, "expiresAt");
+  const expiresAtMs = expiresAtStr ? Date.parse(expiresAtStr) : 0;
+  const nowMs = Date.now();
+  if (status === "PENDING" && expiresAtMs > 0 && nowMs > expiresAtMs) {
+    status = "EXPIRED";
+    const prefix = docPrefix(env);
+    await fetch(`https://firestore.googleapis.com/v1/${prefix}:commit`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        writes: [
+          {
+            currentDocument: { updateTime: readUpdateTime(pendingDoc) },
+            updateMask: { fieldPaths: ["status", "updatedAt"] },
+            update: {
+              name: `${prefix}/pending_ad_rewards/${pendingKey}`,
+              fields: {
+                status: { stringValue: "EXPIRED" },
+                updatedAt: { timestampValue: new Date(nowMs).toISOString() },
+              },
+            },
+          },
+        ],
+      }),
+    }).catch(() => null);
+  }
+
+  return jsonResponse({
+    success: true,
+    pendingId: pendingKey,
+    status,
+    adNetwork: readStringField(pendingDoc, "adNetwork", ""),
+    featureKey: readStringField(pendingDoc, "featureKey", ""),
+    rewardBcp: readIntField(pendingDoc, "rewardBcp", readIntField(pendingDoc, "expectedRewardBcp", 0)),
+    creditedTransactionId: readStringField(pendingDoc, "creditedTransactionId", ""),
+    expiresAt: expiresAtStr,
+  });
 }
 
 function buildSingleUseUserAdClaimWrite(
@@ -799,6 +1068,476 @@ async function commitAtomicCredit(
     throw new Error(`Firestore atomic commit failed (${res.status})`);
   }
   return total;
+}
+
+async function readDiamondConfig(env: Env, accessToken: string): Promise<DiamondConfig> {
+  const doc = await getFirestoreDoc(env, accessToken, "app_settings/diamond_config");
+  const raw = readStringField(doc, "payloadJson", "");
+  if (!raw) return normalizeDiamondConfig(DEFAULT_DIAMOND_CONFIG);
+  try {
+    return normalizeDiamondConfig(JSON.parse(raw) as Partial<DiamondConfig>);
+  } catch {
+    return normalizeDiamondConfig(DEFAULT_DIAMOND_CONFIG);
+  }
+}
+
+async function creditDiamondsAfterBcpCommit(
+  env: Env,
+  accessToken: string,
+  input: {
+    userId: string;
+    placementKey: string;
+    source: string;
+    referenceId: string;
+    idempotencyKey: string;
+    description: string;
+    ssvVerified: boolean;
+    nowIso: string;
+  }
+): Promise<{ rewardDiamonds: number; newDiamondBalance: number }> {
+  if (!input.ssvVerified) {
+    return { rewardDiamonds: 0, newDiamondBalance: 0 };
+  }
+  const safeKey = sanitizeKey(input.idempotencyKey, 120);
+  const ledgerId = `dia_cr_${safeKey}`;
+  const prefix = docPrefix(env);
+  const commitUrl = `https://firestore.googleapis.com/v1/${prefix}:commit`;
+
+  try {
+    const config = await readDiamondConfig(env, accessToken);
+    if (!config.enabled) {
+      return { rewardDiamonds: 0, newDiamondBalance: 0 };
+    }
+    const rewardDiamonds = resolveDiamondRewardForPlacement(config, input.placementKey, input.ssvVerified);
+    if (rewardDiamonds <= 0) {
+      return { rewardDiamonds: 0, newDiamondBalance: 0 };
+    }
+
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const [walletDoc, existingLedger] = await Promise.all([
+        getFirestoreDoc(env, accessToken, `diamond_wallets/${input.userId}`),
+        getFirestoreDoc(env, accessToken, `diamond_ledger/${ledgerId}`),
+      ]);
+      const currentBalance = readIntField(walletDoc, "balance", 0);
+      if (existingLedger) {
+        return {
+          rewardDiamonds: 0,
+          newDiamondBalance: readIntField(existingLedger, "balanceAfter", currentBalance),
+        };
+      }
+      const credit = allocateDiamondCredit(
+        {
+          balance: currentBalance,
+          totalEarned: readIntField(walletDoc, "totalEarned", 0),
+          totalSpent: readIntField(walletDoc, "totalSpent", 0),
+          totalRefunded: readIntField(walletDoc, "totalRefunded", 0),
+        },
+        rewardDiamonds
+      );
+      if (!credit.ok) {
+        return { rewardDiamonds: 0, newDiamondBalance: currentBalance };
+      }
+
+      const res = await fetch(commitUrl, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          writes: [
+            {
+              currentDocument: walletDoc ? { updateTime: readUpdateTime(walletDoc) } : { exists: false },
+              update: {
+                name: `${prefix}/diamond_wallets/${input.userId}`,
+                fields: {
+                  userId: { stringValue: input.userId },
+                  balance: { integerValue: String(credit.next.balance) },
+                  totalEarned: { integerValue: String(credit.next.totalEarned) },
+                  totalSpent: { integerValue: String(credit.next.totalSpent) },
+                  totalRefunded: { integerValue: String(credit.next.totalRefunded) },
+                  updatedAt: { timestampValue: input.nowIso },
+                },
+              },
+            },
+            {
+              currentDocument: { exists: false },
+              update: {
+                name: `${prefix}/diamond_ledger/${ledgerId}`,
+                fields: {
+                  transactionId: { stringValue: ledgerId },
+                  userId: { stringValue: input.userId },
+                  type: { stringValue: "CREDIT" },
+                  amount: { integerValue: String(credit.credited) },
+                  source: { stringValue: input.source },
+                  referenceId: { stringValue: sanitizeKey(input.referenceId, 120) },
+                  description: { stringValue: input.description.slice(0, 240) },
+                  status: { stringValue: "COMPLETED" },
+                  balanceAfter: { integerValue: String(credit.next.balance) },
+                  createdAt: { timestampValue: input.nowIso },
+                },
+              },
+            },
+          ],
+        }),
+      });
+      if (res.ok) {
+        return { rewardDiamonds: credit.credited, newDiamondBalance: credit.next.balance };
+      }
+      const errText = await res.text().catch(() => "");
+      if (res.status === 409 || errText.includes("ALREADY_EXISTS") || errText.includes("FAILED_PRECONDITION")) {
+        // Re-check idempotency ledger on next loop attempt to avoid duplicate credit.
+        continue;
+      }
+      console.error("[diamond-credit-error]", input.placementKey, input.userId, res.status);
+      return { rewardDiamonds: 0, newDiamondBalance: currentBalance };
+    }
+    // Final idempotency check in case a concurrent attempt succeeded.
+    const finalLedger = await getFirestoreDoc(env, accessToken, `diamond_ledger/${ledgerId}`);
+    if (finalLedger) {
+      return { rewardDiamonds: 0, newDiamondBalance: readIntField(finalLedger, "balanceAfter", 0) };
+    }
+  } catch (err) {
+    console.error("[diamond-credit-exception]", input.placementKey, input.userId, err);
+  }
+  return { rewardDiamonds: 0, newDiamondBalance: 0 };
+}
+
+async function refundDiamondTaskCreationOnce(
+  env: Env,
+  accessToken: string,
+  input: {
+    userId: string;
+    fee: number;
+    taskId: string;
+    refundLedgerId: string;
+    description: string;
+    fallbackState: { balance: number; totalEarned: number; totalSpent: number; totalRefunded: number };
+  }
+): Promise<{ refunded: boolean; alreadyRefunded: boolean; balance: number }> {
+  const prefix = docPrefix(env);
+  const commitUrl = `https://firestore.googleapis.com/v1/${prefix}:commit`;
+  const fee = Math.max(0, Math.floor(input.fee));
+  if (fee <= 0) {
+    return { refunded: false, alreadyRefunded: false, balance: input.fallbackState.balance };
+  }
+
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const [latestWallet, existingRefund] = await Promise.all([
+        getFirestoreDoc(env, accessToken, `diamond_wallets/${input.userId}`),
+        getFirestoreDoc(env, accessToken, `diamond_ledger/${input.refundLedgerId}`),
+      ]);
+      const currentBalance = readIntField(latestWallet, "balance", input.fallbackState.balance);
+      if (existingRefund) {
+        return {
+          refunded: true,
+          alreadyRefunded: true,
+          balance: readIntField(existingRefund, "balanceAfter", currentBalance),
+        };
+      }
+      const refund = allocateDiamondRefund(
+        {
+          balance: currentBalance,
+          totalEarned: readIntField(latestWallet, "totalEarned", input.fallbackState.totalEarned),
+          totalSpent: readIntField(latestWallet, "totalSpent", input.fallbackState.totalSpent),
+          totalRefunded: readIntField(latestWallet, "totalRefunded", input.fallbackState.totalRefunded),
+        },
+        fee
+      );
+      if (!refund.ok) {
+        return { refunded: false, alreadyRefunded: false, balance: currentBalance };
+      }
+      const refundIso = new Date().toISOString();
+      const refundRes = await fetch(commitUrl, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          writes: [
+            {
+              currentDocument: latestWallet ? { updateTime: readUpdateTime(latestWallet) } : { exists: false },
+              update: {
+                name: `${prefix}/diamond_wallets/${input.userId}`,
+                fields: {
+                  userId: { stringValue: input.userId },
+                  balance: { integerValue: String(refund.next.balance) },
+                  totalEarned: { integerValue: String(refund.next.totalEarned) },
+                  totalSpent: { integerValue: String(refund.next.totalSpent) },
+                  totalRefunded: { integerValue: String(refund.next.totalRefunded) },
+                  updatedAt: { timestampValue: refundIso },
+                },
+              },
+            },
+            {
+              currentDocument: { exists: false },
+              update: {
+                name: `${prefix}/diamond_ledger/${input.refundLedgerId}`,
+                fields: {
+                  transactionId: { stringValue: input.refundLedgerId },
+                  userId: { stringValue: input.userId },
+                  type: { stringValue: "REFUND" },
+                  amount: { integerValue: String(fee) },
+                  source: { stringValue: "TASK_CREATION_REFUND" },
+                  referenceId: { stringValue: input.taskId },
+                  description: { stringValue: input.description.slice(0, 240) },
+                  status: { stringValue: "COMPLETED" },
+                  balanceAfter: { integerValue: String(refund.next.balance) },
+                  createdAt: { timestampValue: refundIso },
+                },
+              },
+            },
+          ],
+        }),
+      });
+      if (refundRes.ok) {
+        return { refunded: true, alreadyRefunded: false, balance: refund.next.balance };
+      }
+      const errText = await refundRes.text().catch(() => "");
+      if (refundRes.status === 409 || errText.includes("ALREADY_EXISTS") || errText.includes("FAILED_PRECONDITION")) {
+        continue;
+      }
+      return { refunded: false, alreadyRefunded: false, balance: currentBalance };
+    } catch {
+      if (attempt === 2) break;
+    }
+  }
+  return { refunded: false, alreadyRefunded: false, balance: input.fallbackState.balance };
+}
+
+async function handleCreateTaskWithDiamond(
+  request: Request,
+  env: Env,
+  accessToken: string,
+  user: VerifiedFirebaseUser
+): Promise<Response> {
+  const body = (await request.json().catch(() => ({}))) as {
+    idempotencyKey?: string;
+    payload?: {
+      title?: string;
+      description?: string;
+      instructions?: string;
+      category?: string;
+      rewardBcp?: number;
+      externalUrl?: string;
+      requiresScreenshot?: boolean;
+      requiresText?: boolean;
+      requiresReference?: boolean;
+      requiresUrl?: boolean;
+    };
+  };
+  const safeKey = sanitizeKey(body.idempotencyKey ?? "", 80);
+  if (!safeKey || safeKey.length < 8) {
+    return jsonResponse({ success: false, message: "A valid idempotencyKey is required." }, 400);
+  }
+  const taskId = `utask_${safeKey}`;
+  const debitLedgerId = `dia_db_${safeKey}`;
+  const refundLedgerId = `dia_rf_${safeKey}`;
+
+  const [existingDebit, existingTask, existingRefund] = await Promise.all([
+    getFirestoreDoc(env, accessToken, `diamond_ledger/${debitLedgerId}`),
+    getFirestoreDoc(env, accessToken, `tasks/${taskId}`),
+    getFirestoreDoc(env, accessToken, `diamond_ledger/${refundLedgerId}`),
+  ]);
+  if (existingDebit) {
+    const owner = readStringField(existingDebit, "userId", "");
+    if (owner && owner !== user.uid) {
+      return jsonResponse({ success: false, message: "Idempotency key conflict." }, 409);
+    }
+    if (existingTask) {
+      const feePaid = readIntField(existingDebit, "amount", 0);
+      const walletDoc = await getFirestoreDoc(env, accessToken, `diamond_wallets/${user.uid}`);
+      return jsonResponse({
+        success: true,
+        alreadyProcessed: true,
+        taskId,
+        diamondFeePaid: feePaid,
+        newDiamondBalance: readIntField(walletDoc, "balance", 0),
+        message: "Task already created with this request.",
+      });
+    }
+    if (existingRefund) {
+      return jsonResponse({
+        success: false,
+        refunded: true,
+        message: "Previous attempt failed and Diamonds were already refunded. Please submit again.",
+      }, 409);
+    }
+    // Debit succeeded earlier, but task creation did not complete and no refund was recorded yet.
+    const priorFee = readIntField(existingDebit, "amount", 0);
+    const refundRes = await refundDiamondTaskCreationOnce(env, accessToken, {
+      userId: user.uid,
+      fee: priorFee,
+      taskId,
+      refundLedgerId,
+      description: `Auto-refund: incomplete previous task creation (${taskId})`,
+      fallbackState: { balance: 0, totalEarned: 0, totalSpent: priorFee, totalRefunded: 0 },
+    });
+    return jsonResponse({
+      success: false,
+      refunded: refundRes.refunded,
+      newDiamondBalance: refundRes.balance,
+      message: refundRes.refunded
+        ? `Previous task creation did not complete. ${priorFee} Diamonds have been refunded.`
+        : "Previous task creation is awaiting refund reconciliation. Please contact support if unresolved.",
+    }, 409);
+  }
+
+  const config = await readDiamondConfig(env, accessToken);
+  if (!config.enabled) {
+    return jsonResponse({ success: false, message: "Diamond task creation is currently paused by Admin." }, 403);
+  }
+  const fee = config.taskCreationFeeDiamonds;
+
+  const validated = validateUserTaskCreatePayload(body.payload);
+  if (!validated.ok) {
+    return jsonResponse({ success: false, message: validated.message }, validated.status);
+  }
+
+  const walletDoc = await getFirestoreDoc(env, accessToken, `diamond_wallets/${user.uid}`);
+  const prevState = {
+    balance: readIntField(walletDoc, "balance", 0),
+    totalEarned: readIntField(walletDoc, "totalEarned", 0),
+    totalSpent: readIntField(walletDoc, "totalSpent", 0),
+    totalRefunded: readIntField(walletDoc, "totalRefunded", 0),
+  };
+  const debit = allocateDiamondDebit(prevState, fee);
+  if (!debit.ok) {
+    return jsonResponse({ success: false, message: debit.message }, debit.status);
+  }
+
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  const prefix = docPrefix(env);
+  const commitUrl = `https://firestore.googleapis.com/v1/${prefix}:commit`;
+
+  // Step A: Atomically debit Diamond balance BEFORE creating the task. Zero BCP touched.
+  const debitRes = await fetch(commitUrl, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      writes: [
+        {
+          currentDocument: walletDoc ? { updateTime: readUpdateTime(walletDoc) } : { exists: false },
+          update: {
+            name: `${prefix}/diamond_wallets/${user.uid}`,
+            fields: {
+              userId: { stringValue: user.uid },
+              balance: { integerValue: String(debit.next.balance) },
+              totalEarned: { integerValue: String(debit.next.totalEarned) },
+              totalSpent: { integerValue: String(debit.next.totalSpent) },
+              totalRefunded: { integerValue: String(debit.next.totalRefunded) },
+              updatedAt: { timestampValue: nowIso },
+            },
+          },
+        },
+        {
+          currentDocument: { exists: false },
+          update: {
+            name: `${prefix}/diamond_ledger/${debitLedgerId}`,
+            fields: {
+              transactionId: { stringValue: debitLedgerId },
+              userId: { stringValue: user.uid },
+              type: { stringValue: "DEBIT" },
+              amount: { integerValue: String(fee) },
+              source: { stringValue: "TASK_CREATION_FEE" },
+              referenceId: { stringValue: taskId },
+              description: { stringValue: `Task created: ${validated.task.title}`.slice(0, 240) },
+              status: { stringValue: "COMPLETED" },
+              balanceAfter: { integerValue: String(debit.next.balance) },
+              createdAt: { timestampValue: nowIso },
+            },
+          },
+        },
+      ],
+    }),
+  });
+  if (!debitRes.ok) {
+    const errText = await debitRes.text().catch(() => "");
+    if (debitRes.status === 409 || errText.includes("ALREADY_EXISTS") || errText.includes("FAILED_PRECONDITION")) {
+      return jsonResponse({ success: false, message: "Diamond balance changed or duplicate request. Please retry." }, 409);
+    }
+    return jsonResponse({ success: false, message: `Diamond deduction failed (${debitRes.status}).` }, 500);
+  }
+
+  // Step B: Create the task. If task creation fails, automatically refund exact Diamond fee once.
+  let taskCreated = false;
+  try {
+    const createRes = await fetch(commitUrl, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        writes: [
+          {
+            currentDocument: { exists: false },
+            update: {
+              name: `${prefix}/tasks/${taskId}`,
+              fields: {
+                title: { stringValue: validated.task.title },
+                description: { stringValue: validated.task.description },
+                instructions: { stringValue: validated.task.instructions },
+                category: { stringValue: validated.task.category },
+                rewardBcp: { integerValue: String(validated.task.rewardBcp) },
+                externalUrl: { stringValue: validated.task.externalUrl },
+                requiresScreenshot: { booleanValue: validated.task.requiresScreenshot },
+                requiresText: { booleanValue: validated.task.requiresText },
+                requiresReference: { booleanValue: validated.task.requiresReference },
+                requiresUrl: { booleanValue: validated.task.requiresUrl },
+                withdrawableEligible: { booleanValue: false },
+                verificationMode: { stringValue: "MANUAL" },
+                active: { booleanValue: true },
+                paidWithDiamonds: { booleanValue: true },
+                createdByUserId: { stringValue: user.uid },
+                diamondFeePaid: { integerValue: String(fee) },
+                createdAt: { timestampValue: nowIso },
+                updatedAt: { timestampValue: nowIso },
+              },
+            },
+          },
+        ],
+      }),
+    });
+    taskCreated = createRes.ok;
+  } catch {
+    taskCreated = false;
+  }
+
+  if (!taskCreated) {
+    // Step C: Exact single-use auto-refund on task creation failure.
+    const refundRes = await refundDiamondTaskCreationOnce(env, accessToken, {
+      userId: user.uid,
+      fee,
+      taskId,
+      refundLedgerId,
+      description: `Auto-refund: task creation failed (${validated.task.title})`,
+      fallbackState: debit.next,
+    });
+    return jsonResponse({
+      success: false,
+      refunded: refundRes.refunded,
+      newDiamondBalance: refundRes.balance,
+      message: refundRes.refunded
+        ? `Task creation failed. ${fee} Diamonds were automatically refunded.`
+        : "Task creation failed. Refund reconciliation required.",
+    }, 500);
+  }
+
+  return jsonResponse({
+    success: true,
+    taskId,
+    diamondFeePaid: fee,
+    newDiamondBalance: debit.next.balance,
+    serverTimeMillis: nowMs,
+    message: `Task published! ${fee} Diamonds deducted.`,
+  });
 }
 
 async function commitAtomicDebit(
@@ -1913,17 +2652,33 @@ async function handleDailyCheckin(
   const extraWrites: Array<Record<string, unknown>> = [];
   let ssvVerified = false;
   if (requireAd) {
-    const adGate = requireVerifiedSsvForRewardedAd(body.payload?.adNetwork ?? "ADMOB", env.ALLOW_UNVERIFIED_AD_REWARDS);
+    const ssvAvail = getSsvAvailability(env);
+    const adGate = requireVerifiedSsvForRewardedAd(body.payload?.adNetwork ?? "ADMOB", env.ALLOW_UNVERIFIED_AD_REWARDS, ssvAvail);
     if (!adGate.ok) return jsonResponse({ success: false, message: adGate.message }, adGate.status);
-    const adPolicy = validateAdNetworkForRewardPolicy(adGate.network, withdrawable);
+    const adPolicy = validateAdNetworkForRewardPolicy(adGate.network, withdrawable, ssvAvail);
     if (!adPolicy.ok) return jsonResponse({ success: false, message: adPolicy.message }, adPolicy.status);
     const rawClaim = String(body.payload?.adClaimId ?? "").trim();
     const rawSsv = String(body.payload?.ssvTransactionId ?? "").trim();
     if (adGate.requireSsv || adPolicy.requiresSsv || rawSsv) {
       const ssvRes = await resolveAndBuildSsvConsumeWrites(
-        env, accessToken, user.uid, "daily_checkin", reward, rawClaim, rawSsv, nowMillis, nowIso
+        env, accessToken, user.uid, "daily_checkin", reward, rawClaim, rawSsv, nowMillis, nowIso, adGate.network
       );
-      if (!ssvRes.ok) return jsonResponse({ success: false, code: ssvRes.code, message: ssvRes.message }, ssvRes.status);
+      if (!ssvRes.ok) {
+        if (ssvRes.code === "SSV_PENDING_OR_MISSING" && rawClaim) {
+          return await respondPendingSsv(env, accessToken, {
+            userUid: user.uid,
+            featureKey: "daily_checkin",
+            adNetwork: adGate.network,
+            claimKey: rawClaim,
+            expectedRewardBcp: reward,
+            withdrawableEligible: withdrawable,
+            message: ssvRes.message,
+            nowMs: nowMillis,
+            nowIso,
+          });
+        }
+        return jsonResponse({ success: false, code: ssvRes.code, message: ssvRes.message }, ssvRes.status);
+      }
       extraWrites.push(...ssvRes.writes);
       ssvVerified = true;
     } else if (!rawClaim) {
@@ -1958,9 +2713,21 @@ async function handleDailyCheckin(
       },
     }
   );
+  const diamondCredit = await creditDiamondsAfterBcpCommit(env, accessToken, {
+    userId: user.uid,
+    placementKey: "daily_checkin",
+    source: "DAILY_CHECKIN_AD",
+    referenceId: key,
+    idempotencyKey: key,
+    description: `Daily Check-in rewarded ad (+${streakDay})`,
+    ssvVerified: requireAd && ssvVerified,
+    nowIso,
+  });
   return jsonResponse({
     success: true,
     rewardBcp: reward,
+    diamondReward: diamondCredit.rewardDiamonds,
+    newDiamondBalance: diamondCredit.newDiamondBalance,
     newBalance,
     label: dateKey,
     serverTimeMillis: nowMillis,
@@ -2044,17 +2811,33 @@ async function handleScratchCard(
   let nextCooldownUntil = 0;
 
   if (requireAd) {
-    const adGate = requireVerifiedSsvForRewardedAd(body.payload?.adNetwork ?? "ADMOB", env.ALLOW_UNVERIFIED_AD_REWARDS);
+    const ssvAvail = getSsvAvailability(env);
+    const adGate = requireVerifiedSsvForRewardedAd(body.payload?.adNetwork ?? "ADMOB", env.ALLOW_UNVERIFIED_AD_REWARDS, ssvAvail);
     if (!adGate.ok) return jsonResponse({ success: false, message: adGate.message }, adGate.status);
-    const adPolicy = validateAdNetworkForRewardPolicy(adGate.network, withdrawable);
+    const adPolicy = validateAdNetworkForRewardPolicy(adGate.network, withdrawable, ssvAvail);
     if (!adPolicy.ok) return jsonResponse({ success: false, message: adPolicy.message }, adPolicy.status);
     const rawClaim = String(body.payload?.adClaimId ?? "").trim();
     const rawSsv = String(body.payload?.ssvTransactionId ?? "").trim();
     if (adGate.requireSsv || adPolicy.requiresSsv || rawSsv) {
       const ssvRes = await resolveAndBuildSsvConsumeWrites(
-        env, accessToken, user.uid, "scratch_card", reward, rawClaim, rawSsv, nowMillis, nowIso
+        env, accessToken, user.uid, "scratch_card", reward, rawClaim, rawSsv, nowMillis, nowIso, adGate.network
       );
-      if (!ssvRes.ok) return jsonResponse({ success: false, code: ssvRes.code, message: ssvRes.message }, ssvRes.status);
+      if (!ssvRes.ok) {
+        if (ssvRes.code === "SSV_PENDING_OR_MISSING" && rawClaim) {
+          return await respondPendingSsv(env, accessToken, {
+            userUid: user.uid,
+            featureKey: "scratch_card",
+            adNetwork: adGate.network,
+            claimKey: rawClaim,
+            expectedRewardBcp: reward,
+            withdrawableEligible: withdrawable,
+            message: ssvRes.message,
+            nowMs: nowMillis,
+            nowIso,
+          });
+        }
+        return jsonResponse({ success: false, code: ssvRes.code, message: ssvRes.message }, ssvRes.status);
+      }
       extraWrites.push(...ssvRes.writes);
       ssvVerified = true;
     } else if (!rawClaim) {
@@ -2130,9 +2913,21 @@ async function handleScratchCard(
       },
     }
   );
+  const diamondCredit = await creditDiamondsAfterBcpCommit(env, accessToken, {
+    userId: user.uid,
+    placementKey: "scratch_card",
+    source: "SCRATCH_CARD_AD",
+    referenceId: key,
+    idempotencyKey: key,
+    description: `Scratch Card rewarded ad`,
+    ssvVerified: requireAd && ssvVerified,
+    nowIso,
+  });
   return jsonResponse({
     success: true,
     rewardBcp: reward,
+    diamondReward: diamondCredit.rewardDiamonds,
+    newDiamondBalance: diamondCredit.newDiamondBalance,
     newBalance,
     label: `${reward} BCP`,
     cooldownUntilMillis: nextCooldownUntil,
@@ -2242,17 +3037,33 @@ async function handleSpinWheel(
   let nextCooldownUntil = 0;
 
   if (requireAd) {
-    const adGate = requireVerifiedSsvForRewardedAd(body.payload?.adNetwork ?? "ADMOB", env.ALLOW_UNVERIFIED_AD_REWARDS);
+    const ssvAvail = getSsvAvailability(env);
+    const adGate = requireVerifiedSsvForRewardedAd(body.payload?.adNetwork ?? "ADMOB", env.ALLOW_UNVERIFIED_AD_REWARDS, ssvAvail);
     if (!adGate.ok) return jsonResponse({ success: false, message: adGate.message }, adGate.status);
-    const adPolicy = validateAdNetworkForRewardPolicy(adGate.network, withdrawable);
+    const adPolicy = validateAdNetworkForRewardPolicy(adGate.network, withdrawable, ssvAvail);
     if (!adPolicy.ok) return jsonResponse({ success: false, message: adPolicy.message }, adPolicy.status);
     const rawClaim = String(body.payload?.adClaimId ?? "").trim();
     const rawSsv = String(body.payload?.ssvTransactionId ?? "").trim();
     if (adGate.requireSsv || adPolicy.requiresSsv || rawSsv) {
       const ssvRes = await resolveAndBuildSsvConsumeWrites(
-        env, accessToken, user.uid, "spin_wheel", finalRewardBcp, rawClaim, rawSsv, nowMillis, nowIso
+        env, accessToken, user.uid, "spin_wheel", finalRewardBcp, rawClaim, rawSsv, nowMillis, nowIso, adGate.network
       );
-      if (!ssvRes.ok) return jsonResponse({ success: false, code: ssvRes.code, message: ssvRes.message }, ssvRes.status);
+      if (!ssvRes.ok) {
+        if (ssvRes.code === "SSV_PENDING_OR_MISSING" && rawClaim) {
+          return await respondPendingSsv(env, accessToken, {
+            userUid: user.uid,
+            featureKey: "spin_wheel",
+            adNetwork: adGate.network,
+            claimKey: rawClaim,
+            expectedRewardBcp: finalRewardBcp,
+            withdrawableEligible: withdrawable,
+            message: ssvRes.message,
+            nowMs: nowMillis,
+            nowIso,
+          });
+        }
+        return jsonResponse({ success: false, code: ssvRes.code, message: ssvRes.message }, ssvRes.status);
+      }
       extraWrites.push(...ssvRes.writes);
       ssvVerified = true;
     } else if (!rawClaim) {
@@ -2331,9 +3142,21 @@ async function handleSpinWheel(
       },
     }
   );
+  const diamondCredit = await creditDiamondsAfterBcpCommit(env, accessToken, {
+    userId: user.uid,
+    placementKey: "spin_wheel",
+    source: "SPIN_WHEEL_AD",
+    referenceId: key,
+    idempotencyKey: key,
+    description: `Spin Wheel rewarded ad`,
+    ssvVerified: requireAd && ssvVerified,
+    nowIso,
+  });
   return jsonResponse({
     success: true,
     rewardBcp: finalRewardBcp,
+    diamondReward: diamondCredit.rewardDiamonds,
+    newDiamondBalance: diamondCredit.newDiamondBalance,
     label: chosen.label,
     segmentIndex: chosenIndex,
     probabilityPercent: chosen.probabilityPercent,
@@ -2458,18 +3281,33 @@ async function handleAdMobReward(
     },
   ];
 
-  const adGate = requireVerifiedSsvForRewardedAd(adNetwork, env.ALLOW_UNVERIFIED_AD_REWARDS);
+  const adGate = requireVerifiedSsvForRewardedAd(adNetwork, env.ALLOW_UNVERIFIED_AD_REWARDS, getSsvAvailability(env));
   if (!adGate.ok) {
     return jsonResponse({ success: false, message: adGate.message }, adGate.status);
   }
   const rawClaim = String(body.payload?.adClaimId ?? key).trim();
   const rawSsv = String(body.payload?.ssvTransactionId ?? "").trim();
   let ssvVerified = false;
-  if (adGate.requireSsv || (rawSsv && adNetwork === "ADMOB")) {
+  if (adGate.requireSsv || rawSsv) {
     const ssvRes = await resolveAndBuildSsvConsumeWrites(
-      env, accessToken, user.uid, "watch_ad", rewardBcp, rawClaim, rawSsv, nowMillis, nowIso
+      env, accessToken, user.uid, "watch_ad", rewardBcp, rawClaim, rawSsv, nowMillis, nowIso, adGate.network
     );
-    if (!ssvRes.ok) return jsonResponse({ success: false, code: ssvRes.code, message: ssvRes.message }, ssvRes.status);
+    if (!ssvRes.ok) {
+      if (ssvRes.code === "SSV_PENDING_OR_MISSING" && rawClaim) {
+        return await respondPendingSsv(env, accessToken, {
+          userUid: user.uid,
+          featureKey: "watch_ad",
+          adNetwork: adGate.network,
+          claimKey: rawClaim,
+          expectedRewardBcp: rewardBcp,
+          withdrawableEligible: false,
+          message: ssvRes.message,
+          nowMs: nowMillis,
+          nowIso,
+        });
+      }
+      return jsonResponse({ success: false, code: ssvRes.code, message: ssvRes.message }, ssvRes.status);
+    }
     extraWrites.push(...ssvRes.writes);
     ssvVerified = true;
   } else {
@@ -2502,9 +3340,21 @@ async function handleAdMobReward(
       },
     }
   );
+  const diamondCredit = await creditDiamondsAfterBcpCommit(env, accessToken, {
+    userId: user.uid,
+    placementKey: "watch_ad",
+    source: "WATCH_AD",
+    referenceId: key,
+    idempotencyKey: key,
+    description: `Watch Ad (${adNetwork}) rewarded ad`,
+    ssvVerified,
+    nowIso,
+  });
   return jsonResponse({
     success: true,
     rewardBcp,
+    diamondReward: diamondCredit.rewardDiamonds,
+    newDiamondBalance: diamondCredit.newDiamondBalance,
     newBalance,
     cooldownUntilMillis: nextCooldownUntil,
     serverTimeMillis: nowMillis,
@@ -2597,17 +3447,34 @@ async function handleMiniGameReward(
   }
 
   const extraWrites: Array<Record<string, unknown>> = [];
+  let ssvVerified = false;
   if (rewardedAdEnabled) {
-    const adGate = requireVerifiedSsvForRewardedAd(body.payload?.adNetwork ?? "ADMOB", env.ALLOW_UNVERIFIED_AD_REWARDS);
+    const adGate = requireVerifiedSsvForRewardedAd(body.payload?.adNetwork ?? "ADMOB", env.ALLOW_UNVERIFIED_AD_REWARDS, getSsvAvailability(env));
     if (!adGate.ok) return jsonResponse({ success: false, message: adGate.message }, adGate.status);
     const rawClaim = String(body.payload?.adClaimId ?? "").trim();
     const rawSsv = String(body.payload?.ssvTransactionId ?? "").trim();
     if (adGate.requireSsv || rawSsv) {
       const ssvRes = await resolveAndBuildSsvConsumeWrites(
-        env, accessToken, user.uid, "mini_game", rewardBcp, rawClaim, rawSsv, nowMillis, nowIso
+        env, accessToken, user.uid, "mini_game", rewardBcp, rawClaim, rawSsv, nowMillis, nowIso, adGate.network
       );
-      if (!ssvRes.ok) return jsonResponse({ success: false, code: ssvRes.code, message: ssvRes.message }, ssvRes.status);
+      if (!ssvRes.ok) {
+        if (ssvRes.code === "SSV_PENDING_OR_MISSING" && rawClaim) {
+          return await respondPendingSsv(env, accessToken, {
+            userUid: user.uid,
+            featureKey: "mini_game",
+            adNetwork: adGate.network,
+            claimKey: rawClaim,
+            expectedRewardBcp: rewardBcp,
+            withdrawableEligible: false,
+            message: ssvRes.message,
+            nowMs: nowMillis,
+            nowIso,
+          });
+        }
+        return jsonResponse({ success: false, code: ssvRes.code, message: ssvRes.message }, ssvRes.status);
+      }
       extraWrites.push(...ssvRes.writes);
+      ssvVerified = true;
     } else if (!rawClaim) {
       return jsonResponse({ success: false, message: "Complete the rewarded ad before claiming mini-game reward." }, 400);
     } else {
@@ -2616,7 +3483,7 @@ async function handleMiniGameReward(
   }
 
   if (rewardBcp <= 0) {
-    return jsonResponse({ success: true, rewardBcp: 0, serverTimeMillis: nowMillis });
+    return jsonResponse({ success: true, rewardBcp: 0, diamondReward: 0, newDiamondBalance: 0, serverTimeMillis: nowMillis });
   }
 
   const newBalance = await commitAtomicCredit(
@@ -2642,7 +3509,25 @@ async function handleMiniGameReward(
       },
     }
   );
-  return jsonResponse({ success: true, rewardBcp, newBalance, label: title, serverTimeMillis: nowMillis });
+  const diamondCredit = await creditDiamondsAfterBcpCommit(env, accessToken, {
+    userId: user.uid,
+    placementKey: "mini_game",
+    source: "MINI_GAME_AD",
+    referenceId: key,
+    idempotencyKey: key,
+    description: `${title} rewarded ad`,
+    ssvVerified: rewardedAdEnabled && ssvVerified,
+    nowIso,
+  });
+  return jsonResponse({
+    success: true,
+    rewardBcp,
+    diamondReward: diamondCredit.rewardDiamonds,
+    newDiamondBalance: diamondCredit.newDiamondBalance,
+    newBalance,
+    label: title,
+    serverTimeMillis: nowMillis,
+  });
 }
 
 async function handleQuizQuestionReward(
@@ -2664,6 +3549,7 @@ async function handleQuizQuestionReward(
       selectedOptionIndex?: string;
       isCorrect?: string;
       adClaimId?: string;
+      adNetwork?: string;
       ssvTransactionId?: string;
     };
   };
@@ -2746,17 +3632,34 @@ async function handleQuizQuestionReward(
   }
 
   const extraWrites: Array<Record<string, unknown>> = [];
+  let ssvVerified = false;
   if (rewardedAdEnabled) {
-    const adGate = requireVerifiedSsvForRewardedAd("ADMOB", env.ALLOW_UNVERIFIED_AD_REWARDS);
+    const adGate = requireVerifiedSsvForRewardedAd(body.payload?.adNetwork ?? "ADMOB", env.ALLOW_UNVERIFIED_AD_REWARDS, getSsvAvailability(env));
     if (!adGate.ok) return jsonResponse({ success: false, message: adGate.message }, adGate.status);
     const rawClaim = String(body.payload?.adClaimId ?? "").trim();
     const rawSsv = String(body.payload?.ssvTransactionId ?? "").trim();
     if (adGate.requireSsv || rawSsv) {
       const ssvRes = await resolveAndBuildSsvConsumeWrites(
-        env, accessToken, user.uid, "quiz", rewardBcp, rawClaim, rawSsv, nowMillis, nowIso
+        env, accessToken, user.uid, "quiz", rewardBcp, rawClaim, rawSsv, nowMillis, nowIso, adGate.network
       );
-      if (!ssvRes.ok) return jsonResponse({ success: false, code: ssvRes.code, message: ssvRes.message }, ssvRes.status);
+      if (!ssvRes.ok) {
+        if (ssvRes.code === "SSV_PENDING_OR_MISSING" && rawClaim) {
+          return await respondPendingSsv(env, accessToken, {
+            userUid: user.uid,
+            featureKey: "quiz",
+            adNetwork: adGate.network,
+            claimKey: rawClaim,
+            expectedRewardBcp: rewardBcp,
+            withdrawableEligible: false,
+            message: ssvRes.message,
+            nowMs: nowMillis,
+            nowIso,
+          });
+        }
+        return jsonResponse({ success: false, code: ssvRes.code, message: ssvRes.message }, ssvRes.status);
+      }
       extraWrites.push(...ssvRes.writes);
+      ssvVerified = true;
     } else if (!rawClaim) {
       return jsonResponse({ success: false, message: "Complete the rewarded ad before claiming quiz reward." }, 400);
     } else {
@@ -2765,7 +3668,7 @@ async function handleQuizQuestionReward(
   }
 
   if (rewardBcp <= 0) {
-    return jsonResponse({ success: true, rewardBcp: 0, serverTimeMillis: nowMillis });
+    return jsonResponse({ success: true, rewardBcp: 0, diamondReward: 0, newDiamondBalance: 0, serverTimeMillis: nowMillis });
   }
 
   const statusLabel = isCorrectVerified ? "Correct Answer" : "Participation Bonus";
@@ -2793,7 +3696,25 @@ async function handleQuizQuestionReward(
       },
     }
   );
-  return jsonResponse({ success: true, rewardBcp, newBalance, label: statusLabel, serverTimeMillis: nowMillis });
+  const diamondCredit = await creditDiamondsAfterBcpCommit(env, accessToken, {
+    userId: user.uid,
+    placementKey: "quiz",
+    source: "QUIZ_AD",
+    referenceId: key,
+    idempotencyKey: key,
+    description: `Quiz (${statusLabel}) rewarded ad`,
+    ssvVerified: rewardedAdEnabled && ssvVerified,
+    nowIso,
+  });
+  return jsonResponse({
+    success: true,
+    rewardBcp,
+    diamondReward: diamondCredit.rewardDiamonds,
+    newDiamondBalance: diamondCredit.newDiamondBalance,
+    newBalance,
+    label: statusLabel,
+    serverTimeMillis: nowMillis,
+  });
 }
 
 async function handleWinnerAdBonus(
@@ -2836,7 +3757,7 @@ async function handleWinnerAdBonus(
       return jsonResponse({ success: false, message: "Winner Ad Bonus for this match has already been claimed." }, 409);
     }
 
-    const adGate = requireVerifiedSsvForRewardedAd(adNetwork, env.ALLOW_UNVERIFIED_AD_REWARDS);
+    const adGate = requireVerifiedSsvForRewardedAd(adNetwork, env.ALLOW_UNVERIFIED_AD_REWARDS, getSsvAvailability(env));
     if (!adGate.ok) {
       return jsonResponse({ success: false, message: adGate.message }, adGate.status);
     }
@@ -2854,12 +3775,29 @@ async function handleWinnerAdBonus(
     }
 
     const extraWrites: Array<Record<string, unknown>> = [];
-    if (adGate.requireSsv || (rawSsv && adNetwork === "ADMOB")) {
+    let ssvVerifiedLocal = false;
+    if (adGate.requireSsv || rawSsv) {
       const ssvRes = await resolveAndBuildSsvConsumeWrites(
-        env, accessToken, user.uid, "winner_ad_bonus", bonusBcp, rawClaim, rawSsv, nowMillis, nowIso
+        env, accessToken, user.uid, "winner_ad_bonus", bonusBcp, rawClaim, rawSsv, nowMillis, nowIso, adGate.network
       );
-      if (!ssvRes.ok) return jsonResponse({ success: false, code: ssvRes.code, message: ssvRes.message }, ssvRes.status);
+      if (!ssvRes.ok) {
+        if (ssvRes.code === "SSV_PENDING_OR_MISSING" && rawClaim) {
+          return await respondPendingSsv(env, accessToken, {
+            userUid: user.uid,
+            featureKey: "winner_ad_bonus",
+            adNetwork: adGate.network,
+            claimKey: rawClaim,
+            expectedRewardBcp: bonusBcp,
+            withdrawableEligible: false,
+            message: ssvRes.message,
+            nowMs: nowMillis,
+            nowIso,
+          });
+        }
+        return jsonResponse({ success: false, code: ssvRes.code, message: ssvRes.message }, ssvRes.status);
+      }
       extraWrites.push(...ssvRes.writes);
+      ssvVerifiedLocal = true;
     } else if (!rawClaim) {
       return jsonResponse({ success: false, message: "Complete the rewarded ad before claiming bonus." }, 400);
     } else {
@@ -2888,7 +3826,24 @@ async function handleWinnerAdBonus(
         },
       }
     );
-    return jsonResponse({ success: true, rewardBcp: bonusBcp, newBalance, serverTimeMillis: nowMillis });
+    const diamondCreditLocal = await creditDiamondsAfterBcpCommit(env, accessToken, {
+      userId: user.uid,
+      placementKey: "winner_ad_bonus",
+      source: "WINNER_AD_BONUS_AD",
+      referenceId: key,
+      idempotencyKey: key,
+      description: `Winner Ad Bonus (local match)`,
+      ssvVerified: ssvVerifiedLocal,
+      nowIso,
+    });
+    return jsonResponse({
+      success: true,
+      rewardBcp: bonusBcp,
+      diamondReward: diamondCreditLocal.rewardDiamonds,
+      newDiamondBalance: diamondCreditLocal.newDiamondBalance,
+      newBalance,
+      serverTimeMillis: nowMillis,
+    });
   }
 
   const roomId = sanitizeKey(body.payload?.roomId ?? "");
@@ -2927,16 +3882,33 @@ async function handleWinnerAdBonus(
       },
     },
   ];
-  const adGate = requireVerifiedSsvForRewardedAd(adNetwork, env.ALLOW_UNVERIFIED_AD_REWARDS);
+  const adGate = requireVerifiedSsvForRewardedAd(adNetwork, env.ALLOW_UNVERIFIED_AD_REWARDS, getSsvAvailability(env));
   if (!adGate.ok) {
     return jsonResponse({ success: false, message: adGate.message }, adGate.status);
   }
-  if (adGate.requireSsv || (rawSsv && adNetwork === "ADMOB")) {
+  let ssvVerifiedOnline = false;
+  if (adGate.requireSsv || rawSsv) {
     const ssvRes = await resolveAndBuildSsvConsumeWrites(
-      env, accessToken, user.uid, "winner_ad_bonus", bonusBcp, rawClaim, rawSsv, nowMillis, nowIso
+      env, accessToken, user.uid, "winner_ad_bonus", bonusBcp, rawClaim, rawSsv, nowMillis, nowIso, adGate.network
     );
-    if (!ssvRes.ok) return jsonResponse({ success: false, code: ssvRes.code, message: ssvRes.message }, ssvRes.status);
+    if (!ssvRes.ok) {
+      if (ssvRes.code === "SSV_PENDING_OR_MISSING" && rawClaim) {
+        return await respondPendingSsv(env, accessToken, {
+          userUid: user.uid,
+          featureKey: "winner_ad_bonus",
+          adNetwork: adGate.network,
+          claimKey: rawClaim,
+          expectedRewardBcp: bonusBcp,
+          withdrawableEligible: false,
+          message: ssvRes.message,
+          nowMs: nowMillis,
+          nowIso,
+        });
+      }
+      return jsonResponse({ success: false, code: ssvRes.code, message: ssvRes.message }, ssvRes.status);
+    }
     extraWrites.push(...ssvRes.writes);
+    ssvVerifiedOnline = true;
   } else if (!rawClaim) {
     return jsonResponse({ success: false, message: "Complete the rewarded ad before claiming bonus." }, 400);
   } else {
@@ -2965,7 +3937,24 @@ async function handleWinnerAdBonus(
       },
     }
   );
-  return jsonResponse({ success: true, rewardBcp: bonusBcp, newBalance, serverTimeMillis: nowMillis });
+  const diamondCreditOnline = await creditDiamondsAfterBcpCommit(env, accessToken, {
+    userId: user.uid,
+    placementKey: "winner_ad_bonus",
+    source: "WINNER_AD_BONUS_AD",
+    referenceId: key,
+    idempotencyKey: key,
+    description: `Winner Ad Bonus (match ${roomId})`,
+    ssvVerified: ssvVerifiedOnline,
+    nowIso,
+  });
+  return jsonResponse({
+    success: true,
+    rewardBcp: bonusBcp,
+    diamondReward: diamondCreditOnline.rewardDiamonds,
+    newDiamondBalance: diamondCreditOnline.newDiamondBalance,
+    newBalance,
+    serverTimeMillis: nowMillis,
+  });
 }
 
 async function handleReferralApply(
@@ -3436,19 +4425,6 @@ function parseWithdrawalConfig(rawPayload: string): {
   return { systemStatus, dailyEligibilityEnabled, globalDailyLimitCount, globalDailyLimitBcp, rules };
 }
 
-function extractSubmissionIdFromCustomData(customData: string): string {
-  // Supported format for task claim binding: "tc|<submissionId>|<nonce>" or "tc__<submissionId>__<nonce>"
-  const pipeParts = customData.split("|");
-  if (pipeParts.length >= 2 && pipeParts[0] === "tc") {
-    return sanitizeKey(pipeParts[1], 120);
-  }
-  const underParts = customData.split("__");
-  if (underParts.length >= 3 && underParts[0] === "tc") {
-    return sanitizeKey(underParts[1], 120);
-  }
-  return "";
-}
-
 async function handleAdMobSsvCallback(url: URL, env: Env): Promise<Response> {
   const transactionId = url.searchParams.get("transaction_id") ?? "";
   const signature = url.searchParams.get("signature") ?? "";
@@ -3563,6 +4539,173 @@ async function handleAdMobSsvCallback(url: URL, env: Env): Promise<Response> {
   }
 }
 
+async function handleUnityS2sCallback(url: URL, env: Env): Promise<Response> {
+  const secret = env.UNITY_S2S_SECRET?.trim() ?? "";
+  if (!secret) {
+    return jsonResponse({ success: false, message: "Unity S2S verification is not configured on this server." }, 503);
+  }
+  const sid = (url.searchParams.get("sid") ?? "").trim();
+  const oid = (url.searchParams.get("oid") ?? "").trim();
+  const productId = (url.searchParams.get("productid") ?? "").trim();
+  const hmac = (url.searchParams.get("hmac") ?? "").trim();
+  const tsRaw = (url.searchParams.get("ts") ?? "").trim();
+  if (!sid || !oid || !hmac) {
+    return jsonResponse({ success: false, message: "Missing required Unity S2S parameters (sid, oid, hmac)" }, 400);
+  }
+  const nowMs = Date.now();
+  if (tsRaw && !isSsvTimestampFresh(tsRaw, nowMs)) {
+    return jsonResponse({ success: false, message: "Expired or invalid Unity S2S callback timestamp" }, 403);
+  }
+  const algo = String(env.UNITY_S2S_ALGO ?? "sha256").trim().toLowerCase() === "md5" ? "md5" : "sha256";
+  const verification = await verifyUnityS2sSignature(url.search, secret, algo);
+  if (!verification.valid) {
+    return jsonResponse({ success: false, message: `Invalid Unity S2S signature: ${verification.reason ?? "failed"}` }, 403);
+  }
+  const parsedSid = parseUnityS2sSid(sid);
+  if (!parsedSid.ok) {
+    return jsonResponse({ success: false, message: parsedSid.message }, 400);
+  }
+  try {
+    const accessToken = await getGoogleAccessToken(env);
+    const safeTxId = sanitizeKey(`unity_${oid}`, 120);
+    const safeClaimId = parsedSid.claimKey;
+    const safeUserId = parsedSid.userId;
+    const boundSubmissionId = parsedSid.submissionId;
+    const nowIso = new Date(nowMs).toISOString();
+    const prefix = docPrefix(env);
+
+    const commitRes = await fetch(`https://firestore.googleapis.com/v1/${prefix}:commit`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        writes: [
+          {
+            currentDocument: { exists: false },
+            update: {
+              name: `${prefix}/ssv_verifications/${safeTxId}`,
+              fields: {
+                transactionId: { stringValue: safeTxId },
+                adNetwork: { stringValue: "UNITY" },
+                verified: { booleanValue: true },
+                consumed: { booleanValue: false },
+                userId: { stringValue: safeUserId },
+                customData: { stringValue: sid.slice(0, 256) },
+                customClaimKey: { stringValue: safeClaimId },
+                submissionId: { stringValue: boundSubmissionId },
+                adUnit: { stringValue: productId.slice(0, 128) },
+                receivedAt: { timestampValue: nowIso },
+              },
+            },
+          },
+          {
+            currentDocument: { exists: false },
+            update: {
+              name: `${prefix}/ssv_custom_claims/${safeClaimId}`,
+              fields: {
+                claimKey: { stringValue: safeClaimId },
+                transactionId: { stringValue: safeTxId },
+                userId: { stringValue: safeUserId },
+                adNetwork: { stringValue: "UNITY" },
+                submissionId: { stringValue: boundSubmissionId },
+                receivedAt: { timestampValue: nowIso },
+              },
+            },
+          },
+        ],
+      }),
+    });
+    if (!commitRes.ok) {
+      const errText = await commitRes.text().catch(() => "");
+      if (commitRes.status === 409 || errText.includes("ALREADY_EXISTS") || errText.includes("FAILED_PRECONDITION")) {
+        return jsonResponse({ success: false, message: "Duplicate or replayed Unity S2S callback rejected" }, 409);
+      }
+      return jsonResponse({ success: false, message: `Unity S2S persistence failed (${commitRes.status})` }, 500);
+    }
+    return jsonResponse({ success: true, verified: true, transactionId: safeTxId });
+  } catch (err) {
+    return jsonResponse({ success: false, message: err instanceof Error ? err.message : "Unity S2S error" }, 500);
+  }
+}
+
+async function handleMetaSsvCallback(url: URL, env: Env): Promise<Response> {
+  const expectedToken = env.META_SSV_TOKEN?.trim() ?? "";
+  if (!expectedToken) {
+    return jsonResponse({ success: false, message: "Meta SSV verification is not configured on this server." }, 503);
+  }
+  const token = (url.searchParams.get("token") ?? "").trim();
+  const puid = (url.searchParams.get("puid") ?? "").trim();
+  const ptid = (url.searchParams.get("ptid") ?? "").trim();
+  const pc = (url.searchParams.get("pc") ?? "").trim();
+  const tsRaw = (url.searchParams.get("ts") ?? "").trim();
+  if (!token || !puid || !ptid) {
+    return jsonResponse({ success: false, message: "Missing required Meta SSV parameters (token, puid, ptid)" }, 400);
+  }
+  const nowMs = Date.now();
+  if (tsRaw && !isSsvTimestampFresh(tsRaw, nowMs)) {
+    return jsonResponse({ success: false, message: "Expired or invalid Meta SSV callback timestamp" }, 403);
+  }
+  const check = verifyMetaSsvToken(token, expectedToken);
+  if (!check.valid) {
+    return jsonResponse({ success: false, message: check.reason ?? "Invalid Meta SSV token" }, 403);
+  }
+  try {
+    const accessToken = await getGoogleAccessToken(env);
+    const safeTxId = sanitizeKey(`meta_${ptid}`, 120);
+    const safeClaimId = sanitizeKey(pc || ptid, 120);
+    const safeUserId = sanitizeKey(puid, 128);
+    const nowIso = new Date(nowMs).toISOString();
+    const prefix = docPrefix(env);
+
+    const commitRes = await fetch(`https://firestore.googleapis.com/v1/${prefix}:commit`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        writes: [
+          {
+            currentDocument: { exists: false },
+            update: {
+              name: `${prefix}/ssv_verifications/${safeTxId}`,
+              fields: {
+                transactionId: { stringValue: safeTxId },
+                adNetwork: { stringValue: "META" },
+                verified: { booleanValue: true },
+                consumed: { booleanValue: false },
+                userId: { stringValue: safeUserId },
+                customData: { stringValue: pc.slice(0, 128) },
+                customClaimKey: { stringValue: safeClaimId },
+                receivedAt: { timestampValue: nowIso },
+              },
+            },
+          },
+          {
+            currentDocument: { exists: false },
+            update: {
+              name: `${prefix}/ssv_custom_claims/${safeClaimId}`,
+              fields: {
+                claimKey: { stringValue: safeClaimId },
+                transactionId: { stringValue: safeTxId },
+                userId: { stringValue: safeUserId },
+                adNetwork: { stringValue: "META" },
+                receivedAt: { timestampValue: nowIso },
+              },
+            },
+          },
+        ],
+      }),
+    });
+    if (!commitRes.ok) {
+      const errText = await commitRes.text().catch(() => "");
+      if (commitRes.status === 409 || errText.includes("ALREADY_EXISTS") || errText.includes("FAILED_PRECONDITION")) {
+        return jsonResponse({ success: false, message: "Duplicate or replayed Meta SSV callback rejected" }, 409);
+      }
+      return jsonResponse({ success: false, message: `Meta SSV persistence failed (${commitRes.status})` }, 500);
+    }
+    return jsonResponse({ success: true, verified: true, transactionId: safeTxId });
+  } catch (err) {
+    return jsonResponse({ success: false, message: err instanceof Error ? err.message : "Meta SSV error" }, 500);
+  }
+}
+
 async function handleTaskRewardClaim(
   request: Request,
   env: Env,
@@ -3584,7 +4727,8 @@ async function handleTaskRewardClaim(
   if (!submissionId) {
     return jsonResponse({ success: false, message: "submissionId is required." }, 400);
   }
-  if (!VERIFIED_TASK_AD_NETWORKS.has(adNetwork)) {
+  const ssvAvail = getSsvAvailability(env);
+  if (!isNetworkVerifiedForTaskClaim(adNetwork, ssvAvail)) {
     return jsonResponse(
       {
         success: false,
@@ -3631,14 +4775,18 @@ async function handleTaskRewardClaim(
   if (!ssvTxId && safeClaimKey) {
     const indexDoc = await getFirestoreDoc(env, accessToken, `ssv_custom_claims/${safeClaimKey}`);
     if (!indexDoc) {
-      return jsonResponse(
-        {
-          success: false,
-          code: "SSV_PENDING_OR_MISSING",
-          message: "Ad completion has not been verified by Google yet. Please retry in a few seconds.",
-        },
-        409
-      );
+      return await respondPendingSsv(env, accessToken, {
+        userUid: user.uid,
+        featureKey: "task_claim",
+        adNetwork: adNetwork as "ADMOB" | "UNITY" | "META",
+        claimKey: safeClaimKey,
+        expectedRewardBcp: Math.max(0, readIntField(subDoc, "rewardBcp", 0)),
+        withdrawableEligible: readBoolField(subDoc, "withdrawableEligible", false),
+        submissionId,
+        message: `Ad completion has not been verified by ${adNetwork} yet. Please retry in a few seconds.`,
+        nowMs: Date.now(),
+        nowIso: new Date().toISOString(),
+      });
     }
     ssvTxId = sanitizeKey(readStringField(indexDoc, "transactionId", ""), 120);
   }
@@ -3655,8 +4803,13 @@ async function handleTaskRewardClaim(
   if (!readBoolField(ssvDoc, "verified", false)) {
     return jsonResponse({ success: false, message: "SSV record is not cryptographically verified." }, 403);
   }
-  if (readStringField(ssvDoc, "adNetwork", "") !== "ADMOB") {
-    return jsonResponse({ success: false, message: "SSV record is not from a verified network." }, 403);
+  const recordedNetwork = readStringField(ssvDoc, "adNetwork", "");
+  if (recordedNetwork !== adNetwork || !isNetworkVerifiedForTaskClaim(recordedNetwork, ssvAvail)) {
+    return jsonResponse({ success: false, message: "SSV record network mismatch or unverified network." }, 403);
+  }
+  const recordedClaimKey = sanitizeKey(readStringField(ssvDoc, "customClaimKey", ""), 120);
+  if (safeClaimKey && recordedClaimKey && recordedClaimKey !== safeClaimKey) {
+    return jsonResponse({ success: false, message: "SSV verification claim key mismatch." }, 403);
   }
   if (readStringField(ssvDoc, "userId", "") !== user.uid) {
     return jsonResponse({ success: false, message: "SSV verification user mismatch." }, 403);
@@ -3743,6 +4896,25 @@ async function handleTaskRewardClaim(
       },
     },
   ];
+
+  const taskPendingSettle = await buildPendingAdRewardSettleWriteIfExists(
+    env,
+    accessToken,
+    user.uid,
+    safeClaimKey || adClaimDocId,
+    adNetwork as "ADMOB" | "UNITY" | "META",
+    ssvTxId,
+    rewardBcp,
+    claimTxDocId,
+    nowMs,
+    nowIso
+  );
+  if (taskPendingSettle && !taskPendingSettle.ok) {
+    return jsonResponse({ success: false, message: taskPendingSettle.message }, taskPendingSettle.status);
+  }
+  if (taskPendingSettle?.ok && taskPendingSettle.write) {
+    writes.push(taskPendingSettle.write);
+  }
 
   if (rewardBcp > 0) {
     writes.push(
@@ -3833,9 +5005,22 @@ async function handleTaskRewardClaim(
     return jsonResponse({ success: false, message: `Task claim commit failed (${commitRes.status})` }, 500);
   }
 
+  const taskDiamondCredit = await creditDiamondsAfterBcpCommit(env, accessToken, {
+    userId: user.uid,
+    placementKey: "task_claim",
+    source: "TASK_CLAIM_AD",
+    referenceId: submissionId,
+    idempotencyKey: `task_claim_${submissionId}`,
+    description: `Task claim rewarded ad: ${taskTitle}`,
+    ssvVerified: true,
+    nowIso,
+  });
+
   return jsonResponse({
     success: true,
     rewardBcp,
+    diamondReward: taskDiamondCredit.rewardDiamonds,
+    newDiamondBalance: taskDiamondCredit.newDiamondBalance,
     newBalance: nextTotal,
     claimTransactionId: claimTxDocId,
     verifiedSsvTransactionId: ssvTxId,

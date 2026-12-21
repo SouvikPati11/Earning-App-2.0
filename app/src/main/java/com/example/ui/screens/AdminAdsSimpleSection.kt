@@ -125,6 +125,8 @@ internal fun AdminAdsNetworksAndPlacementsContent(
     networkHealth: Map<AdNetworkType, String>,
     networkStatus: Map<AdNetworkType, AdNetworkStatusSnapshot> = emptyMap(),
     diagnostics: List<AdDiagnosticEntry> = emptyList(),
+    unityS2sVerified: Boolean = false,
+    metaSsvVerified: Boolean = false,
     inFlightActions: Set<String>,
     onSaveAdMob: (AdMobSettingsPayload) -> Unit,
     onSaveAdMobAppId: (String) -> Unit,
@@ -273,6 +275,44 @@ internal fun AdminAdsNetworksAndPlacementsContent(
             icon = Icons.Filled.PowerSettingsNew,
             accentColor = IndigoAccent
         )
+        Spacer(Modifier.height(8.dp))
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("admin_server_verification_strip"),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            listOf(
+                Triple("AdMob SSV", true, EmeraldPrimary),
+                Triple(
+                    if (unityS2sVerified) "Unity S2S: ON" else "Unity S2S: OFF",
+                    unityS2sVerified,
+                    if (unityS2sVerified) EmeraldPrimary else GoldAccent
+                ),
+                Triple(
+                    if (metaSsvVerified) "Meta SSV: ON" else "Meta SSV: OFF",
+                    metaSsvVerified,
+                    if (metaSsvVerified) EmeraldPrimary else GoldAccent
+                )
+            ).forEach { (label, active, color) ->
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = color.copy(alpha = if (active) 0.16f else 0.12f),
+                    border = BorderStroke(1.dp, color.copy(alpha = 0.45f)),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(
+                        text = if (label == "AdMob SSV") "AdMob SSV: ON" else label,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = color,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                    )
+                }
+            }
+        }
         Spacer(Modifier.height(10.dp))
 
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -495,6 +535,7 @@ internal fun AdminAdsNetworksAndPlacementsContent(
                         config = cfg,
                         settings = draftSettings,
                         expanded = expanded,
+                        unityS2sVerified = unityS2sVerified,
                         onToggleExpand = {
                             expandedPlacementKey = if (expanded) null else key
                         },
@@ -507,7 +548,45 @@ internal fun AdminAdsNetworksAndPlacementsContent(
         }
     }
 
-    // Card 3: Collapsible Network Default IDs & App Settings
+    // Card 3: Reward Points & Limits (always visible for quick Admin control)
+    Arena3dCard(accentColor = EmeraldPrimary, contentPadding = PaddingValues(16.dp)) {
+        SectionHeader(
+            title = "Reward Points & Limits",
+            subtitle = "Points per completed rewarded ad and user caps"
+        )
+        Spacer(Modifier.height(10.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Arena3dTextField(
+                value = adRewardBcp,
+                onValueChange = { adRewardBcp = it },
+                label = "BCP / Ad",
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("admin_reward_bcp_per_ad")
+            )
+            Arena3dTextField(
+                value = adLimit,
+                onValueChange = { adLimit = it },
+                label = "Daily Cap",
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("admin_reward_daily_limit")
+            )
+            Arena3dTextField(
+                value = adTotalLimit,
+                onValueChange = { adTotalLimit = it },
+                label = "Lifetime",
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("admin_reward_total_limit")
+            )
+        }
+    }
+
+    // Card 4: Collapsible Network Default IDs & App Settings
     Arena3dCard(accentColor = IndigoAccent, contentPadding = PaddingValues(14.dp)) {
         Row(
             modifier = Modifier
@@ -521,8 +600,8 @@ internal fun AdminAdsNetworksAndPlacementsContent(
             Arena3dIconBadge(icon = Icons.Filled.Settings, accent = IndigoAccent, contentDescription = null, size = 38.dp, iconSize = 20.dp)
             Spacer(Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
-                Text("Network Default IDs & Limits", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                Text("Fallback IDs, AdMob App ID & reward caps", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("Network Default IDs", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                Text("Fallback unit IDs & AdMob App ID", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Icon(
                 imageVector = if (showNetworkDefaults) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
@@ -591,32 +670,6 @@ internal fun AdminAdsNetworksAndPlacementsContent(
                 Arena3dTextField(value = metaRewardedId, onValueChange = { metaRewardedId = it }, label = "Rewarded Placement ID")
                 Arena3dTextField(value = metaNativeId, onValueChange = { metaNativeId = it }, label = "Native Placement ID")
                 Arena3dTextField(value = metaNativeBannerId, onValueChange = { metaNativeBannerId = it }, label = "Native Banner Placement ID")
-
-                Spacer(Modifier.height(4.dp))
-                Text("Reward Caps", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Arena3dTextField(
-                        value = adRewardBcp,
-                        onValueChange = { adRewardBcp = it },
-                        label = "BCP / Ad",
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        modifier = Modifier.weight(1f)
-                    )
-                    Arena3dTextField(
-                        value = adLimit,
-                        onValueChange = { adLimit = it },
-                        label = "Daily Cap",
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        modifier = Modifier.weight(1f)
-                    )
-                    Arena3dTextField(
-                        value = adTotalLimit,
-                        onValueChange = { adTotalLimit = it },
-                        label = "Lifetime",
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        modifier = Modifier.weight(1f)
-                    )
-                }
             }
         }
     }
@@ -648,7 +701,7 @@ internal fun AdminAdsNetworksAndPlacementsContent(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 12.dp)) {
                 Arena3dToggleRow(
                     title = "Automatic Backup Network",
-                    subtitle = "Try the next enabled network if the selected one fails",
+                    subtitle = "When OFF, only the placement's selected network is used",
                     icon = Icons.Filled.Tune,
                     checked = fallbackEnabled,
                     onCheckedChange = { fallbackEnabled = it },
@@ -741,10 +794,15 @@ internal fun AdminAdsNetworksAndPlacementsContent(
                 }
 
                 HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-                Text("Cash-Reward Placement Eligibility", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-                Arena3dToggleRow("Unity Incentivized Rewards", unityCashEligible, { unityCashEligible = it }, accentColor = EmeraldPrimary)
-                Arena3dToggleRow("AdMob Incentivized Rewards", admobCashEligible, { admobCashEligible = it }, accentColor = MaterialTheme.colorScheme.primary)
-                Arena3dToggleRow("Meta Incentivized Rewards", metaCashEligible, { metaCashEligible = it }, accentColor = IndigoAccent)
+                Text("Rewarded Network Policy & Verification", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                Text(
+                    text = "Unity Rewarded Ads load and play normally with the official Unity Ads SDK without UNITY_S2S_SECRET. Withdrawable BCP payouts stay restricted server-side unless verified (AdMob ECDSA SSV unchanged; Meta SSV unchanged; Unity S2S optional/fail-closed).",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Arena3dToggleRow("AdMob Rewarded Eligibility (ECDSA SSV)", admobCashEligible, { admobCashEligible = it }, accentColor = MaterialTheme.colorScheme.primary)
+                Arena3dToggleRow("Unity Rewarded Payouts (Optional S2S)", unityCashEligible, { unityCashEligible = it }, accentColor = EmeraldPrimary)
+                Arena3dToggleRow("Meta Rewarded Eligibility (SSV Token)", metaCashEligible, { metaCashEligible = it }, accentColor = IndigoAccent)
 
                 Arena3dToggleRow(
                     title = "Server-Side Verification (SSV)",
@@ -954,16 +1012,34 @@ private fun PlacementConfigRow(
     config: AdPlacementConfig,
     settings: AdMobSettingsPayload,
     expanded: Boolean,
+    unityS2sVerified: Boolean = false,
     onToggleExpand: () -> Unit,
     onUpdate: (AdPlacementConfig) -> Unit
 ) {
     val selectedNetwork = config.networkEnum()
     val selectedFormat = config.formatEnum()
-    val statusLabel = AdsWaterfallPolicy.resolveUnitStatusLabel(config, settings)
+    val isCashReward = config.category == "REWARD"
+    val requiresSsv = config.key == AdPlacementKeys.TASKS
+    val statusLabel = AdsWaterfallPolicy.resolveUnitStatusLabel(
+        placement = config,
+        settings = settings,
+        isCashRewardPlacement = isCashReward,
+        verifiedOnly = requiresSsv,
+        unityS2sVerified = unityS2sVerified
+    )
+    val resolution = remember(config, settings, isCashReward, requiresSsv, unityS2sVerified) {
+        AdsWaterfallPolicy.resolvePlacementWithDiagnostics(
+            placementKey = config.key,
+            settings = settings,
+            isCashRewardPlacement = isCashReward,
+            verifiedOnly = requiresSsv,
+            unityS2sVerified = unityS2sVerified
+        )
+    }
     val statusColor = when (statusLabel) {
         "Configured", "Default ID" -> EmeraldPrimary
-        "Test Mode" -> GoldAccent
-        "Network OFF" -> MaterialTheme.colorScheme.onSurfaceVariant
+        "Test Mode", "Needs SSV" -> GoldAccent
+        "Network OFF", "Disabled" -> MaterialTheme.colorScheme.onSurfaceVariant
         else -> CoralDanger
     }
 
@@ -1034,8 +1110,43 @@ private fun PlacementConfigRow(
                     modifier = Modifier.padding(top = 10.dp, bottom = 4.dp)
                 ) {
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-                    Text("Network", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
                     val networks = allowedNetworksForPlacement(config)
+                    if (networks.size > 1) {
+                        Text(
+                            text = "Enabled Networks",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(networks) { net ->
+                                val isAllowed = config.isNetworkEnabledForPlacement(net)
+                                Arena3dPillTab(
+                                    selected = isAllowed,
+                                    label = shortNetworkName(net),
+                                    selectedColor = EmeraldPrimary,
+                                    selectedSecondaryColor = EmeraldPrimary,
+                                    onClick = {
+                                        val currentSet = networks.filter { config.isNetworkEnabledForPlacement(it) }.toMutableSet()
+                                        if (isAllowed) {
+                                            if (currentSet.size <= 1) return@Arena3dPillTab
+                                            currentSet.remove(net)
+                                        } else {
+                                            currentSet.add(net)
+                                        }
+                                        val normalized = if (currentSet.size == networks.size) {
+                                            emptyList()
+                                        } else {
+                                            networks.filter { it in currentSet }.map { it.name }
+                                        }
+                                        onUpdate(config.copy(enabledNetworks = normalized))
+                                    },
+                                    modifier = Modifier.testTag("admin_placement_${config.key}_allow_${net.name.lowercase()}")
+                                )
+                            }
+                        }
+                    }
+
+                    Text("Preferred Network", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         items(networks) { net ->
                             Arena3dPillTab(
@@ -1087,6 +1198,40 @@ private fun PlacementConfigRow(
                             label = "Cooldown / Frequency (seconds)",
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             modifier = Modifier.testTag("admin_placement_freq_${config.key}")
+                        )
+                    }
+
+                    val diagCode = resolution.diagnosticCode
+                    if (diagCode != null) {
+                        Surface(
+                            color = CoralDanger.copy(alpha = 0.08f),
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, CoralDanger.copy(alpha = 0.25f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
+                                Text(
+                                    text = "Diagnostic: ${diagCode.name}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = CoralDanger
+                                )
+                                if (resolution.message.isNotBlank()) {
+                                    Text(
+                                        text = resolution.message,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    } else if (resolution.candidates.isNotEmpty()) {
+                        val route = resolution.candidates.joinToString(" → ") { shortNetworkName(it.network) }
+                        Text(
+                            text = "Active route: $route",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = EmeraldPrimary,
+                            fontWeight = FontWeight.Medium
                         )
                     }
                 }

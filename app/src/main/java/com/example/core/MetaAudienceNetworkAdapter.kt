@@ -21,6 +21,7 @@ import com.facebook.ads.InterstitialAdListener
 import com.facebook.ads.NativeAd
 import com.facebook.ads.NativeAdListener
 import com.facebook.ads.NativeBannerAd
+import com.facebook.ads.RewardData
 import com.facebook.ads.RewardedVideoAd
 import com.facebook.ads.RewardedVideoAdListener
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -75,6 +76,8 @@ class MetaAudienceNetworkAdapter(
 
     private var rewardedAd: RewardedVideoAd? = null
     private var loadedRewardedPlacement: String = ""
+    private var loadedRewardedUserId: String = ""
+    private var loadedRewardedClaimId: String = ""
     private var rewardedReady = false
 
     private var interstitialAd: InterstitialAd? = null
@@ -258,7 +261,8 @@ class MetaAudienceNetworkAdapter(
         testMode: Boolean,
         placementTag: String = "watch_ad",
         forceReload: Boolean = false,
-        manualRetry: Boolean = false
+        manualRetry: Boolean = false,
+        userId: String = ""
     ) {
         runOnMain {
             val clean = placementId.trim()
@@ -282,7 +286,10 @@ class MetaAudienceNetworkAdapter(
             }
             ensureInitialized(effectiveTestMode)
 
-            if (isRewardedReady(clean)) {
+            val cleanUserId = userId.trim()
+            val userMatches = cleanUserId.isEmpty() ||
+                (loadedRewardedUserId == cleanUserId && loadedRewardedClaimId.isNotEmpty())
+            if (isRewardedReady(clean) && userMatches) {
                 _rewardedState.value = AdLoadState.Ready
                 updateStatus(AdRuntimeStatus.LOADED, AdFormatType.REWARDED, placementTag, testMode = effectiveTestMode)
                 return@runOnMain
@@ -292,7 +299,9 @@ class MetaAudienceNetworkAdapter(
             val gate = coordinator.canStartLoad(
                 key = slotKey,
                 minReloadIntervalMs = AdLoadCoordinator.META_FULLSCREEN_MIN_RELOAD_MS,
-                ignoreCooldown = forceReload || manualRetry
+                ignoreCooldown = forceReload || manualRetry,
+                manualRetryFloorMs = AdLoadCoordinator.META_FULLSCREEN_MIN_RELOAD_MS,
+                respectBackoffOnManualRetry = true
             )
             when (gate) {
                 LoadGateDecision.BlockedInFlight -> {
@@ -340,6 +349,14 @@ class MetaAudienceNetworkAdapter(
             rewardedAd = null
             rewardedReady = false
             loadedRewardedPlacement = clean
+            val dateKey = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+            val boundClaimId = if (cleanUserId.isNotEmpty()) {
+                "ad_meta_${cleanUserId}_${dateKey}_${UUID.randomUUID().toString().replace("-", "").take(10)}"
+            } else {
+                ""
+            }
+            loadedRewardedUserId = cleanUserId
+            loadedRewardedClaimId = boundClaimId
             coordinator.onLoadStarted(slotKey)
             _rewardedState.value = AdLoadState.Loading
             updateStatus(AdRuntimeStatus.LOADING, AdFormatType.REWARDED, placementTag, testMode = effectiveTestMode)
@@ -459,11 +476,11 @@ class MetaAudienceNetworkAdapter(
                     }
                 }
                 rewardedAd = ad
-                ad.loadAd(
-                    ad.buildLoadAdConfig()
-                        .withAdListener(listener)
-                        .build()
-                )
+                val loadCfgBuilder = ad.buildLoadAdConfig().withAdListener(listener)
+                if (cleanUserId.isNotEmpty() && boundClaimId.isNotEmpty()) {
+                    loadCfgBuilder.withRewardData(RewardData(cleanUserId, boundClaimId))
+                }
+                ad.loadAd(loadCfgBuilder.build())
             } catch (e: Exception) {
                 val msg = e.localizedMessage ?: "Meta rewarded load error"
                 coordinator.onLoadFailed(slotKey, "EXC", msg)
@@ -497,7 +514,10 @@ class MetaAudienceNetworkAdapter(
                 return@runOnMain
             }
             val current = rewardedAd
-            if (isRewardedReady(clean) && current != null) {
+            val cleanUserId = userId.trim()
+            val isBoundForUser = cleanUserId.isEmpty() ||
+                (loadedRewardedUserId == cleanUserId && loadedRewardedClaimId.isNotEmpty())
+            if (isRewardedReady(clean) && current != null && isBoundForUser) {
                 cancelPendingShow()
                 presentRewardedInternal(
                     ad = current,
@@ -541,7 +561,14 @@ class MetaAudienceNetworkAdapter(
                 // Already loading — wait for the in-flight request instead of destroying and reloading!
                 return@runOnMain
             }
-            loadRewardedAd(clean, effectiveTestMode, placementTag, forceReload = false, manualRetry = true)
+            loadRewardedAd(
+                placementId = clean,
+                testMode = effectiveTestMode,
+                placementTag = placementTag,
+                forceReload = false,
+                manualRetry = true,
+                userId = cleanUserId
+            )
         }
     }
 
@@ -557,7 +584,8 @@ class MetaAudienceNetworkAdapter(
         updateStatus(AdRuntimeStatus.SHOWING, AdFormatType.REWARDED, pending.placementTag, testMode = pending.testMode)
 
         val dateKey = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
-        val claimId = "ad_meta_${pending.userId}_${dateKey}_${UUID.randomUUID().toString().replace("-", "").take(10)}"
+        val claimId = loadedRewardedClaimId.takeIf { it.isNotBlank() && loadedRewardedUserId == pending.userId.trim() }
+            ?: "ad_meta_${pending.userId}_${dateKey}_${UUID.randomUUID().toString().replace("-", "").take(10)}"
         activeRewardedCallbacks = ActiveRewardedCallbacks(
             onEarned = { unitId -> pending.onEarnedReward(unitId, claimId) },
             onDismissedWithoutReward = pending.onDismissedWithoutReward
@@ -758,7 +786,9 @@ class MetaAudienceNetworkAdapter(
                 ignoreCooldown = false
             )
             if (gate != LoadGateDecision.Allowed) {
-                Log.d(TAG, "Meta requestAndShowInterstitial blocked ($clean): $gate")
+                val msg = AdRewardedStateResolver.formatWaitMessage(gate, "Meta")
+                Log.d(TAG, "Meta requestAndShowInterstitial blocked ($clean): $msg")
+                onDiagnostic(AdDiagnosticStage.COOLDOWN, AdFormatType.INTERSTITIAL, placementTag, clean, "WAIT", msg)
                 finish(false)
                 return@runOnMain
             }
@@ -970,8 +1000,10 @@ class MetaAudienceNetworkAdapter(
             maxAutoRetries = 3
         )
         if (gate != LoadGateDecision.Allowed) {
-            Log.d(TAG, "Meta native load throttled ($slotKey): $gate")
-            runOnMain { onFailed("Meta native throttled") }
+            val msg = AdRewardedStateResolver.formatWaitMessage(gate, "Meta")
+            Log.d(TAG, "Meta native load throttled ($slotKey): $msg")
+            onDiagnostic(AdDiagnosticStage.COOLDOWN, AdFormatType.NATIVE, placementTag, clean, "WAIT", msg)
+            runOnMain { onFailed(msg) }
             return null
         }
 
@@ -1064,8 +1096,10 @@ class MetaAudienceNetworkAdapter(
             maxAutoRetries = 3
         )
         if (gate != LoadGateDecision.Allowed) {
-            Log.d(TAG, "Meta native banner load throttled ($slotKey): $gate")
-            runOnMain { onFailed("Meta native banner throttled") }
+            val msg = AdRewardedStateResolver.formatWaitMessage(gate, "Meta")
+            Log.d(TAG, "Meta native banner load throttled ($slotKey): $msg")
+            onDiagnostic(AdDiagnosticStage.COOLDOWN, AdFormatType.NATIVE_BANNER, placementTag, clean, "WAIT", msg)
+            runOnMain { onFailed(msg) }
             return null
         }
 

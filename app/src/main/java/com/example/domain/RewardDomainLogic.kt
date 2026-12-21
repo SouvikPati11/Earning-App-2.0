@@ -1501,6 +1501,23 @@ object ReviewEligibilityPolicy {
     }
 }
 
+enum class AdResolutionDiagnosticCode(val label: String) {
+    NETWORK_DISABLED("Network Disabled"),
+    PLACEMENT_DISABLED("Placement Disabled"),
+    MISSING_AD_UNIT_ID("Missing Ad Unit ID"),
+    INVALID_CONFIGURATION("Invalid Configuration"),
+    PROVIDER_POLICY_RESTRICTED("Provider Policy Restricted"),
+    SERVER_VERIFICATION_REQUIRED("Server Verification Required"),
+    NO_ELIGIBLE_NETWORK("No Eligible Network")
+}
+
+data class AdPlacementResolution(
+    val candidates: List<ResolvedAdCandidate>,
+    val diagnosticCode: AdResolutionDiagnosticCode? = null,
+    val message: String = "",
+    val networkReasons: Map<AdNetworkType, AdResolutionDiagnosticCode> = emptyMap()
+)
+
 data class ResolvedAdCandidate(
     val network: AdNetworkType,
     val format: AdFormatType,
@@ -1510,6 +1527,8 @@ data class ResolvedAdCandidate(
 )
 
 object AdsWaterfallPolicy {
+    private const val GOOGLE_SAMPLE_PUBLISHER_PREFIX = "ca-app-pub-3940256099942544"
+
     private val PASSIVE_FORMATS = setOf(
         AdFormatType.BANNER,
         AdFormatType.MEDIUM_RECTANGLE,
@@ -1525,6 +1544,9 @@ object AdsWaterfallPolicy {
         AdFormatType.NATIVE,
         AdFormatType.NATIVE_BANNER
     )
+
+    fun isGoogleTestUnitId(unitId: String): Boolean =
+        unitId.trim().startsWith(GOOGLE_SAMPLE_PUBLISHER_PREFIX)
 
     /**
      * Exact SDK format compatibility verified against bundled AARs:
@@ -1628,40 +1650,82 @@ object AdsWaterfallPolicy {
         }
     }
 
+    fun isNetworkServerVerifiedForTasks(
+        network: AdNetworkType,
+        unityS2sVerified: Boolean = false
+    ): Boolean = when (network) {
+        AdNetworkType.ADMOB -> true
+        AdNetworkType.UNITY -> unityS2sVerified
+        AdNetworkType.META -> false
+    }
+
     fun resolveUnitStatusLabel(
         placement: AdPlacementConfig,
-        settings: AdMobSettingsPayload
+        settings: AdMobSettingsPayload,
+        isCashRewardPlacement: Boolean = placement.category == "REWARD",
+        verifiedOnly: Boolean = placement.key == AdPlacementKeys.TASKS,
+        unityS2sVerified: Boolean = false
     ): String {
         val network = placement.networkEnum()
         val format = placement.formatEnum()
+        if (!settings.adsEnabled || !placement.enabled) return "Disabled"
         if (!isFormatSupportedByNetwork(network, format)) return "Unsupported"
-        if (!settings.isNetworkEnabled(network)) return "Network OFF"
+        if (!settings.isNetworkEnabled(network) || !placement.isNetworkEnabledForPlacement(network)) return "Network OFF"
+        if (format == AdFormatType.REWARDED && verifiedOnly && !isNetworkServerVerifiedForTasks(network, unityS2sVerified)) {
+            return "Needs SSV"
+        }
+        if (format == AdFormatType.REWARDED && isCashRewardPlacement && !settings.isCashRewardPolicyApproved(network)) {
+            return "Policy OFF"
+        }
         val unit = placement.adUnitId.trim()
         val fallback = defaultUnitIdForNetworkFormat(network, format, settings)
+        val effectiveUnit = unit.ifBlank { fallback }
+        val networkTestMode = settings.isNetworkTestMode(network)
         return when {
-            network == AdNetworkType.ADMOB && settings.admobTestMode -> "Test Mode"
+            network == AdNetworkType.ADMOB && !networkTestMode && isGoogleTestUnitId(effectiveUnit) -> "Test ID in Prod"
+            network == AdNetworkType.ADMOB && networkTestMode -> "Test Mode"
+            network == AdNetworkType.UNITY && settings.unityGameId.isBlank() -> "Missing ID"
             unit.isNotBlank() -> "Configured"
-            network == AdNetworkType.UNITY && settings.unityGameId.isNotBlank() && fallback.isNotBlank() -> "Default ID"
-            network != AdNetworkType.UNITY && fallback.isNotBlank() -> "Default ID"
+            fallback.isNotBlank() -> "Default ID"
             else -> "Missing ID"
         }
     }
 
-    fun resolvePlacementCandidates(
+    fun resolvePlacementWithDiagnostics(
         placementKey: String,
         settings: AdMobSettingsPayload,
         formatOverride: AdFormatType? = null,
         isCashRewardPlacement: Boolean = false,
+        verifiedOnly: Boolean = false,
         userRemoveAdsUnlocked: Boolean = false,
-        forceTestMode: Boolean = false
-    ): List<ResolvedAdCandidate> {
-        if (!settings.adsEnabled) return emptyList()
+        forceTestMode: Boolean = false,
+        unityS2sVerified: Boolean = false
+    ): AdPlacementResolution {
         val normalizedKey = AdMobSettingsPayload.normalizePlacementKey(placementKey)
         val placement = settings.placementConfigFor(normalizedKey)
         val format = formatOverride ?: placement.formatEnum()
 
-        if (format in PASSIVE_FORMATS && userRemoveAdsUnlocked) return emptyList()
-        if (!placement.enabled) return emptyList()
+        if (!settings.adsEnabled) {
+            return AdPlacementResolution(
+                candidates = emptyList(),
+                diagnosticCode = AdResolutionDiagnosticCode.PLACEMENT_DISABLED,
+                message = "Global Ads toggle is disabled in Admin Panel."
+            )
+        }
+        if (format in PASSIVE_FORMATS && userRemoveAdsUnlocked) {
+            return AdPlacementResolution(
+                candidates = emptyList(),
+                diagnosticCode = AdResolutionDiagnosticCode.PLACEMENT_DISABLED,
+                message = "Passive ads are hidden because Remove Ads is unlocked."
+            )
+        }
+        if (!placement.enabled) {
+            return AdPlacementResolution(
+                candidates = emptyList(),
+                diagnosticCode = AdResolutionDiagnosticCode.PLACEMENT_DISABLED,
+                message = "${placement.displayName} placement is disabled in Admin Panel."
+            )
+        }
 
         val formatGloballyEnabled = when (format) {
             AdFormatType.REWARDED -> settings.rewardedEnabled
@@ -1674,31 +1738,70 @@ object AdsWaterfallPolicy {
             AdFormatType.APP_OPEN -> settings.appOpenEnabled
         }
         val explicitlyConfigured = settings.placementConfigs.containsKey(normalizedKey)
-        if (!explicitlyConfigured && !formatGloballyEnabled) return emptyList()
+        if (!explicitlyConfigured && !formatGloballyEnabled) {
+            return AdPlacementResolution(
+                candidates = emptyList(),
+                diagnosticCode = AdResolutionDiagnosticCode.PLACEMENT_DISABLED,
+                message = "${format.name} format is disabled in Admin Panel."
+            )
+        }
         if (!explicitlyConfigured && placementKey.isNotBlank() && !settings.isScreenPlacementEnabled(placementKey)) {
-            return emptyList()
+            return AdPlacementResolution(
+                candidates = emptyList(),
+                diagnosticCode = AdResolutionDiagnosticCode.PLACEMENT_DISABLED,
+                message = "Screen placement '$normalizedKey' is disabled in Admin Panel."
+            )
         }
 
         val preferredNetwork = placement.networkEnum()
-        val orderedNetworks = listOf(preferredNetwork) +
-            settings.resolvedPriorityOrder().filterNot { it == preferredNetwork }
+        // Never silently override Admin's selected network when automatic fallback is OFF.
+        val orderedNetworks = if (settings.fallbackEnabled) {
+            listOf(preferredNetwork) + settings.resolvedPriorityOrder().filterNot { it == preferredNetwork }
+        } else {
+            listOf(preferredNetwork)
+        }
 
-        val candidates = orderedNetworks.mapNotNull { network ->
-            if (!settings.isNetworkEnabled(network)) return@mapNotNull null
-            if (!isFormatSupportedByNetwork(network, format)) return@mapNotNull null
+        val candidates = mutableListOf<ResolvedAdCandidate>()
+        val reasons = linkedMapOf<AdNetworkType, AdResolutionDiagnosticCode>()
+
+        orderedNetworks.forEach { network ->
+            if (!settings.isNetworkEnabled(network) || !placement.isNetworkEnabledForPlacement(network)) {
+                reasons[network] = AdResolutionDiagnosticCode.NETWORK_DISABLED
+                return@forEach
+            }
+            if (!isFormatSupportedByNetwork(network, format)) {
+                reasons[network] = AdResolutionDiagnosticCode.INVALID_CONFIGURATION
+                return@forEach
+            }
+            if (format == AdFormatType.REWARDED && verifiedOnly && !isNetworkServerVerifiedForTasks(network, unityS2sVerified)) {
+                reasons[network] = AdResolutionDiagnosticCode.SERVER_VERIFICATION_REQUIRED
+                return@forEach
+            }
             if (format == AdFormatType.REWARDED && isCashRewardPlacement && !settings.isCashRewardPolicyApproved(network)) {
-                return@mapNotNull null
+                reasons[network] = AdResolutionDiagnosticCode.PROVIDER_POLICY_RESTRICTED
+                return@forEach
             }
             val effectiveTestMode = forceTestMode || settings.isNetworkTestMode(network)
             val unitId = resolvePlacementUnitId(placement, network, format, settings)
             // When debug forces test mode on AdMob, allow candidate even if Admin left production unit blank
+            if (network == AdNetworkType.ADMOB && !effectiveTestMode && isGoogleTestUnitId(unitId)) {
+                reasons[network] = AdResolutionDiagnosticCode.INVALID_CONFIGURATION
+                return@forEach
+            }
+            if (network == AdNetworkType.UNITY && settings.unityGameId.isBlank()) {
+                reasons[network] = AdResolutionDiagnosticCode.MISSING_AD_UNIT_ID
+                return@forEach
+            }
             val configured = if (forceTestMode && network == AdNetworkType.ADMOB) {
                 true
             } else {
                 isUnitConfigured(network, format, settings, unitId)
             }
-            if (!configured) return@mapNotNull null
-            ResolvedAdCandidate(
+            if (!configured) {
+                reasons[network] = AdResolutionDiagnosticCode.MISSING_AD_UNIT_ID
+                return@forEach
+            }
+            candidates += ResolvedAdCandidate(
                 network = network,
                 format = format,
                 unitId = unitId,
@@ -1706,8 +1809,85 @@ object AdsWaterfallPolicy {
                 placementKey = normalizedKey
             )
         }
-        return if (settings.fallbackEnabled) candidates else candidates.take(1)
+
+        if (candidates.isNotEmpty()) {
+            return AdPlacementResolution(
+                candidates = candidates,
+                diagnosticCode = null,
+                message = "",
+                networkReasons = reasons
+            )
+        }
+
+        val distinctReasons = reasons.values.toSet()
+        val finalCode = when {
+            distinctReasons.size == 1 -> distinctReasons.first()
+            !settings.fallbackEnabled && reasons[preferredNetwork] != null -> reasons.getValue(preferredNetwork)
+            AdResolutionDiagnosticCode.SERVER_VERIFICATION_REQUIRED in distinctReasons &&
+                reasons.keys.all { it != AdNetworkType.ADMOB || reasons[it] == AdResolutionDiagnosticCode.NETWORK_DISABLED } ->
+                AdResolutionDiagnosticCode.SERVER_VERIFICATION_REQUIRED
+            else -> AdResolutionDiagnosticCode.NO_ELIGIBLE_NETWORK
+        }
+        val finalMsg = buildDiagnosticMessage(
+            code = finalCode,
+            placement = placement,
+            preferredNetwork = preferredNetwork,
+            fallbackEnabled = settings.fallbackEnabled,
+            reasons = reasons
+        )
+        return AdPlacementResolution(
+            candidates = emptyList(),
+            diagnosticCode = finalCode,
+            message = finalMsg,
+            networkReasons = reasons
+        )
     }
+
+    private fun buildDiagnosticMessage(
+        code: AdResolutionDiagnosticCode,
+        placement: AdPlacementConfig,
+        preferredNetwork: AdNetworkType,
+        fallbackEnabled: Boolean,
+        reasons: Map<AdNetworkType, AdResolutionDiagnosticCode>
+    ): String {
+        val target = if (fallbackEnabled) "enabled networks" else preferredNetwork.label
+        return when (code) {
+            AdResolutionDiagnosticCode.NETWORK_DISABLED ->
+                "${preferredNetwork.label} is disabled in Admin Panel."
+            AdResolutionDiagnosticCode.PLACEMENT_DISABLED ->
+                "${placement.displayName} is disabled in Admin Panel."
+            AdResolutionDiagnosticCode.MISSING_AD_UNIT_ID ->
+                "Missing Ad Unit / Placement ID for ${placement.displayName} ($target)."
+            AdResolutionDiagnosticCode.INVALID_CONFIGURATION ->
+                "Invalid format or test Ad Unit ID configuration for ${placement.displayName} ($target)."
+            AdResolutionDiagnosticCode.PROVIDER_POLICY_RESTRICTED ->
+                "Rewarded eligibility toggle is OFF for $target in Admin Panel."
+            AdResolutionDiagnosticCode.SERVER_VERIFICATION_REQUIRED ->
+                "Backend requires AdMob ECDSA SSV for this rewarded claim; Unity/Meta server verification is not enabled."
+            AdResolutionDiagnosticCode.NO_ELIGIBLE_NETWORK -> {
+                val breakdown = reasons.entries.joinToString(", ") { "${it.key.label}: ${it.value.name}" }
+                if (breakdown.isNotBlank()) "No eligible network ($breakdown)."
+                else "No eligible network configured for ${placement.displayName}."
+            }
+        }
+    }
+
+    fun resolvePlacementCandidates(
+        placementKey: String,
+        settings: AdMobSettingsPayload,
+        formatOverride: AdFormatType? = null,
+        isCashRewardPlacement: Boolean = false,
+        userRemoveAdsUnlocked: Boolean = false,
+        forceTestMode: Boolean = false
+    ): List<ResolvedAdCandidate> = resolvePlacementWithDiagnostics(
+        placementKey = placementKey,
+        settings = settings,
+        formatOverride = formatOverride,
+        isCashRewardPlacement = isCashRewardPlacement,
+        verifiedOnly = false,
+        userRemoveAdsUnlocked = userRemoveAdsUnlocked,
+        forceTestMode = forceTestMode
+    ).candidates
 
     fun eligibleNetworksFor(
         format: AdFormatType,

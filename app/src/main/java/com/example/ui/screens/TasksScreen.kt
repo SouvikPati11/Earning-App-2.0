@@ -53,6 +53,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.core.UiState
 import com.example.data.model.CmsPageConfig
+import com.example.data.model.DiamondConfigPayload
+import com.example.data.model.DiamondWallet
 import com.example.data.model.EarningTask
 import com.example.data.model.SubmissionStatus
 import com.example.data.model.TaskLifecycleStatus
@@ -63,6 +65,8 @@ import com.example.ui.components.Arena3dCard
 import com.example.ui.components.Arena3dCompactButton
 import com.example.ui.components.Arena3dDialog
 import com.example.ui.components.Arena3dIconBadge
+import com.example.ui.components.CreateTaskWithDiamondDialog
+import com.example.ui.components.DiamondBalanceCard
 import com.example.ui.components.Arena3dPageHeroHeader
 import com.example.ui.components.Arena3dPillTab
 import com.example.ui.components.Arena3dSecondaryButton
@@ -141,15 +145,32 @@ internal fun encodeProofImageToDataUri(
 fun TasksScreen(
     tasksState: UiState<List<EarningTask>>,
     submissions: List<TaskSubmission>,
+    diamondWallet: DiamondWallet = DiamondWallet(),
+    diamondConfig: DiamondConfigPayload = DiamondConfigPayload(),
     cmsPage: CmsPageConfig = CmsPageConfig(),
     tasksEnabled: Boolean = true,
     inFlightActions: Set<String> = emptySet(),
     claimingSubmissionId: String? = null,
     onSubmitTask: (EarningTask, String, String, String, () -> Unit) -> Unit,
-    onClaimApprovedTask: (TaskSubmission, () -> Unit) -> Unit = { _, _ -> }
+    onClaimApprovedTask: (TaskSubmission, () -> Unit) -> Unit = { _, _ -> },
+    onCreateTaskWithDiamond: (
+        idempotencyKey: String,
+        title: String,
+        description: String,
+        instructions: String,
+        category: String,
+        rewardBcp: Long,
+        externalUrl: String,
+        requiresScreenshot: Boolean,
+        requiresText: Boolean,
+        requiresReference: Boolean,
+        requiresUrl: Boolean,
+        onResult: (Result<String>) -> Unit
+    ) -> Unit = { _, _, _, _, _, _, _, _, _, _, _, _ -> }
 ) {
     var selectedFilter by remember { mutableStateOf(TaskFilter.AVAILABLE) }
     var activeTask by remember { mutableStateOf<EarningTask?>(null) }
+    var showCreateTaskDialog by remember { mutableStateOf(false) }
     val uriHandler = LocalUriHandler.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -188,6 +209,14 @@ fun TasksScreen(
                 icon = Icons.Filled.Assignment,
                 badgeText = "${availableTasks.size} OPEN",
                 badgeColor = GoldAccent
+            )
+            Spacer(Modifier.height(10.dp))
+            DiamondBalanceCard(
+                diamondWallet = diamondWallet,
+                taskFeeDiamonds = diamondConfig.taskCreationFeeDiamonds,
+                actionLabel = "Create Task",
+                actionTestTag = "create_task_diamond_button",
+                onActionClick = { showCreateTaskDialog = true }
             )
             if (!tasksEnabled) {
                 Spacer(Modifier.height(10.dp))
@@ -528,6 +557,24 @@ fun TasksScreen(
                 }
             }
         }
+    }
+
+    if (showCreateTaskDialog) {
+        CreateTaskWithDiamondDialog(
+            diamondWallet = diamondWallet,
+            diamondConfig = diamondConfig,
+            isSubmitting = "create_task_diamond" in inFlightActions,
+            onDismiss = { showCreateTaskDialog = false },
+            onSubmit = { key, title, desc, instr, cat, reward, url, reqShot, reqText, reqRef, reqUrl ->
+                onCreateTaskWithDiamond(
+                    key, title, desc, instr, cat, reward, url, reqShot, reqText, reqRef, reqUrl
+                ) { result ->
+                    if (result.isSuccess) {
+                        showCreateTaskDialog = false
+                    }
+                }
+            }
+        )
     }
 }
 
