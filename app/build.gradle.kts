@@ -129,6 +129,29 @@ fun toJavaStringLiteral(value: String): String {
   return "\"$escaped\""
 }
 
+fun resolveOptionalDebugSetting(key: String): String {
+  val fromEnv = providers.environmentVariable(key).orNull?.trim().orEmpty()
+  if (fromEnv.isNotEmpty()) return fromEnv
+  val fromProp = providers.gradleProperty(key).orNull?.trim().orEmpty()
+  if (fromProp.isNotEmpty()) return fromProp
+  val dotEnvFile = rootProject.layout.projectDirectory.file(".env").asFile
+  if (dotEnvFile.exists()) {
+    dotEnvFile.readLines().forEach { line ->
+      val trimmed = line.trim()
+      if (trimmed.isNotEmpty() && !trimmed.startsWith("#")) {
+        val idx = trimmed.indexOf('=')
+        if (idx > 0 && trimmed.substring(0, idx).trim() == key) {
+          return trimmed.substring(idx + 1).trim()
+            .removeSurrounding("\"")
+            .removeSurrounding("'")
+            .trim()
+        }
+      }
+    }
+  }
+  return ""
+}
+
 android {
   namespace = "com.example"
   compileSdk { version = release(36) { minorApiLevel = 1 } }
@@ -176,6 +199,8 @@ android {
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
       signingConfig = signingConfigs.getByName("debugConfig")
+      // Strictly debug-only URL pointing to the separate dev Worker; NEVER embed shared secrets in the APK.
+      buildConfigField("String", "DEV_TEST_BACKEND_URL", toJavaStringLiteral(resolveOptionalDebugSetting("DEV_TEST_BACKEND_URL")))
     }
   }
   compileOptions {
@@ -200,6 +225,8 @@ secrets {
   defaultPropertiesFileName = ".env.example"
   ignoreList.add("FIREBASE_APPCHECK_DEBUG_TOKEN")
   ignoreList.add("BACKEND_BASE_URL")
+  ignoreList.add("DEV_TEST_BACKEND_URL")
+  ignoreList.add("DEV_TEST_AD_SECRET")
 }
 
 googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.ERROR }

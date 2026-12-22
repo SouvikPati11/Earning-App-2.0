@@ -1664,7 +1664,8 @@ object AdsWaterfallPolicy {
         settings: AdMobSettingsPayload,
         isCashRewardPlacement: Boolean = placement.category == "REWARD",
         verifiedOnly: Boolean = placement.key == AdPlacementKeys.TASKS,
-        unityS2sVerified: Boolean = false
+        unityS2sVerified: Boolean = false,
+        forceTestMode: Boolean = false
     ): String {
         val network = placement.networkEnum()
         val format = placement.formatEnum()
@@ -1680,7 +1681,7 @@ object AdsWaterfallPolicy {
         val unit = placement.adUnitId.trim()
         val fallback = defaultUnitIdForNetworkFormat(network, format, settings)
         val effectiveUnit = unit.ifBlank { fallback }
-        val networkTestMode = settings.isNetworkTestMode(network)
+        val networkTestMode = forceTestMode || settings.isNetworkTestMode(network)
         return when {
             network == AdNetworkType.ADMOB && !networkTestMode && isGoogleTestUnitId(effectiveUnit) -> "Test ID in Prod"
             network == AdNetworkType.ADMOB && networkTestMode -> "Test Mode"

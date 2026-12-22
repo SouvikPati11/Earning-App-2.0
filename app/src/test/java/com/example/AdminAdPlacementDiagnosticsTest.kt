@@ -609,5 +609,62 @@ class AdminAdPlacementDiagnosticsTest {
         assertEquals("pend_u1_claim1", pendingUi.pendingId)
         assertEquals(1, pendingUi.attempt)
     }
+
+    @Test
+    fun `debug forceTestMode falls back from restricted Unity and Meta to AdMob even when prod unit ID is blank`() {
+        val watchCfg = AdPlacementConfig(
+            key = AdPlacementKeys.WATCH_AD,
+            displayName = "Reward Video Ads",
+            category = "REWARD",
+            enabled = true,
+            network = AdNetworkType.UNITY.name,
+            format = AdFormatType.REWARDED.name
+        )
+        val settings = baseSettings(
+            fallbackEnabled = true,
+            admobEnabled = true,
+            unityEnabled = true,
+            metaEnabled = true,
+            admobTestMode = false,
+            admobCashApproved = true,
+            unityCashApproved = false,
+            metaCashApproved = false,
+            rewardedUnitId = "",
+            placementConfigs = mapOf(AdPlacementKeys.WATCH_AD to watchCfg)
+        )
+
+        val releaseRes = AdsWaterfallPolicy.resolvePlacementWithDiagnostics(
+            placementKey = AdPlacementKeys.WATCH_AD,
+            settings = settings,
+            isCashRewardPlacement = true,
+            forceTestMode = false
+        )
+        assertTrue(releaseRes.candidates.isEmpty())
+        assertEquals(AdResolutionDiagnosticCode.NO_ELIGIBLE_NETWORK, releaseRes.diagnosticCode)
+        assertEquals(AdResolutionDiagnosticCode.PROVIDER_POLICY_RESTRICTED, releaseRes.networkReasons[AdNetworkType.UNITY])
+        assertEquals(AdResolutionDiagnosticCode.MISSING_AD_UNIT_ID, releaseRes.networkReasons[AdNetworkType.ADMOB])
+        assertEquals(AdResolutionDiagnosticCode.PROVIDER_POLICY_RESTRICTED, releaseRes.networkReasons[AdNetworkType.META])
+
+        val debugRes = AdsWaterfallPolicy.resolvePlacementWithDiagnostics(
+            placementKey = AdPlacementKeys.WATCH_AD,
+            settings = settings,
+            isCashRewardPlacement = true,
+            forceTestMode = true
+        )
+        assertNull(debugRes.diagnosticCode)
+        assertEquals(listOf(AdNetworkType.ADMOB), debugRes.candidates.map { it.network })
+        assertTrue(debugRes.candidates.first().useTestMode)
+
+        assertEquals(
+            "Test Mode",
+            AdsWaterfallPolicy.resolveUnitStatusLabel(
+                placement = watchCfg.copy(network = AdNetworkType.ADMOB.name),
+                settings = settings,
+                isCashRewardPlacement = true,
+                forceTestMode = true
+            )
+        )
+    }
 }
+
 

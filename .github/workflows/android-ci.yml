@@ -576,6 +576,20 @@ jobs:
           ADMOB_APP_ID: ${{ secrets.ADMOB_APP_ID }}
         run: ./gradlew :app:processReleaseGoogleServices :app:assembleRelease :app:bundleRelease --no-daemon
 
+      - name: Verify Release Cannot Access Dev E2E Endpoint
+        run: |
+          set -euo pipefail
+          RELEASE_BC="app/build/generated/source/buildConfig/release/com/example/BuildConfig.java"
+          if grep -q 'DEV_TEST_' "$RELEASE_BC"; then
+            echo "ERROR: Found DEV_TEST_ field in Release BuildConfig!" >&2
+            exit 1
+          fi
+          if grep -qE 'test-ad-credit|OkHttpClient|Request\.Builder' app/src/release/java/com/example/debug/DevAdE2eVerifier.kt; then
+            echo "ERROR: Release DevAdE2eVerifier stub must contain zero network or dev-endpoint code!" >&2
+            exit 1
+          fi
+          echo "Verified Release BuildConfig and stub have zero dev-endpoint access."
+
       - name: Verify Signed Release APK and AAB
         env:
           EXPECTED_UPLOAD_SHA1: ${{ steps.verify_keystore.outputs.upload_sha1 }}

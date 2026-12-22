@@ -1288,7 +1288,8 @@ class AdminRepository(
                     network = rawCfg.network.trim().uppercase().ifBlank { base.network },
                     format = rawCfg.format.trim().uppercase().ifBlank { base.format },
                     adUnitId = rawCfg.adUnitId.trim(),
-                    frequencySeconds = rawCfg.frequencySeconds.coerceIn(0L, 86400L)
+                    frequencySeconds = rawCfg.frequencySeconds.coerceIn(0L, 86400L),
+                    enabledNetworks = rawCfg.enabledNetworks.map { it.trim().uppercase() }.filter { it.isNotBlank() }.distinct()
                 )
                 val net = merged.networkEnum()
                 val fmt = merged.formatEnum()

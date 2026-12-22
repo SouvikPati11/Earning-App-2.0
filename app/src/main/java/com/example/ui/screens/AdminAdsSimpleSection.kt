@@ -66,6 +66,7 @@ import com.example.data.model.AdNetworkType
 import com.example.data.model.AdPlacementConfig
 import com.example.data.model.AdPlacementKeys
 import com.example.data.model.GlobalAdMode
+import com.example.domain.AdResolutionDiagnosticCode
 import com.example.domain.AdsWaterfallPolicy
 import com.example.ui.components.Arena3dCard
 import com.example.ui.components.Arena3dCompactButton
@@ -991,7 +992,8 @@ private fun PlacementConfigRow(
         settings = settings,
         isCashRewardPlacement = isCashReward,
         verifiedOnly = requiresSsv,
-        unityS2sVerified = unityS2sVerified
+        unityS2sVerified = unityS2sVerified,
+        forceTestMode = BuildConfig.DEBUG
     )
     val resolution = remember(config, settings, isCashReward, requiresSsv, unityS2sVerified) {
         AdsWaterfallPolicy.resolvePlacementWithDiagnostics(
@@ -999,7 +1001,8 @@ private fun PlacementConfigRow(
             settings = settings,
             isCashRewardPlacement = isCashReward,
             verifiedOnly = requiresSsv,
-            unityS2sVerified = unityS2sVerified
+            unityS2sVerified = unityS2sVerified,
+            forceTestMode = BuildConfig.DEBUG
         )
     }
     val statusColor = when (statusLabel) {
@@ -1189,12 +1192,20 @@ private fun PlacementConfigRow(
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
+                                if (AdResolutionDiagnosticCode.MISSING_AD_UNIT_ID in resolution.networkReasons.values) {
+                                    Text(
+                                        text = "Enter your real AdMob Rewarded Unit ID in Network Defaults (or above) for production builds.",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                             }
                         }
                     } else if (resolution.candidates.isNotEmpty()) {
                         val route = resolution.candidates.joinToString(" → ") { shortNetworkName(it.network) }
+                        val routeSuffix = if (resolution.candidates.any { it.useTestMode }) " (Test Mode)" else ""
                         Text(
-                            text = "Active route: $route",
+                            text = "Active route: $route$routeSuffix",
                             style = MaterialTheme.typography.labelSmall,
                             color = EmeraldPrimary,
                             fontWeight = FontWeight.Medium

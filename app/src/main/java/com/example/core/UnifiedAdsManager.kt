@@ -549,6 +549,8 @@ class UnifiedAdsManager(
             settings.rewardedEnabled,
             settings.interstitialEnabled,
             settings.priorityOrder.joinToString(","),
+            settings.fallbackEnabled,
+            settings.placementConfigs[com.example.data.model.AdPlacementKeys.WATCH_AD]?.toString().orEmpty(),
             userRemoveAdsUnlocked
         ).joinToString("|")
         val configChanged = lastPreloadKey != preloadKey
@@ -581,7 +583,9 @@ class UnifiedAdsManager(
         val eligibleRewarded = watchResolution.candidates.map { it.network }.distinct()
         activeRewardedCandidates = eligibleRewarded
         activeRewardedPolicyBlockedMessage = if (settings.rewardedEnabled && eligibleRewarded.isEmpty()) {
-            "Rewarded cash-reward policy is OFF in Admin Panel. Enable network approval after policy confirmation."
+            watchResolution.message.ifBlank {
+                "No eligible rewarded ad network is configured."
+            }
         } else {
             null
         }

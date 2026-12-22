@@ -1,0 +1,463 @@
+name: Deploy Dev E2E Worker & Debug APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      allowed_test_emails:
+        description: 'Comma-separated verified Firebase emails allowed on dev E2E endpoint'
+        required: true
+        type: string
+        default: 'souvikpatiofficial@gmail.com'
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: bcp-reward-dev-e2e
+  cancel-in-progress: false
+
+jobs:
+  deploy_dev_worker:
+    name: Deploy Isolated Dev Worker (bcp-arena-worker-dev)
+    runs-on: ubuntu-latest
+    outputs:
+      dev_worker_url: ${{ steps.deploy_dev.outputs.dev_worker_url }}
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: backend/cloudflare-worker/package-lock.json
+
+      - name: Verify Dev vs Production Worker Isolation (Fail-Closed Guard)
+        run: |
+          node - <<'JS'
+          const fs = require("node:fs");
+          const assert = require("node:assert/strict");
+
+          const prodToml = fs.readFileSync("backend/cloudflare-worker/wrangler.toml", "utf8");
+          const devToml = fs.readFileSync("backend/cloudflare-worker/wrangler.dev.toml", "utf8");
+          const readVar = (src, k) => (src.match(new RegExp(`^\\s*${k}\\s*=\\s*"([^"]*)"`, "m")) || [])[1];
+
+          assert.equal(readVar(prodToml, "name"), "bcp-arena-worker", "Production worker name must remain bcp-arena-worker");
+          assert.equal(readVar(prodToml, "ENABLE_DEV_TEST_AD_REWARDS"), undefined, "Production wrangler.toml MUST NOT set ENABLE_DEV_TEST_AD_REWARDS");
+          assert.equal(readVar(prodToml, "WORKER_ENV"), undefined, "Production wrangler.toml MUST NOT set WORKER_ENV");
+
+          assert.equal(readVar(devToml, "name"), "bcp-arena-worker-dev", "Dev worker name must be bcp-arena-worker-dev");
+          assert.equal(readVar(devToml, "WORKER_ENV"), "dev", "Dev worker must set WORKER_ENV=dev");
+          assert.equal(readVar(devToml, "ENABLE_DEV_TEST_AD_REWARDS"), "true", "Dev worker must set ENABLE_DEV_TEST_AD_REWARDS=true");
+          assert.equal(readVar(devToml, "FIREBASE_PROJECT_ID"), readVar(prodToml, "FIREBASE_PROJECT_ID"), "Dev worker Firebase project mismatch");
+          assert.equal(readVar(devToml, "FIRESTORE_DATABASE_ID"), readVar(prodToml, "FIRESTORE_DATABASE_ID"), "Dev worker Firestore database mismatch");
+
+          console.log("Verified complete isolation between bcp-arena-worker (prod) and bcp-arena-worker-dev (dev).");
+          JS
+
+      - name: Install Cloudflare Worker Dependencies (lockfile)
+        run: npm --prefix backend/cloudflare-worker ci --no-audit --no-fund
+
+      - name: Run Worker TypeScript Typecheck (tsc --noEmit)
+        run: npm --prefix backend/cloudflare-worker run typecheck
+
+      - name: Run Cloudflare Worker Security & Dev-Gate Tests
+        run: node --test backend/cloudflare-worker/test/security.test.mjs
+
+      - name: Validate Existing Cloudflare & Firebase Secrets
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+        run: |
+          set -euo pipefail
+          if [ -z "${CLOUDFLARE_API_TOKEN//[$'\t\r\n ']}" ]; then
+            echo "ERROR: Existing GitHub secret CLOUDFLARE_API_TOKEN is missing." >&2
+            exit 1
+          fi
+          if [ -z "${CLOUDFLARE_ACCOUNT_ID//[$'\t\r\n ']}" ]; then
+            echo "ERROR: Existing GitHub secret CLOUDFLARE_ACCOUNT_ID is missing." >&2
+            exit 1
+          fi
+          if [ -z "${FIREBASE_SERVICE_ACCOUNT_JSON//[$'\t\r\n ']}" ]; then
+            echo "ERROR: Existing GitHub secret FIREBASE_SERVICE_ACCOUNT_JSON is missing." >&2
+            exit 1
+          fi
+          echo "Verified required existing repository secrets are present (values hidden)."
+
+      - name: Deploy Separate Dev Worker (bcp-arena-worker-dev)
+        id: deploy_dev
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          LOG_FILE="$RUNNER_TEMP/wrangler-dev-deploy.log"
+          npx --prefix backend/cloudflare-worker wrangler deploy --config backend/cloudflare-worker/wrangler.dev.toml 2>&1 | tee "$LOG_FILE"
+
+          DEV_URL="$(grep -Eo 'https://[a-zA-Z0-9._-]+(\.[a-zA-Z0-9._-]+)*\.workers\.dev' "$LOG_FILE" | tail -n 1 || true)"
+          DEV_URL="${DEV_URL%/}"
+          rm -f "$LOG_FILE"
+
+          if [ -z "$DEV_URL" ]; then
+            echo "ERROR: Could not parse deployed dev Worker HTTPS URL from Wrangler output." >&2
+            exit 1
+          fi
+          if [ "$DEV_URL" = "https://bcp-arena-worker.souvikpatiofficial.workers.dev" ]; then
+            echo "ERROR: Refusing to treat production Worker URL as dev Worker URL." >&2
+            exit 1
+          fi
+
+          echo "dev_worker_url=$DEV_URL" >> "$GITHUB_OUTPUT"
+          echo "Detected deployed dev Worker URL: $DEV_URL"
+
+      - name: Auto-Sync Dev Worker Secrets (Firebase SA + Allowlisted Test Email)
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+          ALLOWED_TEST_EMAILS: ${{ inputs.allowed_test_emails }}
+        run: |
+          set -euo pipefail
+          node - <<'JS'
+          const { spawnSync } = require("node:child_process");
+
+          const rawSa = process.env.FIREBASE_SERVICE_ACCOUNT_JSON || "";
+          const sa = JSON.parse(rawSa);
+          if (String(sa?.project_id || "").trim() !== "lifereset-e709f") {
+            console.error("ERROR: FIREBASE_SERVICE_ACCOUNT_JSON project_id mismatch; refusing to sync dev Worker secrets.");
+            process.exit(1);
+          }
+
+          const rawEmails = String(process.env.ALLOWED_TEST_EMAILS || "")
+            .split(",")
+            .map((e) => e.trim().toLowerCase())
+            .filter((e) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e));
+          if (rawEmails.length === 0) {
+            console.error("ERROR: allowed_test_emails must contain at least one valid email address.");
+            process.exit(1);
+          }
+
+          const secretsToSync = {
+            GOOGLE_CLIENT_EMAIL: String(sa.client_email || "").trim(),
+            GOOGLE_PRIVATE_KEY: String(sa.private_key || ""),
+            DEV_TEST_ALLOWED_EMAILS: rawEmails.join(","),
+          };
+
+          for (const [key, value] of Object.entries(secretsToSync)) {
+            if (!value) {
+              console.error(`ERROR: Missing value for dev Worker secret '${key}'.`);
+              process.exit(1);
+            }
+            const putRes = spawnSync(
+              "npx",
+              [
+                "--prefix",
+                "backend/cloudflare-worker",
+                "wrangler",
+                "secret",
+                "put",
+                key,
+                "--config",
+                "backend/cloudflare-worker/wrangler.dev.toml",
+              ],
+              { input: value, encoding: "utf8", stdio: ["pipe", "ignore", "pipe"] }
+            );
+            if (putRes.status !== 0) {
+              console.error(`ERROR: Failed to sync dev Worker secret '${key}' (exit ${putRes.status}).`);
+              process.exit(1);
+            }
+            console.log(`Synced dev Worker secret '${key}' securely via stdin (value never logged).`);
+          }
+          JS
+
+      - name: Verify Dev Worker Secret Names & Live Fail-Closed Endpoints
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          DEV_URL: ${{ steps.deploy_dev.outputs.dev_worker_url }}
+        run: |
+          set -euo pipefail
+          SECRET_OUT="$RUNNER_TEMP/cf-dev-secrets.json"
+          npx --prefix backend/cloudflare-worker wrangler secret list --config backend/cloudflare-worker/wrangler.dev.toml --format json > "$SECRET_OUT"
+          node - "$SECRET_OUT" <<'JS'
+          const fs = require("node:fs");
+          const list = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+          const names = new Set((Array.isArray(list) ? list : []).map((i) => i?.name).filter(Boolean));
+          const required = ["GOOGLE_CLIENT_EMAIL", "GOOGLE_PRIVATE_KEY", "DEV_TEST_ALLOWED_EMAILS"];
+          const missing = required.filter((k) => !names.has(k));
+          console.log("Dev Worker secret names present:", [...names].sort().join(", ") || "(none)");
+          if (missing.length > 0) {
+            console.error("ERROR: Missing required dev Worker secret(s):", missing.join(", "));
+            process.exit(1);
+          }
+          JS
+          rm -f "$SECRET_OUT"
+
+          HEALTH_OK="false"
+          for i in $(seq 1 10); do
+            BODY="$(curl -fsS --max-time 10 "${DEV_URL}/health" 2>/dev/null || true)"
+            if echo "$BODY" | grep -q '"status":"ok"'; then
+              echo "Dev Worker /health OK (attempt $i): $BODY"
+              HEALTH_OK="true"
+              break
+            fi
+            sleep 3
+          done
+          if [ "$HEALTH_OK" != "true" ]; then
+            echo "ERROR: Dev Worker /health failed at ${DEV_URL}/health" >&2
+            exit 1
+          fi
+
+          TIME_OK="false"
+          TIME_CODE=""
+          for i in $(seq 1 8); do
+            TIME_TMP="$RUNNER_TEMP/dev-time.json"
+            TIME_CODE="$(curl -s -o "$TIME_TMP" -w '%{http_code}' --max-time 10 "${DEV_URL}/api/time" || true)"
+            TIME_BODY="$(cat "$TIME_TMP" 2>/dev/null || true)"
+            rm -f "$TIME_TMP"
+            if [ "$TIME_CODE" = "200" ] && echo "$TIME_BODY" | grep -q '"serverTimeMillis"'; then
+              echo "Dev Worker GET /api/time OK (attempt $i, HTTP 200)"
+              TIME_OK="true"
+              break
+            fi
+            sleep 3
+          done
+          if [ "$TIME_OK" != "true" ]; then
+            echo "ERROR: Expected HTTP 200 from dev /api/time, got HTTP ${TIME_CODE:-err}" >&2
+            exit 1
+          fi
+
+          AUTH_OK="false"
+          AUTH_CODE=""
+          for i in $(seq 1 6); do
+            AUTH_CODE="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 -X POST -H 'Content-Type: application/json' -d '{}' "${DEV_URL}/api/dev/rewards/test-ad-credit" || true)"
+            if [ "$AUTH_CODE" = "401" ]; then
+              echo "Unauthenticated POST /api/dev/rewards/test-ad-credit OK (attempt $i, HTTP 401 fail-closed)"
+              AUTH_OK="true"
+              break
+            fi
+            sleep 3
+          done
+          if [ "$AUTH_OK" != "true" ]; then
+            echo "ERROR: Expected fail-closed HTTP 401 for unauthenticated dev test endpoint, got HTTP ${AUTH_CODE:-err}" >&2
+            exit 1
+          fi
+
+      - name: Upload Dev Worker URL Artifact
+        env:
+          DEV_URL: ${{ steps.deploy_dev.outputs.dev_worker_url }}
+        run: |
+          node - "$DEV_URL" "$RUNNER_TEMP/dev-worker-url.json" <<'JS'
+          const fs = require("node:fs");
+          const url = String(process.argv[2] || "").trim().replace(/\/+$/, "");
+          if (!/^https:\/\/[a-zA-Z0-9.-]+(?::\d+)?$/.test(url)) {
+            console.error(`ERROR: Invalid dev Worker HTTPS URL '${url}'.`);
+            process.exit(1);
+          }
+          fs.writeFileSync(
+            process.argv[3],
+            JSON.stringify({
+              dev_worker_url: url,
+              worker_name: "bcp-arena-worker-dev",
+              worker_env: "dev",
+              verified_at: new Date().toISOString(),
+            }, null, 2) + "\n",
+            "utf8"
+          );
+          JS
+
+      - name: Save Verified Dev Worker URL Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: bcp-reward-dev-worker-url
+          path: ${{ runner.temp }}/dev-worker-url.json
+          retention-days: 30
+          overwrite: true
+
+  build_dev_e2e_debug_apk:
+    name: Build Dev E2E Debug APK & Verify Release Isolation
+    needs: deploy_dev_worker
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Decode and Validate Debug Keystore
+        env:
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          if [ -z "${DEBUG_KEYSTORE_BASE64//[$'\t\r\n ']}" ]; then
+            echo "ERROR: Existing GitHub secret DEBUG_KEYSTORE_BASE64 is missing." >&2
+            exit 1
+          fi
+          printf '%s' "$DEBUG_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > debug.keystore
+          test -s debug.keystore
+          keytool -list -v -keystore debug.keystore -alias androiddebugkey -storepass android -keypass android >/dev/null
+          echo "Verified debug.keystore."
+
+      - name: Decode and Validate Firebase google-services.json
+        env:
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+        run: |
+          python3 - <<'PY'
+          import base64, json, os, re, sys
+          b64 = os.environ.get("GOOGLE_SERVICES_JSON_BASE64", "").strip()
+          if not b64:
+              sys.stderr.write("ERROR: Existing GitHub secret GOOGLE_SERVICES_JSON_BASE64 is missing.\n")
+              sys.exit(1)
+          raw = base64.b64decode(re.sub(r"\s+", "", b64), validate=True)
+          json.loads(raw.decode("utf-8"))
+          with open("app/google-services.json", "wb") as f:
+              f.write(raw)
+          print("Decoded app/google-services.json.")
+          PY
+
+      - name: Resolve Production BACKEND_BASE_URL (Secret -> Variable -> Artifact)
+        id: resolve_prod_url
+        env:
+          SECRET_BACKEND_BASE_URL: ${{ secrets.BACKEND_BASE_URL }}
+          VAR_BACKEND_BASE_URL: ${{ vars.BACKEND_BASE_URL }}
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          python3 - <<'PY'
+          import io, json, os, re, urllib.error, urllib.request, zipfile
+
+          def norm(raw):
+              val = (raw or "").strip().rstrip("/")
+              return val if re.fullmatch(r"https://[a-zA-Z0-9.-]+(?::\d+)?", val) else ""
+
+          resolved = norm(os.environ.get("SECRET_BACKEND_BASE_URL")) or norm(os.environ.get("VAR_BACKEND_BASE_URL"))
+          if not resolved and os.environ.get("GITHUB_TOKEN") and os.environ.get("GITHUB_REPOSITORY"):
+              repo = os.environ["GITHUB_REPOSITORY"]
+              headers = {
+                  "Authorization": f"Bearer {os.environ['GITHUB_TOKEN']}",
+                  "Accept": "application/vnd.github+json",
+                  "X-GitHub-Api-Version": "2022-11-28",
+              }
+              try:
+                  req = urllib.request.Request(
+                      f"https://api.github.com/repos/{repo}/actions/artifacts?name=bcp-reward-worker-url&per_page=10",
+                      headers=headers,
+                  )
+                  with urllib.request.urlopen(req, timeout=15) as resp:
+                      payload = json.loads(resp.read().decode("utf-8"))
+                  artifacts = [a for a in payload.get("artifacts", []) if not a.get("expired")]
+                  artifacts.sort(key=lambda a: a.get("created_at", ""), reverse=True)
+                  if artifacts:
+                      class NoAuthRedirect(urllib.request.HTTPRedirectHandler):
+                          def redirect_request(self, req, fp, code, msg, hdrs, newurl):
+                              r = super().redirect_request(req, fp, code, msg, hdrs, newurl)
+                              if r is not None:
+                                  r.headers.pop("Authorization", None)
+                                  r.unredirected_hdrs.pop("Authorization", None)
+                              return r
+                      opener = urllib.request.build_opener(NoAuthRedirect)
+                      dl_req = urllib.request.Request(
+                          f"https://api.github.com/repos/{repo}/actions/artifacts/{artifacts[0]['id']}/zip",
+                          headers=headers,
+                      )
+                      with opener.open(dl_req, timeout=20) as dl_resp:
+                          zbytes = dl_resp.read()
+                      with zipfile.ZipFile(io.BytesIO(zbytes)) as zf:
+                          data = json.loads(zf.read("worker-url.json").decode("utf-8"))
+                          resolved = norm(data.get("worker_url", ""))
+              except (urllib.error.URLError, KeyError, ValueError, zipfile.BadZipFile):
+                  pass
+          if not resolved:
+              resolved = "https://bcp-arena-worker.souvikpatiofficial.workers.dev"
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"backend_base_url={resolved}\n")
+          print(f"Resolved production BACKEND_BASE_URL: {resolved}")
+          PY
+
+      - name: Grant Gradle Execute Permission
+        run: chmod +x gradlew
+
+      - name: Run Android Debug Unit Tests
+        env:
+          BACKEND_BASE_URL: ${{ steps.resolve_prod_url.outputs.backend_base_url }}
+          DEV_TEST_BACKEND_URL: ${{ needs.deploy_dev_worker.outputs.dev_worker_url }}
+        run: ./gradlew :app:testDebugUnitTest --no-daemon
+
+      - name: Build Fresh Dev E2E Debug APK (Zero Shared Secrets Embedded)
+        env:
+          BACKEND_BASE_URL: ${{ steps.resolve_prod_url.outputs.backend_base_url }}
+          DEV_TEST_BACKEND_URL: ${{ needs.deploy_dev_worker.outputs.dev_worker_url }}
+        run: ./gradlew :app:assembleDebug --no-daemon
+
+      - name: Verify Zero Shared Secrets in Debug & Complete Isolation in Release
+        env:
+          EXPECTED_DEV_URL: ${{ needs.deploy_dev_worker.outputs.dev_worker_url }}
+        run: |
+          set -euo pipefail
+          DEBUG_BC="app/build/generated/source/buildConfig/debug/com/example/BuildConfig.java"
+          if grep -q 'DEV_TEST_AD_SECRET' "$DEBUG_BC"; then
+            echo "ERROR: DEV_TEST_AD_SECRET must NEVER be embedded in Debug BuildConfig." >&2
+            exit 1
+          fi
+          grep -q "DEV_TEST_BACKEND_URL = \"${EXPECTED_DEV_URL}\"" "$DEBUG_BC"
+          echo "Verified Debug BuildConfig points to isolated dev Worker URL with zero embedded secrets."
+
+          ./gradlew :app:compileReleaseKotlin --no-daemon
+          RELEASE_BC="app/build/generated/source/buildConfig/release/com/example/BuildConfig.java"
+          if grep -q 'DEV_TEST_' "$RELEASE_BC"; then
+            echo "ERROR: Found DEV_TEST_ field in Release BuildConfig!" >&2
+            exit 1
+          fi
+          if grep -qE 'test-ad-credit|OkHttpClient|Request\.Builder' app/src/release/java/com/example/debug/DevAdE2eVerifier.kt; then
+            echo "ERROR: Release DevAdE2eVerifier stub must contain zero network or dev-endpoint code!" >&2
+            exit 1
+          fi
+          echo "Verified Release build cannot access or call the development endpoint."
+
+      - name: Upload Dev E2E Debug APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: bcp-arena-dev-e2e-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
+          retention-days: 14
+          overwrite: true
+
+      - name: Write Mobile-Friendly Dev E2E Summary
+        if: always()
+        env:
+          DEV_URL: ${{ needs.deploy_dev_worker.outputs.dev_worker_url }}
+          ALLOWED_EMAILS: ${{ inputs.allowed_test_emails }}
+        run: |
+          {
+            echo "## Dev E2E Rewarded Ad Verification Summary"
+            echo ""
+            echo "- **Dev Worker Name:** \`bcp-arena-worker-dev\` (\`WORKER_ENV = dev\`, separate from production)"
+            echo "- **Dev Worker URL:** \`${DEV_URL:-<failed>}\`"
+            echo "- **Production Worker:** Untouched (\`ENABLE_DEV_TEST_AD_REWARDS\` unset; dev route returns \`404\`)"
+            echo "- **Auth Model:** Firebase RS256 ID Token + verified allowlist (\`$ALLOWED_EMAILS\`), **zero shared secrets in APK**"
+            echo "- **Debug APK Artifact:** \`bcp-arena-dev-e2e-debug-apk\`"
+            echo "- **Play Store:** Nothing published or released."
+            echo ""
+            echo "### Phone Test Steps"
+            echo "1. Download & install \`bcp-arena-dev-e2e-debug-apk\` on your Android phone."
+            echo "2. Sign in with your allowlisted verified Google account (\`$ALLOWED_EMAILS\`)."
+            echo "3. Open **Earn -> Watch Ad** and scroll to **Debug E2E Ad -> Wallet Check**."
+            echo "4. Tap **Run Test Ad -> Wallet Check**, watch Google's official Test Rewarded Video Ad to completion."
+            echo "5. Confirm the on-screen report shows **PASS**, exact **BCP BEFORE -> AFTER** and **Diamonds BEFORE -> AFTER** deltas, verified Firestore ledger IDs, and **Duplicate replay HTTP 409 (blocked=true)**."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Clean Up Ephemeral Firebase & Debug Keystore Files
+        if: always()
+        run: rm -f app/google-services.json debug.keystore

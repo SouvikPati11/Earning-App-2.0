@@ -32,6 +32,7 @@ import {
   computeUtcDateKey,
   decrementDailyQuotaForCancellation,
   evaluateAndIncrementDailyQuota,
+  evaluateDevTestAdRewardGate,
   evaluatePendingAdRewardTransition,
   evaluateRemainingQuotaCount,
   isBoundSsvSubmissionValid,
@@ -71,6 +72,12 @@ export interface Env {
   UNITY_S2S_SECRET?: string;
   UNITY_S2S_ALGO?: string;
   META_SSV_TOKEN?: string;
+  // Strictly dev/staging only — NEVER set in production wrangler.toml.
+  WORKER_ENV?: string;
+  ENABLE_DEV_TEST_AD_REWARDS?: string;
+  DEV_TEST_AD_SECRET?: string;
+  DEV_TEST_ALLOWED_EMAILS?: string;
+  DEV_TEST_ALLOWED_UIDS?: string;
 }
 
 function getSsvAvailability(env: Env): { unityS2sEnabled: boolean; metaSsvEnabled: boolean } {
@@ -184,6 +191,9 @@ export default {
           break;
         case "POST /api/rewards/admob":
           res = await handleAdMobReward(request, env, accessToken, user);
+          break;
+        case "POST /api/dev/rewards/test-ad-credit":
+          res = await handleDevTestAdReward(request, env, accessToken, user);
           break;
         case "POST /api/rewards/minigame":
           res = await handleMiniGameReward(request, env, accessToken, user);
@@ -3359,6 +3369,350 @@ async function handleAdMobReward(
     cooldownUntilMillis: nextCooldownUntil,
     serverTimeMillis: nowMillis,
     label: `${adNetwork} Reward`,
+  });
+}
+
+async function handleDevTestAdReward(
+  request: Request,
+  env: Env,
+  accessToken: string,
+  user: VerifiedFirebaseUser
+): Promise<Response> {
+  // Fast fail-closed before reading body or Firestore unless explicitly running inside isolated dev Worker.
+  if (
+    String(env.ENABLE_DEV_TEST_AD_REWARDS ?? "").trim().toLowerCase() !== "true" ||
+    String(env.WORKER_ENV ?? "").trim().toLowerCase() !== "dev"
+  ) {
+    return jsonResponse({ success: false, message: "Route not found" }, 404);
+  }
+
+  let body: {
+    idempotencyKey?: string;
+    payload?: { adUnitId?: string; adNetwork?: string; featureKey?: string; adClaimId?: string };
+  };
+  try {
+    body = (await request.json()) as typeof body;
+  } catch {
+    return jsonResponse({ success: false, code: "INVALID_JSON", message: "Invalid JSON body." }, 400);
+  }
+
+  const adUnitId = String(body.payload?.adUnitId ?? "").trim();
+  const adNetwork = String(body.payload?.adNetwork ?? "ADMOB").trim().toUpperCase();
+  const rawKey = String(body.idempotencyKey ?? body.payload?.adClaimId ?? "").trim();
+  const gate = evaluateDevTestAdRewardGate({
+    enabledFlag: env.ENABLE_DEV_TEST_AD_REWARDS,
+    workerEnv: env.WORKER_ENV,
+    requestHostname: new URL(request.url).hostname,
+    configuredSecret: env.DEV_TEST_AD_SECRET,
+    providedSecret: request.headers.get("X-Dev-Test-Token") ?? "",
+    allowedEmailsCsv: env.DEV_TEST_ALLOWED_EMAILS,
+    allowedUidsCsv: env.DEV_TEST_ALLOWED_UIDS,
+    userUid: user.uid,
+    userEmail: user.email,
+    userEmailVerified: user.emailVerified,
+    adUnitId,
+    adNetwork,
+    idempotencyKey: rawKey,
+  });
+  if (!gate.ok) {
+    return jsonResponse({ success: false, code: gate.code, message: gate.message }, gate.status);
+  }
+  const key = gate.key;
+  const txId = `tx_${key}`;
+  const diamondLedgerId = `dia_cr_${key}`;
+
+  // Reject duplicate callbacks BEFORE cooldown/limit checks so replay tests return 409 deterministically.
+  const [existingTx, existingClaim, existingAdReward] = await Promise.all([
+    getFirestoreDoc(env, accessToken, `transactions/${txId}`),
+    getFirestoreDoc(env, accessToken, `ad_claims/${key}`),
+    getFirestoreDoc(env, accessToken, `users/${user.uid}/ad_rewards/${key}`),
+  ]);
+  if (existingTx || existingClaim || existingAdReward) {
+    return jsonResponse(
+      {
+        success: false,
+        devTest: true,
+        duplicate: true,
+        code: "DUPLICATE_TEST_CLAIM",
+        message: "Duplicate test reward claim rejected. No second credit applied.",
+      },
+      409
+    );
+  }
+
+  const appCfg = await readAppConfig(env, accessToken);
+  if (appCfg.maintenanceMode || appCfg.adsEnabled === false) {
+    return jsonResponse({ success: false, message: "Watch Ad rewards are currently disabled." }, 403);
+  }
+
+  const nowMillis = Date.now();
+  const nowIso = new Date(nowMillis).toISOString();
+  const dateKey = computeUtcDateKey(nowMillis);
+
+  const [admobDoc, adCooldownCfg, existingCooldownDoc, bcpWalletBefore, diamondWalletBefore, diamondCfg] =
+    await Promise.all([
+      getFirestoreDoc(env, accessToken, "app_settings/admob"),
+      readAdCooldownConfig(env, accessToken),
+      getFirestoreDoc(env, accessToken, `users/${user.uid}/ad_cooldowns/watch_ad`),
+      getFirestoreDoc(env, accessToken, `wallets/${user.uid}`),
+      getFirestoreDoc(env, accessToken, `diamond_wallets/${user.uid}`),
+      readDiamondConfig(env, accessToken),
+    ]);
+
+  if (existingCooldownDoc) {
+    const cooldownUntil = readIntField(existingCooldownDoc, "cooldownUntilMillis", 0);
+    if (cooldownUntil > nowMillis) {
+      const remSec = Math.ceil((cooldownUntil - nowMillis) / 1000);
+      return jsonResponse(
+        {
+          success: false,
+          code: "COOLDOWN_ACTIVE",
+          cooldownUntilMillis: cooldownUntil,
+          serverTimeMillis: nowMillis,
+          message: `Cooldown active. Please wait ${remSec}s before running another test ad reward.`,
+        },
+        429
+      );
+    }
+  }
+
+  let fallbackRewardBcp = 20;
+  let dailyAdLimit = 5;
+  let perUserTotalLimit = 0;
+  let adsEnabled = true;
+  const rawPayload = readStringField(admobDoc, "payloadJson", "");
+  if (rawPayload) {
+    try {
+      const parsed = JSON.parse(rawPayload) as {
+        adsEnabled?: boolean;
+        rewardBcpPerAd?: number;
+        dailyAdLimit?: number;
+        perUserTotalAdLimit?: number;
+      };
+      adsEnabled = parsed.adsEnabled !== false;
+      fallbackRewardBcp = Math.max(1, Math.min(500, Number(parsed.rewardBcpPerAd ?? 20)));
+      dailyAdLimit = Math.max(0, Math.min(50, Number(parsed.dailyAdLimit ?? 5)));
+      perUserTotalLimit = Math.max(0, Number(parsed.perUserTotalAdLimit ?? 0));
+    } catch {
+      // keep defaults
+    }
+  }
+  if (!adsEnabled) {
+    return jsonResponse({ success: false, message: "Watch Ad rewards are disabled by Admin." }, 403);
+  }
+
+  const todayAds = await listSubcollectionDocsForDate(env, accessToken, user.uid, "ad_rewards", dateKey);
+  const prevDate = readStringField(existingCooldownDoc, "dateKey", "");
+  const prevDaily = prevDate === dateKey ? Math.max(todayAds.length, readIntField(existingCooldownDoc, "dailyCount", 0)) : todayAds.length;
+  const prevTotal = Math.max(todayAds.length, readIntField(existingCooldownDoc, "totalCount", 0));
+  if (prevDaily >= dailyAdLimit) {
+    return jsonResponse({ success: false, code: "DAILY_LIMIT_REACHED", message: `Daily Watch Ad reward limit (${dailyAdLimit}) reached.` }, 429);
+  }
+  if (perUserTotalLimit > 0 && prevTotal >= perUserTotalLimit) {
+    return jsonResponse({ success: false, code: "LIFETIME_LIMIT_REACHED", message: `Lifetime Watch Ad cap (${perUserTotalLimit}) reached.` }, 429);
+  }
+
+  const adNumber = prevDaily + 1;
+  const rewardBcp = resolveTierRewardBcp(adNumber, adCooldownCfg.watchAdTiers ?? [], fallbackRewardBcp);
+  const cooldownSec = resolveCooldownSeconds(
+    adNumber,
+    adCooldownCfg.watchAdCooldownEnabled !== false,
+    adCooldownCfg.watchAdTiers ?? []
+  );
+  const nextCooldownUntil = cooldownSec > 0 ? nowMillis + cooldownSec * 1000 : 0;
+  const bcpBefore = readIntField(bcpWalletBefore, "totalBalance", 0);
+  const diamondBefore = readIntField(diamondWalletBefore, "balance", 0);
+
+  const prefix = docPrefix(env);
+  const extraWrites: Array<Record<string, unknown>> = [
+    {
+      currentDocument: { exists: false },
+      update: {
+        name: `${prefix}/ad_claims/${key}`,
+        fields: {
+          claimId: { stringValue: key },
+          userId: { stringValue: user.uid },
+          adNetwork: { stringValue: "ADMOB" },
+          featureKey: { stringValue: "watch_ad" },
+          adUnitId: { stringValue: adUnitId },
+          rewardBcp: { integerValue: String(rewardBcp) },
+          devTestVerification: { booleanValue: true },
+          ssvVerified: { booleanValue: false },
+          createdAt: { timestampValue: nowIso },
+        },
+      },
+    },
+    {
+      currentDocument: existingCooldownDoc ? { updateTime: readUpdateTime(existingCooldownDoc) } : { exists: false },
+      update: {
+        name: `${prefix}/users/${user.uid}/ad_cooldowns/watch_ad`,
+        fields: {
+          userId: { stringValue: user.uid },
+          featureKey: { stringValue: "watch_ad" },
+          dateKey: { stringValue: dateKey },
+          dailyCount: { integerValue: String(adNumber) },
+          totalCount: { integerValue: String(prevTotal + 1) },
+          lastAdNumber: { integerValue: String(adNumber) },
+          cooldownSecondsApplied: { integerValue: String(cooldownSec) },
+          cooldownUntilMillis: { integerValue: String(nextCooldownUntil) },
+          lastAdWatchedAt: { timestampValue: nowIso },
+          updatedAt: { timestampValue: nowIso },
+        },
+      },
+    },
+  ];
+
+  let newBalance: number;
+  try {
+    newBalance = await commitAtomicCredit(
+      env,
+      accessToken,
+      user.uid,
+      rewardBcp,
+      false,
+      "ADMOB_REWARD",
+      `[DEV TEST] Watch Ad (ADMOB test) bonus (+${rewardBcp} BCP)`,
+      key,
+      extraWrites,
+      {
+        path: `users/${user.uid}/ad_rewards/${key}`,
+        fields: {
+          userId: { stringValue: user.uid },
+          dateKey: { stringValue: dateKey },
+          adNetwork: { stringValue: "ADMOB" },
+          featureKey: { stringValue: "watch_ad" },
+          adUnitId: { stringValue: adUnitId },
+          rewardBcp: { integerValue: String(rewardBcp) },
+          withdrawableEligible: { booleanValue: false },
+          ssvVerified: { booleanValue: false },
+          devTestVerification: { booleanValue: true },
+          idempotencyKey: { stringValue: key },
+          createdAt: { timestampValue: nowIso },
+        },
+      }
+    );
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "Conflict committing dev test reward";
+    if (msg.includes("ALREADY_EXISTS") || msg.includes("FAILED_PRECONDITION") || msg.includes("Conflict")) {
+      return jsonResponse(
+        {
+          success: false,
+          devTest: true,
+          duplicate: true,
+          code: "DUPLICATE_TEST_CLAIM",
+          message: "Duplicate test reward claim rejected. No second credit applied.",
+        },
+        409
+      );
+    }
+    throw err;
+  }
+
+  // Credit configured Diamond reward atomically using a separate dev-only helper so production SSV rules remain untouched.
+  let rewardDiamonds = 0;
+  let newDiamondBalance = diamondBefore;
+  const configuredDiamonds = diamondCfg.enabled
+    ? resolveDiamondRewardForPlacement(diamondCfg, "watch_ad", true)
+    : 0;
+  if (configuredDiamonds > 0) {
+    const commitUrl = `https://firestore.googleapis.com/v1/${prefix}:commit`;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const [walletDoc, existingDiaLedger] = await Promise.all([
+        getFirestoreDoc(env, accessToken, `diamond_wallets/${user.uid}`),
+        getFirestoreDoc(env, accessToken, `diamond_ledger/${diamondLedgerId}`),
+      ]);
+      const curBal = readIntField(walletDoc, "balance", 0);
+      if (existingDiaLedger) {
+        rewardDiamonds = 0;
+        newDiamondBalance = readIntField(existingDiaLedger, "balanceAfter", curBal);
+        break;
+      }
+      const credit = allocateDiamondCredit(
+        {
+          balance: curBal,
+          totalEarned: readIntField(walletDoc, "totalEarned", 0),
+          totalSpent: readIntField(walletDoc, "totalSpent", 0),
+          totalRefunded: readIntField(walletDoc, "totalRefunded", 0),
+        },
+        configuredDiamonds
+      );
+      if (!credit.ok) {
+        newDiamondBalance = curBal;
+        break;
+      }
+      const diaRes = await fetch(commitUrl, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          writes: [
+            {
+              currentDocument: walletDoc ? { updateTime: readUpdateTime(walletDoc) } : { exists: false },
+              update: {
+                name: `${prefix}/diamond_wallets/${user.uid}`,
+                fields: {
+                  userId: { stringValue: user.uid },
+                  balance: { integerValue: String(credit.next.balance) },
+                  totalEarned: { integerValue: String(credit.next.totalEarned) },
+                  totalSpent: { integerValue: String(credit.next.totalSpent) },
+                  totalRefunded: { integerValue: String(credit.next.totalRefunded) },
+                  updatedAt: { timestampValue: nowIso },
+                },
+              },
+            },
+            {
+              currentDocument: { exists: false },
+              update: {
+                name: `${prefix}/diamond_ledger/${diamondLedgerId}`,
+                fields: {
+                  transactionId: { stringValue: diamondLedgerId },
+                  userId: { stringValue: user.uid },
+                  type: { stringValue: "CREDIT" },
+                  amount: { integerValue: String(credit.credited) },
+                  source: { stringValue: "WATCH_AD" },
+                  referenceId: { stringValue: key },
+                  description: { stringValue: "[DEV TEST] Watch Ad (ADMOB test) rewarded ad" },
+                  status: { stringValue: "COMPLETED" },
+                  devTestVerification: { booleanValue: true },
+                  balanceAfter: { integerValue: String(credit.next.balance) },
+                  createdAt: { timestampValue: nowIso },
+                },
+              },
+            },
+          ],
+        }),
+      });
+      if (diaRes.ok) {
+        rewardDiamonds = credit.credited;
+        newDiamondBalance = credit.next.balance;
+        break;
+      }
+      const errText = await diaRes.text().catch(() => "");
+      if (diaRes.status === 409 || errText.includes("ALREADY_EXISTS") || errText.includes("FAILED_PRECONDITION")) {
+        continue;
+      }
+      break;
+    }
+  }
+
+  return jsonResponse({
+    success: true,
+    devTest: true,
+    duplicate: false,
+    bcpBefore,
+    rewardBcp,
+    newBalance,
+    diamondBefore,
+    diamondReward: rewardDiamonds,
+    newDiamondBalance,
+    bcpTransactionId: txId,
+    diamondLedgerId: rewardDiamonds > 0 ? diamondLedgerId : "",
+    adClaimId: key,
+    cooldownUntilMillis: nextCooldownUntil,
+    serverTimeMillis: nowMillis,
+    label: "ADMOB DEV TEST Reward",
   });
 }
 
