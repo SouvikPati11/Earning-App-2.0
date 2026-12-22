@@ -18,22 +18,19 @@ class GameOnlyUnityPerkPolicyTest {
         adsEnabled: Boolean = true,
         unityEnabled: Boolean = true,
         rewardedEnabled: Boolean = true,
-        unityCashApproved: Boolean = false,
         placementConfigs: Map<String, AdPlacementConfig> = emptyMap()
     ): AdMobSettingsPayload = AdMobSettingsPayload(
         adsEnabled = adsEnabled,
         unityEnabled = unityEnabled,
         rewardedEnabled = rewardedEnabled,
-        unityCashRewardPolicyApproved = unityCashApproved,
         unityGameId = "800500675",
         unityRewardedPlacement = "BP_Rewarded_Android",
         placementConfigs = placementConfigs
     )
 
     @Test
-    fun `isUnityPerkAvailable ignores S2S cash approval but honors Admin global and placement controls`() {
-        // Available even when unityCashRewardPolicyApproved = false (game-only perk, no S2S/BCP needed)
-        assertTrue(GameOnlyPerkPolicy.isUnityPerkAvailable(true, baseSettings(unityCashApproved = false), "quiz"))
+    fun `isUnityPerkAvailable honors Admin global and placement controls without hidden policy flags`() {
+        assertTrue(GameOnlyPerkPolicy.isUnityPerkAvailable(true, baseSettings(), "quiz"))
 
         // Hidden when global ads, unity, or rewarded toggle is OFF
         assertFalse(GameOnlyPerkPolicy.isUnityPerkAvailable(false, baseSettings(), "quiz"))

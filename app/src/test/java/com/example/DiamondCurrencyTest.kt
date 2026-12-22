@@ -33,22 +33,36 @@ class DiamondCurrencyTest {
     }
 
     @Test
-    fun diamondConfig_disabledGrantsZeroRewards() {
-        val config = DiamondConfigPayload(enabled = false)
-        assertEquals(0L, config.rewardFor("watch_ad"))
-        assertEquals(0L, config.rewardFor("task_claim"))
+    fun diamondConfig_staleDisabledOrZeroStillGrantsDefaultRewards() {
+        val disabled = DiamondConfigPayload(enabled = false)
+        assertEquals(10L, disabled.rewardFor("watch_ad"))
+        assertEquals(5L, disabled.rewardFor("task_claim"))
+        assertEquals(0L, disabled.rewardFor("banner"))
+
+        val zeroed = DiamondConfigPayload(
+            enabled = false,
+            rewardByPlacement = mapOf("watch_ad" to 0L)
+        )
+        assertEquals(10L, zeroed.rewardFor("watch_ad"))
+
+        val missing = DiamondConfigPayload(
+            enabled = true,
+            rewardByPlacement = emptyMap()
+        )
+        assertEquals(10L, missing.rewardFor("watch_ad"))
     }
 
     @Test
-    fun diamondConfig_normalizationClampsInvalidBounds() {
+    fun diamondConfig_normalizationForcesEnabledAndRestoresDefaultForNonPositive() {
         val raw = DiamondConfigPayload(
-            enabled = true,
+            enabled = false,
             taskCreationFeeDiamonds = 0L,
             rewardByPlacement = mapOf("watch_ad" to -10L, "quiz" to 50_000L)
         )
         val normalized = raw.normalized()
+        assertTrue(normalized.enabled)
         assertEquals(1L, normalized.taskCreationFeeDiamonds)
-        assertEquals(0L, normalized.rewardByPlacement["watch_ad"])
+        assertEquals(10L, normalized.rewardByPlacement["watch_ad"])
         assertEquals(10_000L, normalized.rewardByPlacement["quiz"])
     }
 

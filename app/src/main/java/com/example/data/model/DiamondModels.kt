@@ -60,17 +60,22 @@ data class DiamondConfigPayload(
     val rewardByPlacement: Map<String, Long> = defaultRewardMap()
 ) {
     fun rewardFor(placementKey: String): Long {
-        if (!enabled) return 0L
         val normalized = placementKey.trim().lowercase()
-        return (rewardByPlacement[normalized] ?: defaultRewardMap()[normalized] ?: 0L).coerceIn(0L, 10_000L)
+        val defaults = defaultRewardMap()
+        val defaultAmt = defaults[normalized] ?: 0L
+        if (defaultAmt <= 0L) return 0L
+        val configured = rewardByPlacement[normalized] ?: 0L
+        return (if (configured > 0L) configured else defaultAmt).coerceIn(0L, 10_000L)
     }
 
     fun normalized(): DiamondConfigPayload {
         val merged = LinkedHashMap<String, Long>()
         for (def in eligiblePlacements) {
-            merged[def.key] = (rewardByPlacement[def.key] ?: def.defaultReward).coerceIn(0L, 10_000L)
+            val raw = rewardByPlacement[def.key] ?: 0L
+            merged[def.key] = (if (raw > 0L) raw else def.defaultReward).coerceIn(1L, 10_000L)
         }
         return copy(
+            enabled = true,
             taskCreationFeeDiamonds = taskCreationFeeDiamonds.coerceIn(1L, 100_000L),
             rewardByPlacement = merged
         )

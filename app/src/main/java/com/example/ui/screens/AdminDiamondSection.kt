@@ -63,16 +63,15 @@ fun AdminDiamondSection(
     isSaving: Boolean,
     onSaveConfig: (DiamondConfigPayload) -> Unit
 ) {
-    var enabled by remember { mutableStateOf(config.enabled) }
     var taskFeeText by remember { mutableStateOf(config.taskCreationFeeDiamonds.toString()) }
     var subTab by remember { mutableStateOf("CONFIG") }
     val placementDrafts = remember { mutableStateMapOf<String, String>() }
 
     LaunchedEffect(config) {
-        enabled = config.enabled
         taskFeeText = config.taskCreationFeeDiamonds.toString()
         DiamondConfigPayload.eligiblePlacements.forEach { meta ->
-            placementDrafts[meta.key] = (config.rewardByPlacement[meta.key] ?: meta.defaultReward).toString()
+            val current = config.rewardByPlacement[meta.key] ?: 0L
+            placementDrafts[meta.key] = (if (current > 0L) current else meta.defaultReward).toString()
         }
     }
 
@@ -156,29 +155,11 @@ fun AdminDiamondSection(
                     contentPadding = PaddingValues(16.dp)
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    "Enable Diamond Rewards & Task Creation",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                Text(
-                                    "When off, verified ads still credit BCP normally with 0 bonus Diamonds.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Switch(
-                                checked = enabled,
-                                onCheckedChange = { enabled = it },
-                                modifier = Modifier.testTag("admin_diamond_enable_switch")
-                            )
-                        }
+                        Text(
+                            "Verified rewarded ads automatically credit both BCP Points and the configured Diamond bonus below.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
 
                         HorizontalDivider()
 
@@ -245,13 +226,13 @@ fun AdminDiamondSection(
                                 val fee = taskFeeText.toLongOrNull()?.coerceIn(1L, 100_000L)
                                     ?: config.taskCreationFeeDiamonds
                                 val map = DiamondConfigPayload.eligiblePlacements.associate { meta ->
-                                    val v = placementDrafts[meta.key]?.toLongOrNull()?.coerceIn(0L, 10_000L)
-                                        ?: meta.defaultReward
+                                    val parsed = placementDrafts[meta.key]?.toLongOrNull() ?: 0L
+                                    val v = (if (parsed > 0L) parsed else meta.defaultReward).coerceIn(1L, 10_000L)
                                     meta.key to v
                                 }
                                 onSaveConfig(
                                     DiamondConfigPayload(
-                                        enabled = enabled,
+                                        enabled = true,
                                         taskCreationFeeDiamonds = fee,
                                         rewardByPlacement = map
                                     )

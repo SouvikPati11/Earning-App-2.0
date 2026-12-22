@@ -23,9 +23,6 @@ class AdminAdPlacementDiagnosticsTest {
         unityEnabled: Boolean = true,
         metaEnabled: Boolean = true,
         admobTestMode: Boolean = false,
-        admobCashApproved: Boolean = true,
-        unityCashApproved: Boolean = true,
-        metaCashApproved: Boolean = true,
         rewardedUnitId: String = "ca-app-pub-1111111111111111/2222222222",
         unityGameId: String = "800500675",
         unityRewardedPlacement: String = "BP_Rewarded_Android",
@@ -43,9 +40,6 @@ class AdminAdPlacementDiagnosticsTest {
         admobTestMode = admobTestMode,
         unityTestMode = false,
         metaTestMode = false,
-        admobCashRewardPolicyApproved = admobCashApproved,
-        unityCashRewardPolicyApproved = unityCashApproved,
-        metaCashRewardPolicyApproved = metaCashApproved,
         rewardedUnitId = rewardedUnitId,
         bannerUnitId = "ca-app-pub-1111111111111111/3333333333",
         unityGameId = unityGameId,
@@ -54,14 +48,6 @@ class AdminAdPlacementDiagnosticsTest {
         priorityOrder = listOf("UNITY", "ADMOB", "META"),
         placementConfigs = placementConfigs
     )
-
-    @Test
-    fun `default settings enable AdMob SSV rewarded while keeping unverified networks false`() {
-        val defaults = AdMobSettingsPayload()
-        assertTrue(defaults.admobCashRewardPolicyApproved)
-        assertFalse(defaults.unityCashRewardPolicyApproved)
-        assertFalse(defaults.metaCashRewardPolicyApproved)
-    }
 
     @Test
     fun `fallbackEnabled false strictly honors Admin selection and never silently falls back`() {
@@ -176,28 +162,7 @@ class AdminAdPlacementDiagnosticsTest {
         )
         assertEquals(AdResolutionDiagnosticCode.INVALID_CONFIGURATION, invalidTestId.diagnosticCode)
 
-        // 5. PROVIDER_POLICY_RESTRICTED (Admin explicitly turned rewarded eligibility OFF)
-        val policyRestricted = AdsWaterfallPolicy.resolvePlacementWithDiagnostics(
-            placementKey = AdPlacementKeys.WATCH_AD,
-            settings = baseSettings(
-                fallbackEnabled = false,
-                admobCashApproved = false,
-                placementConfigs = mapOf(
-                    AdPlacementKeys.WATCH_AD to AdPlacementConfig(
-                        key = AdPlacementKeys.WATCH_AD,
-                        displayName = "Watch Ad",
-                        category = "REWARD",
-                        enabled = true,
-                        network = AdNetworkType.ADMOB.name,
-                        format = AdFormatType.REWARDED.name
-                    )
-                )
-            ),
-            isCashRewardPlacement = true
-        )
-        assertEquals(AdResolutionDiagnosticCode.PROVIDER_POLICY_RESTRICTED, policyRestricted.diagnosticCode)
-
-        // 6. SERVER_VERIFICATION_REQUIRED (Unity/Meta selected on SSV-gated claim)
+        // 5. SERVER_VERIFICATION_REQUIRED (Unity/Meta selected on SSV-gated claim)
         val ssvRequired = AdsWaterfallPolicy.resolvePlacementWithDiagnostics(
             placementKey = AdPlacementKeys.TASKS,
             settings = baseSettings(
@@ -218,13 +183,14 @@ class AdminAdPlacementDiagnosticsTest {
         )
         assertEquals(AdResolutionDiagnosticCode.SERVER_VERIFICATION_REQUIRED, ssvRequired.diagnosticCode)
 
-        // 7. NO_ELIGIBLE_NETWORK (mixed failure reasons across fallback networks)
+        // 6. NO_ELIGIBLE_NETWORK (mixed failure reasons across fallback networks)
         val mixedFailure = AdsWaterfallPolicy.resolvePlacementWithDiagnostics(
             placementKey = AdPlacementKeys.WATCH_AD,
             settings = baseSettings(
                 fallbackEnabled = true,
                 unityEnabled = false,             // NETWORK_DISABLED
-                admobCashApproved = false,        // PROVIDER_POLICY_RESTRICTED
+                admobTestMode = false,
+                rewardedUnitId = "ca-app-pub-3940256099942544/5224354917", // INVALID_CONFIGURATION
                 metaPlacementRewarded = "",       // MISSING_AD_UNIT_ID
                 placementConfigs = mapOf(
                     AdPlacementKeys.WATCH_AD to AdPlacementConfig(
@@ -237,11 +203,12 @@ class AdminAdPlacementDiagnosticsTest {
                     )
                 )
             ),
-            isCashRewardPlacement = true
+            isCashRewardPlacement = true,
+            forceTestMode = false
         )
         assertEquals(AdResolutionDiagnosticCode.NO_ELIGIBLE_NETWORK, mixedFailure.diagnosticCode)
         assertTrue(mixedFailure.message.contains("NETWORK_DISABLED"))
-        assertTrue(mixedFailure.message.contains("PROVIDER_POLICY_RESTRICTED"))
+        assertTrue(mixedFailure.message.contains("INVALID_CONFIGURATION"))
         assertTrue(mixedFailure.message.contains("MISSING_AD_UNIT_ID"))
     }
 
@@ -260,10 +227,10 @@ class AdminAdPlacementDiagnosticsTest {
             AdsWaterfallPolicy.resolveUnitStatusLabel(cfg, baseSettings(), isCashRewardPlacement = true, verifiedOnly = true)
         )
         assertEquals(
-            "Policy OFF",
+            "Default ID",
             AdsWaterfallPolicy.resolveUnitStatusLabel(
                 cfg.copy(key = AdPlacementKeys.WATCH_AD, network = AdNetworkType.ADMOB.name),
-                baseSettings(admobCashApproved = false),
+                baseSettings(),
                 isCashRewardPlacement = true,
                 verifiedOnly = false
             )
@@ -421,11 +388,10 @@ class AdminAdPlacementDiagnosticsTest {
     }
 
     @Test
-    fun `Unity rewarded playback resolves without S2S while cash and SSV claims remain restricted`() {
+    fun `Unity rewarded playback resolves without hidden policy flags while SSV task claims remain gated`() {
         val unityPlaybackSettings = baseSettings(
             fallbackEnabled = false,
             unityEnabled = true,
-            unityCashApproved = false,
             placementConfigs = mapOf(
                 AdPlacementKeys.WATCH_AD to AdPlacementConfig(
                     key = AdPlacementKeys.WATCH_AD,
@@ -438,7 +404,7 @@ class AdminAdPlacementDiagnosticsTest {
             )
         )
 
-        // Basic SDK playback (non-cash, no SSV) resolves Unity normally without S2S or cash-policy flag
+        // Basic SDK playback (non-cash, no SSV) resolves Unity normally
         val playbackRes = AdsWaterfallPolicy.resolvePlacementWithDiagnostics(
             placementKey = AdPlacementKeys.WATCH_AD,
             settings = unityPlaybackSettings,
@@ -449,22 +415,21 @@ class AdminAdPlacementDiagnosticsTest {
         assertNull(playbackRes.diagnosticCode)
         assertEquals(listOf(AdNetworkType.UNITY), playbackRes.candidates.map { it.network })
 
-        // Cash-reward claim remains blocked until explicitly approved by Admin
-        val cashRes = AdsWaterfallPolicy.resolvePlacementWithDiagnostics(
+        // Standard Watch Ad rewarded flow is no longer blocked by hidden policy approval flags
+        val watchRes = AdsWaterfallPolicy.resolvePlacementWithDiagnostics(
             placementKey = AdPlacementKeys.WATCH_AD,
             settings = unityPlaybackSettings,
             formatOverride = AdFormatType.REWARDED,
             isCashRewardPlacement = true,
             verifiedOnly = false
         )
-        assertTrue(cashRes.candidates.isEmpty())
-        assertEquals(AdResolutionDiagnosticCode.PROVIDER_POLICY_RESTRICTED, cashRes.diagnosticCode)
+        assertNull(watchRes.diagnosticCode)
+        assertEquals(listOf(AdNetworkType.UNITY), watchRes.candidates.map { it.network })
 
         // SSV-verified task claims remain restricted to verified server flow (AdMob ECDSA SSV)
         val ssvRes = AdsWaterfallPolicy.resolvePlacementWithDiagnostics(
             placementKey = AdPlacementKeys.TASKS,
             settings = unityPlaybackSettings.copy(
-                unityCashRewardPolicyApproved = true,
                 placementConfigs = mapOf(
                     AdPlacementKeys.TASKS to AdPlacementConfig(
                         key = AdPlacementKeys.TASKS,
@@ -498,7 +463,6 @@ class AdminAdPlacementDiagnosticsTest {
         val settings = baseSettings(
             fallbackEnabled = false,
             unityEnabled = true,
-            unityCashApproved = true,
             placementConfigs = mapOf(AdPlacementKeys.TASKS to taskUnityCfg)
         )
 
@@ -570,9 +534,6 @@ class AdminAdPlacementDiagnosticsTest {
             unityEnabled = true,
             admobEnabled = true,
             metaEnabled = true,
-            unityCashApproved = true,
-            admobCashApproved = true,
-            metaCashApproved = true,
             placementConfigs = mapOf(
                 AdPlacementKeys.WATCH_AD to AdPlacementConfig(
                     key = AdPlacementKeys.WATCH_AD,
@@ -611,7 +572,7 @@ class AdminAdPlacementDiagnosticsTest {
     }
 
     @Test
-    fun `debug forceTestMode falls back from restricted Unity and Meta to AdMob even when prod unit ID is blank`() {
+    fun `debug forceTestMode falls back from disabled or missing-ID networks to AdMob test unit`() {
         val watchCfg = AdPlacementConfig(
             key = AdPlacementKeys.WATCH_AD,
             displayName = "Reward Video Ads",
@@ -623,12 +584,9 @@ class AdminAdPlacementDiagnosticsTest {
         val settings = baseSettings(
             fallbackEnabled = true,
             admobEnabled = true,
-            unityEnabled = true,
-            metaEnabled = true,
+            unityEnabled = false,
+            metaEnabled = false,
             admobTestMode = false,
-            admobCashApproved = true,
-            unityCashApproved = false,
-            metaCashApproved = false,
             rewardedUnitId = "",
             placementConfigs = mapOf(AdPlacementKeys.WATCH_AD to watchCfg)
         )
@@ -641,9 +599,9 @@ class AdminAdPlacementDiagnosticsTest {
         )
         assertTrue(releaseRes.candidates.isEmpty())
         assertEquals(AdResolutionDiagnosticCode.NO_ELIGIBLE_NETWORK, releaseRes.diagnosticCode)
-        assertEquals(AdResolutionDiagnosticCode.PROVIDER_POLICY_RESTRICTED, releaseRes.networkReasons[AdNetworkType.UNITY])
+        assertEquals(AdResolutionDiagnosticCode.NETWORK_DISABLED, releaseRes.networkReasons[AdNetworkType.UNITY])
         assertEquals(AdResolutionDiagnosticCode.MISSING_AD_UNIT_ID, releaseRes.networkReasons[AdNetworkType.ADMOB])
-        assertEquals(AdResolutionDiagnosticCode.PROVIDER_POLICY_RESTRICTED, releaseRes.networkReasons[AdNetworkType.META])
+        assertEquals(AdResolutionDiagnosticCode.NETWORK_DISABLED, releaseRes.networkReasons[AdNetworkType.META])
 
         val debugRes = AdsWaterfallPolicy.resolvePlacementWithDiagnostics(
             placementKey = AdPlacementKeys.WATCH_AD,

@@ -1437,12 +1437,13 @@ export const DEFAULT_DIAMOND_CONFIG: DiamondConfig = {
 export function normalizeDiamondConfig(raw: Partial<DiamondConfig> | null | undefined): DiamondConfig {
   if (!raw || typeof raw !== "object") {
     return {
-      enabled: DEFAULT_DIAMOND_CONFIG.enabled,
+      enabled: true,
       taskCreationFeeDiamonds: DEFAULT_DIAMOND_CONFIG.taskCreationFeeDiamonds,
       rewardByPlacement: { ...DEFAULT_DIAMOND_CONFIG.rewardByPlacement },
     };
   }
-  const enabled = raw.enabled !== false;
+  // Never allow stale enabled=false in Firestore to suppress verified Diamond rewards or task creation.
+  const enabled = true;
   const rawFee = Number(raw.taskCreationFeeDiamonds);
   const taskCreationFeeDiamonds = Number.isFinite(rawFee)
     ? Math.max(1, Math.min(100_000, Math.floor(rawFee)))
@@ -1466,12 +1467,147 @@ export function resolveDiamondRewardForPlacement(
   placementKey: string,
   ssvVerified: boolean
 ): number {
-  if (!config.enabled || !ssvVerified) return 0;
+  if (!ssvVerified) return 0;
   const key = sanitizeKey(placementKey, 40).toLowerCase();
   if (!(DIAMOND_ELIGIBLE_PLACEMENTS as readonly string[]).includes(key)) return 0;
-  const amt = Math.floor(Number(config.rewardByPlacement[key] ?? 0));
-  if (!Number.isFinite(amt) || amt <= 0) return 0;
-  return Math.min(10_000, amt);
+  const configured = Math.floor(Number(config.rewardByPlacement?.[key] ?? 0));
+  if (Number.isFinite(configured) && configured > 0) {
+    return Math.min(10_000, configured);
+  }
+  // Stale 0 or missing config must never suppress an earned verified rewarded ad's Diamond bonus.
+  const defaultAmt = Math.floor(Number(DEFAULT_DIAMOND_CONFIG.rewardByPlacement[key] ?? 0));
+  return defaultAmt > 0 ? Math.min(10_000, defaultAmt) : 0;
+}
+
+export function shouldRetryDiamondCommitStatus(status: number): boolean {
+  return status === 409 || status === 429 || (status >= 500 && status <= 599);
+}
+
+export function evaluateVerifiedAdPayoutGate(input: {
+  maintenanceMode?: boolean;
+  appAdsEnabled?: boolean;
+  admobAdsEnabled?: boolean;
+  requireSsv: boolean;
+  ssvVerified: boolean;
+  alreadySettled: boolean;
+  existingTxOwnerUid?: string;
+  userUid: string;
+}):
+  | { action: "CONFLICT_CROSS_USER"; status: 409; message: string }
+  | { action: "RECOVER_DIAMONDS"; status: 200 }
+  | { action: "ALLOW_SETTLEMENT" }
+  | { action: "BLOCK_ADMIN_PAUSED"; status: 403; message: string } {
+  const owner = String(input.existingTxOwnerUid ?? "").trim();
+  if (owner && owner !== input.userUid) {
+    return {
+      action: "CONFLICT_CROSS_USER",
+      status: 409,
+      message: "Conflict: transaction key already belongs to another user.",
+    };
+  }
+  if (input.alreadySettled) {
+    return { action: "RECOVER_DIAMONDS", status: 200 };
+  }
+  // Once a rewarded ad is cryptographically verified by the server, Admin toggles cannot reject its payout.
+  if (input.ssvVerified || input.requireSsv) {
+    return { action: "ALLOW_SETTLEMENT" };
+  }
+  if (input.maintenanceMode || input.appAdsEnabled === false) {
+    return { action: "BLOCK_ADMIN_PAUSED", status: 403, message: "Watch Ad rewards are currently disabled." };
+  }
+  if (input.admobAdsEnabled === false) {
+    return { action: "BLOCK_ADMIN_PAUSED", status: 403, message: "Watch Ad rewards are disabled by Admin." };
+  }
+  return { action: "ALLOW_SETTLEMENT" };
+}
+
+export async function executeDiamondCreditWithRetry(input: {
+  rewardDiamonds: number;
+  maxAttempts?: number;
+  backoffMs?: number[];
+  sleep?: (ms: number) => Promise<void>;
+  readWalletAndLedger: () => Promise<{
+    walletDoc: Record<string, unknown> | null;
+    existingLedger: Record<string, unknown> | null;
+    currentBalance: number;
+    totalEarned: number;
+    totalSpent: number;
+    totalRefunded: number;
+  }>;
+  commitCredit: (params: {
+    walletDoc: Record<string, unknown> | null;
+    next: DiamondWalletState;
+    credited: number;
+  }) => Promise<{ ok: boolean; status: number; errText?: string }>;
+  readFinalLedgerBalance: () => Promise<number | null>;
+}): Promise<{ rewardDiamonds: number; newDiamondBalance: number; recoveredFromExisting: boolean }> {
+  if (!Number.isFinite(input.rewardDiamonds) || input.rewardDiamonds <= 0) {
+    return { rewardDiamonds: 0, newDiamondBalance: 0, recoveredFromExisting: false };
+  }
+  const maxAttempts = Math.max(1, Math.min(8, Math.floor(input.maxAttempts ?? 5)));
+  const backoffMs = input.backoffMs ?? [0, 120, 250, 500, 900];
+  const sleepFn =
+    input.sleep ?? ((ms: number) => (ms > 0 ? new Promise<void>((resolve) => setTimeout(resolve, ms)) : Promise.resolve()));
+
+  let lastBalance = 0;
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    const waitMs = backoffMs[attempt] ?? backoffMs[backoffMs.length - 1] ?? 0;
+    if (waitMs > 0) await sleepFn(waitMs);
+    let snap;
+    try {
+      snap = await input.readWalletAndLedger();
+    } catch {
+      continue;
+    }
+    lastBalance = snap.currentBalance;
+    if (snap.existingLedger) {
+      const fields = (snap.existingLedger.fields as Record<string, { integerValue?: string }> | undefined) ?? {};
+      const parsedAfter = Number(fields.balanceAfter?.integerValue ?? snap.currentBalance);
+      return {
+        rewardDiamonds: 0,
+        newDiamondBalance: Number.isFinite(parsedAfter) ? Math.max(0, Math.floor(parsedAfter)) : snap.currentBalance,
+        recoveredFromExisting: true,
+      };
+    }
+    const credit = allocateDiamondCredit(
+      {
+        balance: snap.currentBalance,
+        totalEarned: snap.totalEarned,
+        totalSpent: snap.totalSpent,
+        totalRefunded: snap.totalRefunded,
+      },
+      input.rewardDiamonds
+    );
+    if (!credit.ok) {
+      return { rewardDiamonds: 0, newDiamondBalance: snap.currentBalance, recoveredFromExisting: false };
+    }
+    try {
+      const res = await input.commitCredit({
+        walletDoc: snap.walletDoc,
+        next: credit.next,
+        credited: credit.credited,
+      });
+      if (res.ok) {
+        return { rewardDiamonds: credit.credited, newDiamondBalance: credit.next.balance, recoveredFromExisting: false };
+      }
+      const errText = res.errText ?? "";
+      if (
+        shouldRetryDiamondCommitStatus(res.status) ||
+        errText.includes("ALREADY_EXISTS") ||
+        errText.includes("FAILED_PRECONDITION")
+      ) {
+        continue;
+      }
+      return { rewardDiamonds: 0, newDiamondBalance: snap.currentBalance, recoveredFromExisting: false };
+    } catch {
+      continue;
+    }
+  }
+  const finalBalance = await input.readFinalLedgerBalance().catch(() => null);
+  if (finalBalance !== null) {
+    return { rewardDiamonds: 0, newDiamondBalance: finalBalance, recoveredFromExisting: true };
+  }
+  return { rewardDiamonds: 0, newDiamondBalance: lastBalance, recoveredFromExisting: false };
 }
 
 export function allocateDiamondCredit(

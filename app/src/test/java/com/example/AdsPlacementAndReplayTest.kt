@@ -18,9 +18,6 @@ class AdsPlacementAndReplayTest {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
     private fun multiNetworkSettings(
-        unityRewardApproved: Boolean = false,
-        admobRewardApproved: Boolean = false,
-        metaRewardApproved: Boolean = false,
         fallbackEnabled: Boolean = false
     ): AdMobSettingsPayload {
         val placements = linkedMapOf(
@@ -88,9 +85,6 @@ class AdsPlacementAndReplayTest {
             unityTestMode = false,
             admobTestMode = false,
             metaTestMode = false,
-            unityCashRewardPolicyApproved = unityRewardApproved,
-            admobCashRewardPolicyApproved = admobRewardApproved,
-            metaCashRewardPolicyApproved = metaRewardApproved,
             fallbackEnabled = fallbackEnabled,
             unityGameId = "800500675",
             unityBannerPlacement = "BP_Banner_Android",
@@ -111,11 +105,7 @@ class AdsPlacementAndReplayTest {
 
     @Test
     fun allThreeNetworksCanBeEnabledSimultaneously() {
-        val settings = multiNetworkSettings(
-            unityRewardApproved = true,
-            metaRewardApproved = true,
-            admobRewardApproved = true
-        )
+        val settings = multiNetworkSettings()
         assertTrue(settings.isNetworkEnabled(AdNetworkType.UNITY))
         assertTrue(settings.isNetworkEnabled(AdNetworkType.ADMOB))
         assertTrue(settings.isNetworkEnabled(AdNetworkType.META))
@@ -207,24 +197,21 @@ class AdsPlacementAndReplayTest {
     }
 
     @Test
-    fun cashRewardPolicyGateRemainsEnforcedWithoutBlockingPassiveFormats() {
-        val unapproved = multiNetworkSettings(
-            unityRewardApproved = false,
-            admobRewardApproved = false,
-            metaRewardApproved = false,
-            fallbackEnabled = true
-        )
-        // Cash-convertible rewarded placements stay blocked until explicitly approved
+    fun rewardedAndPassivePlacementsAreNotBlockedByHiddenPolicyFlags() {
+        val settings = multiNetworkSettings(fallbackEnabled = true)
         val watchAdCandidates = AdsWaterfallPolicy.resolvePlacementCandidates(
-            AdPlacementKeys.WATCH_AD, unapproved, isCashRewardPlacement = true
+            AdPlacementKeys.WATCH_AD, settings, isCashRewardPlacement = true
         )
-        assertTrue(watchAdCandidates.isEmpty())
+        assertEquals(
+            listOf(AdNetworkType.UNITY, AdNetworkType.ADMOB, AdNetworkType.META),
+            watchAdCandidates.map { it.network }
+        )
 
-        // Passive formats (Banner / Medium Rectangle / Native / Interstitial) still work
-        assertTrue(AdsWaterfallPolicy.resolvePlacementCandidates(AdPlacementKeys.DAILY_CHECKIN, unapproved).isNotEmpty())
-        assertTrue(AdsWaterfallPolicy.resolvePlacementCandidates(AdPlacementKeys.EARN, unapproved).isNotEmpty())
-        assertTrue(AdsWaterfallPolicy.resolvePlacementCandidates(AdPlacementKeys.GAME, unapproved).isNotEmpty())
-        assertTrue(AdsWaterfallPolicy.resolvePlacementCandidates(AdPlacementKeys.TIC_TAC_TOE, unapproved).isNotEmpty())
+        // Passive formats (Banner / Medium Rectangle / Native / Interstitial) also work
+        assertTrue(AdsWaterfallPolicy.resolvePlacementCandidates(AdPlacementKeys.DAILY_CHECKIN, settings).isNotEmpty())
+        assertTrue(AdsWaterfallPolicy.resolvePlacementCandidates(AdPlacementKeys.EARN, settings).isNotEmpty())
+        assertTrue(AdsWaterfallPolicy.resolvePlacementCandidates(AdPlacementKeys.GAME, settings).isNotEmpty())
+        assertTrue(AdsWaterfallPolicy.resolvePlacementCandidates(AdPlacementKeys.TIC_TAC_TOE, settings).isNotEmpty())
     }
 
     @Test

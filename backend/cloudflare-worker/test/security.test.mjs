@@ -50,6 +50,9 @@ import {
   DEFAULT_DIAMOND_CONFIG,
   normalizeDiamondConfig,
   resolveDiamondRewardForPlacement,
+  shouldRetryDiamondCommitStatus,
+  evaluateVerifiedAdPayoutGate,
+  executeDiamondCreditWithRetry,
   allocateDiamondCredit,
   allocateDiamondDebit,
   allocateDiamondRefund,
@@ -1163,7 +1166,7 @@ test("Pending rewarded-ad transitions cover delayed SSV, credit settlement, dupl
   assert.equal(isNonWithdrawableSource("ADMOB_REWARD"), true);
 });
 
-test("Diamond dual-reward resolution enforces all 8 eligible placements, SSV verification, and global enable toggle", () => {
+test("Diamond dual-reward resolution enforces all 8 eligible placements, SSV verification, and resilient defaults", () => {
   const cfg = normalizeDiamondConfig(DEFAULT_DIAMOND_CONFIG);
   assert.equal(DIAMOND_ELIGIBLE_PLACEMENTS.length, 8);
 
@@ -1177,20 +1180,205 @@ test("Diamond dual-reward resolution enforces all 8 eligible placements, SSV ver
   assert.equal(resolveDiamondRewardForPlacement(cfg, "interstitial", true), 0);
   assert.equal(resolveDiamondRewardForPlacement(cfg, "impression", true), 0);
 
-  // Disabled global toggle grants 0 even when SSV verified
-  const disabled = normalizeDiamondConfig({ ...DEFAULT_DIAMOND_CONFIG, enabled: false });
-  assert.equal(resolveDiamondRewardForPlacement(disabled, "watch_ad", true), 0);
-  assert.equal(resolveDiamondRewardForPlacement(disabled, "task_claim", true), 0);
+  // Stale enabled: false in Firestore cannot suppress earned verified Diamond rewards
+  const staleDisabled = normalizeDiamondConfig({ ...DEFAULT_DIAMOND_CONFIG, enabled: false });
+  assert.equal(staleDisabled.enabled, true);
+  assert.equal(resolveDiamondRewardForPlacement(staleDisabled, "watch_ad", true), 10);
+  assert.equal(resolveDiamondRewardForPlacement(staleDisabled, "task_claim", true), 5);
+  assert.equal(resolveDiamondRewardForPlacement(staleDisabled, "watch_ad", false), 0);
 
-  // Normalization clamps invalid/negative values cleanly
+  // Missing or zero watch_ad config falls back to default positive Diamond reward when SSV verified
+  const zeroWatchAd = normalizeDiamondConfig({
+    enabled: false,
+    rewardByPlacement: { watch_ad: 0 },
+  });
+  assert.equal(resolveDiamondRewardForPlacement(zeroWatchAd, "watch_ad", true), 10);
+  assert.equal(resolveDiamondRewardForPlacement(zeroWatchAd, "watch_ad", false), 0);
+
+  const missingWatchAd = normalizeDiamondConfig({
+    enabled: true,
+    rewardByPlacement: {},
+  });
+  assert.equal(resolveDiamondRewardForPlacement(missingWatchAd, "watch_ad", true), 10);
+
+  // Normalization clamps invalid/negative values cleanly; resolver falls back to default on <= 0
   const clamped = normalizeDiamondConfig({
     enabled: true,
     taskCreationFeeDiamonds: -25,
     rewardByPlacement: { watch_ad: -5, quiz: 999999 },
   });
+  assert.equal(clamped.enabled, true);
   assert.equal(clamped.taskCreationFeeDiamonds, 1);
   assert.equal(clamped.rewardByPlacement.watch_ad, 0);
+  assert.equal(resolveDiamondRewardForPlacement(clamped, "watch_ad", true), 10);
   assert.equal(clamped.rewardByPlacement.quiz, 10000);
+});
+
+test("Verified ad payout gate ignores mid-ad Admin toggles while protecting unverified claims and cross-user isolation", () => {
+  // Mid-ad Admin toggles must NOT reject an SSV-verified or SSV-required reward
+  assert.deepEqual(
+    evaluateVerifiedAdPayoutGate({
+      maintenanceMode: true,
+      appAdsEnabled: false,
+      admobAdsEnabled: false,
+      requireSsv: true,
+      ssvVerified: true,
+      alreadySettled: false,
+      userUid: "u1",
+    }),
+    { action: "ALLOW_SETTLEMENT" }
+  );
+  assert.deepEqual(
+    evaluateVerifiedAdPayoutGate({
+      maintenanceMode: true,
+      appAdsEnabled: false,
+      admobAdsEnabled: false,
+      requireSsv: true,
+      ssvVerified: false,
+      alreadySettled: false,
+      userUid: "u1",
+    }),
+    { action: "ALLOW_SETTLEMENT" }
+  );
+
+  // Already-settled same-user claim triggers safe Diamond reconciliation even while Admin paused ads
+  assert.deepEqual(
+    evaluateVerifiedAdPayoutGate({
+      maintenanceMode: true,
+      appAdsEnabled: false,
+      admobAdsEnabled: false,
+      requireSsv: true,
+      ssvVerified: true,
+      alreadySettled: true,
+      existingTxOwnerUid: "u1",
+      userUid: "u1",
+    }),
+    { action: "RECOVER_DIAMONDS", status: 200 }
+  );
+
+  // Cross-user transaction conflict stays blocked with HTTP 409
+  const conflict = evaluateVerifiedAdPayoutGate({
+    requireSsv: true,
+    ssvVerified: true,
+    alreadySettled: true,
+    existingTxOwnerUid: "u_other",
+    userUid: "u1",
+  });
+  assert.equal(conflict.action, "CONFLICT_CROSS_USER");
+  assert.equal(conflict.status, 409);
+
+  // Unverified claims are still blocked by Admin pause switches
+  const maintBlock = evaluateVerifiedAdPayoutGate({
+    maintenanceMode: true,
+    appAdsEnabled: true,
+    admobAdsEnabled: true,
+    requireSsv: false,
+    ssvVerified: false,
+    alreadySettled: false,
+    userUid: "u1",
+  });
+  assert.equal(maintBlock.action, "BLOCK_ADMIN_PAUSED");
+  assert.equal(maintBlock.status, 403);
+
+  const admobBlock = evaluateVerifiedAdPayoutGate({
+    maintenanceMode: false,
+    appAdsEnabled: true,
+    admobAdsEnabled: false,
+    requireSsv: false,
+    ssvVerified: false,
+    alreadySettled: false,
+    userUid: "u1",
+  });
+  assert.equal(admobBlock.action, "BLOCK_ADMIN_PAUSED");
+  assert.equal(admobBlock.status, 403);
+});
+
+test("Diamond credit retry recovers from transient Firestore failures and prevents double-credit on duplicate/concurrent commits", async () => {
+  assert.equal(shouldRetryDiamondCommitStatus(409), true);
+  assert.equal(shouldRetryDiamondCommitStatus(429), true);
+  assert.equal(shouldRetryDiamondCommitStatus(503), true);
+  assert.equal(shouldRetryDiamondCommitStatus(500), true);
+  assert.equal(shouldRetryDiamondCommitStatus(400), false);
+  assert.equal(shouldRetryDiamondCommitStatus(403), false);
+
+  // 1. Fails with 503, 429, and network throw before succeeding on attempt 4
+  let attempts = 0;
+  const sleeps = [];
+  const recovered = await executeDiamondCreditWithRetry({
+    rewardDiamonds: 10,
+    maxAttempts: 5,
+    backoffMs: [0, 10, 20, 30, 40],
+    sleep: async (ms) => {
+      sleeps.push(ms);
+    },
+    readWalletAndLedger: async () => ({
+      walletDoc: null,
+      existingLedger: null,
+      currentBalance: 25,
+      totalEarned: 25,
+      totalSpent: 0,
+      totalRefunded: 0,
+    }),
+    commitCredit: async () => {
+      attempts++;
+      if (attempts === 1) return { ok: false, status: 503, errText: "UNAVAILABLE" };
+      if (attempts === 2) return { ok: false, status: 429, errText: "RESOURCE_EXHAUSTED" };
+      if (attempts === 3) throw new Error("network reset");
+      return { ok: true, status: 200 };
+    },
+    readFinalLedgerBalance: async () => null,
+  });
+  assert.equal(attempts, 4);
+  assert.deepEqual(sleeps, [10, 20, 30]);
+  assert.deepEqual(recovered, { rewardDiamonds: 10, newDiamondBalance: 35, recoveredFromExisting: false });
+
+  // 2. Concurrent commit writes ledger between attempt 1 (409 ALREADY_EXISTS) and attempt 2 -> zero double-credit
+  let dupAttempts = 0;
+  const deduped = await executeDiamondCreditWithRetry({
+    rewardDiamonds: 10,
+    maxAttempts: 5,
+    backoffMs: [0, 0, 0, 0, 0],
+    sleep: async () => {},
+    readWalletAndLedger: async () => {
+      dupAttempts++;
+      if (dupAttempts === 1) {
+        return {
+          walletDoc: null,
+          existingLedger: null,
+          currentBalance: 25,
+          totalEarned: 25,
+          totalSpent: 0,
+          totalRefunded: 0,
+        };
+      }
+      return {
+        walletDoc: null,
+        existingLedger: { fields: { balanceAfter: { integerValue: "35" } } },
+        currentBalance: 35,
+        totalEarned: 35,
+        totalSpent: 0,
+        totalRefunded: 0,
+      };
+    },
+    commitCredit: async () => ({ ok: false, status: 409, errText: "ALREADY_EXISTS" }),
+    readFinalLedgerBalance: async () => 35,
+  });
+  assert.equal(dupAttempts, 2);
+  assert.deepEqual(deduped, { rewardDiamonds: 0, newDiamondBalance: 35, recoveredFromExisting: true });
+});
+
+test("Production handleAdMobReward never requires or checks ENABLE_DEV_TEST_AD_REWARDS", async () => {
+  const fs = await import("node:fs");
+  const path = await import("node:path");
+  const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../../..");
+  const workerSrc = fs.readFileSync(path.join(repoRoot, "backend/cloudflare-worker/src/index.ts"), "utf8");
+  const start = workerSrc.indexOf("async function handleAdMobReward(");
+  const end = workerSrc.indexOf("async function handleDevTestAdReward(", start);
+  assert.ok(start > 0 && end > start, "Expected handleAdMobReward function body");
+  const body = workerSrc.slice(start, end);
+  assert.equal(body.includes("ENABLE_DEV_TEST_AD_REWARDS"), false, "handleAdMobReward must never check ENABLE_DEV_TEST_AD_REWARDS");
+  assert.ok(body.includes("evaluateVerifiedAdPayoutGate"), "handleAdMobReward must use evaluateVerifiedAdPayoutGate");
+  assert.ok(body.includes("reconcileMissingDiamondCredit"), "handleAdMobReward must reconcile missing Diamond credits on duplicate replay");
 });
 
 test("Diamond wallet credit, debit, insufficient-balance block, and auto-refund preserve non-negative invariants", () => {

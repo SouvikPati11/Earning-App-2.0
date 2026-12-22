@@ -75,6 +75,17 @@ object AdRewardFlowPolicy {
         return normalized.isNotEmpty() && normalized in processedIds
     }
 
-    fun shouldAutoRetryPending(attempt: Int, maxAttempts: Int = 3): Boolean =
+    /**
+     * Extended automatic SSV polling schedule (~2.5 minutes total) so delayed
+     * server-side verification callbacks settle automatically with no user tap.
+     */
+    val PENDING_SSV_RETRY_DELAYS_MS: LongArray = longArrayOf(
+        3_000L, 5_000L, 8_000L, 12_000L, 18_000L, 25_000L, 35_000L, 45_000L
+    )
+
+    fun pendingSsvRetryDelayMs(attempt: Int): Long? =
+        if (attempt in PENDING_SSV_RETRY_DELAYS_MS.indices) PENDING_SSV_RETRY_DELAYS_MS[attempt] else null
+
+    fun shouldAutoRetryPending(attempt: Int, maxAttempts: Int = PENDING_SSV_RETRY_DELAYS_MS.size): Boolean =
         attempt in 0 until maxAttempts
 }

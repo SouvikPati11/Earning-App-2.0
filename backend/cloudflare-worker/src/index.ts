@@ -35,6 +35,8 @@ import {
   evaluateDevTestAdRewardGate,
   evaluatePendingAdRewardTransition,
   evaluateRemainingQuotaCount,
+  evaluateVerifiedAdPayoutGate,
+  executeDiamondCreditWithRetry,
   isBoundSsvSubmissionValid,
   isCorsOriginAllowed,
   isNonWithdrawableSource,
@@ -1115,39 +1117,138 @@ async function creditDiamondsAfterBcpCommit(
 
   try {
     const config = await readDiamondConfig(env, accessToken);
-    if (!config.enabled) {
-      return { rewardDiamonds: 0, newDiamondBalance: 0 };
-    }
     const rewardDiamonds = resolveDiamondRewardForPlacement(config, input.placementKey, input.ssvVerified);
     if (rewardDiamonds <= 0) {
       return { rewardDiamonds: 0, newDiamondBalance: 0 };
     }
 
-    for (let attempt = 0; attempt < 3; attempt++) {
-      const [walletDoc, existingLedger] = await Promise.all([
-        getFirestoreDoc(env, accessToken, `diamond_wallets/${input.userId}`),
-        getFirestoreDoc(env, accessToken, `diamond_ledger/${ledgerId}`),
-      ]);
-      const currentBalance = readIntField(walletDoc, "balance", 0);
-      if (existingLedger) {
+    const result = await executeDiamondCreditWithRetry({
+      rewardDiamonds,
+      readWalletAndLedger: async () => {
+        const [walletDoc, existingLedger] = await Promise.all([
+          getFirestoreDoc(env, accessToken, `diamond_wallets/${input.userId}`),
+          getFirestoreDoc(env, accessToken, `diamond_ledger/${ledgerId}`),
+        ]);
         return {
-          rewardDiamonds: 0,
-          newDiamondBalance: readIntField(existingLedger, "balanceAfter", currentBalance),
-        };
-      }
-      const credit = allocateDiamondCredit(
-        {
-          balance: currentBalance,
+          walletDoc,
+          existingLedger,
+          currentBalance: readIntField(walletDoc, "balance", 0),
           totalEarned: readIntField(walletDoc, "totalEarned", 0),
           totalSpent: readIntField(walletDoc, "totalSpent", 0),
           totalRefunded: readIntField(walletDoc, "totalRefunded", 0),
-        },
-        rewardDiamonds
-      );
-      if (!credit.ok) {
-        return { rewardDiamonds: 0, newDiamondBalance: currentBalance };
-      }
+        };
+      },
+      commitCredit: async ({ walletDoc, next, credited }) => {
+        const res = await fetch(commitUrl, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            writes: [
+              {
+                currentDocument: walletDoc ? { updateTime: readUpdateTime(walletDoc) } : { exists: false },
+                update: {
+                  name: `${prefix}/diamond_wallets/${input.userId}`,
+                  fields: {
+                    userId: { stringValue: input.userId },
+                    balance: { integerValue: String(next.balance) },
+                    totalEarned: { integerValue: String(next.totalEarned) },
+                    totalSpent: { integerValue: String(next.totalSpent) },
+                    totalRefunded: { integerValue: String(next.totalRefunded) },
+                    updatedAt: { timestampValue: input.nowIso },
+                  },
+                },
+              },
+              {
+                currentDocument: { exists: false },
+                update: {
+                  name: `${prefix}/diamond_ledger/${ledgerId}`,
+                  fields: {
+                    transactionId: { stringValue: ledgerId },
+                    userId: { stringValue: input.userId },
+                    type: { stringValue: "CREDIT" },
+                    amount: { integerValue: String(credited) },
+                    source: { stringValue: input.source },
+                    referenceId: { stringValue: sanitizeKey(input.referenceId, 120) },
+                    description: { stringValue: input.description.slice(0, 240) },
+                    status: { stringValue: "COMPLETED" },
+                    balanceAfter: { integerValue: String(next.balance) },
+                    createdAt: { timestampValue: input.nowIso },
+                  },
+                },
+              },
+            ],
+          }),
+        });
+        if (res.ok) return { ok: true, status: res.status };
+        const errText = await res.text().catch(() => "");
+        console.error("[diamond-credit-error]", input.placementKey, input.userId, res.status);
+        return { ok: false, status: res.status, errText };
+      },
+      readFinalLedgerBalance: async () => {
+        const finalLedger = await getFirestoreDoc(env, accessToken, `diamond_ledger/${ledgerId}`);
+        return finalLedger ? readIntField(finalLedger, "balanceAfter", 0) : null;
+      },
+    });
+    return {
+      rewardDiamonds: result.rewardDiamonds,
+      newDiamondBalance: result.newDiamondBalance,
+    };
+  } catch (err) {
+    console.error("[diamond-credit-exception]", input.placementKey, input.userId, err);
+  }
+  return { rewardDiamonds: 0, newDiamondBalance: 0 };
+}
 
+async function reconcileMissingDiamondCredit(
+  env: Env,
+  accessToken: string,
+  input: {
+    userId: string;
+    placementKey: string;
+    source: string;
+    referenceId: string;
+    idempotencyKey: string;
+    description: string;
+    nowIso: string;
+  }
+): Promise<{ rewardDiamonds: number; newDiamondBalance: number; recovered: boolean }> {
+  const safeKey = sanitizeKey(input.idempotencyKey, 120);
+  const ledgerId = `dia_cr_${safeKey}`;
+  const existingLedger = await getFirestoreDoc(env, accessToken, `diamond_ledger/${ledgerId}`);
+  if (existingLedger) {
+    return {
+      rewardDiamonds: 0,
+      newDiamondBalance: readIntField(existingLedger, "balanceAfter", 0),
+      recovered: false,
+    };
+  }
+  const config = await readDiamondConfig(env, accessToken);
+  const rewardDiamonds = resolveDiamondRewardForPlacement(config, input.placementKey, true);
+  if (rewardDiamonds <= 0) {
+    return { rewardDiamonds: 0, newDiamondBalance: 0, recovered: false };
+  }
+  const prefix = docPrefix(env);
+  const commitUrl = `https://firestore.googleapis.com/v1/${prefix}:commit`;
+  const result = await executeDiamondCreditWithRetry({
+    rewardDiamonds,
+    readWalletAndLedger: async () => {
+      const [walletDoc, ledgerDoc] = await Promise.all([
+        getFirestoreDoc(env, accessToken, `diamond_wallets/${input.userId}`),
+        getFirestoreDoc(env, accessToken, `diamond_ledger/${ledgerId}`),
+      ]);
+      return {
+        walletDoc,
+        existingLedger: ledgerDoc,
+        currentBalance: readIntField(walletDoc, "balance", 0),
+        totalEarned: readIntField(walletDoc, "totalEarned", 0),
+        totalSpent: readIntField(walletDoc, "totalSpent", 0),
+        totalRefunded: readIntField(walletDoc, "totalRefunded", 0),
+      };
+    },
+    commitCredit: async ({ walletDoc, next, credited }) => {
       const res = await fetch(commitUrl, {
         method: "POST",
         headers: {
@@ -1162,10 +1263,10 @@ async function creditDiamondsAfterBcpCommit(
                 name: `${prefix}/diamond_wallets/${input.userId}`,
                 fields: {
                   userId: { stringValue: input.userId },
-                  balance: { integerValue: String(credit.next.balance) },
-                  totalEarned: { integerValue: String(credit.next.totalEarned) },
-                  totalSpent: { integerValue: String(credit.next.totalSpent) },
-                  totalRefunded: { integerValue: String(credit.next.totalRefunded) },
+                  balance: { integerValue: String(next.balance) },
+                  totalEarned: { integerValue: String(next.totalEarned) },
+                  totalSpent: { integerValue: String(next.totalSpent) },
+                  totalRefunded: { integerValue: String(next.totalRefunded) },
                   updatedAt: { timestampValue: input.nowIso },
                 },
               },
@@ -1178,12 +1279,12 @@ async function creditDiamondsAfterBcpCommit(
                   transactionId: { stringValue: ledgerId },
                   userId: { stringValue: input.userId },
                   type: { stringValue: "CREDIT" },
-                  amount: { integerValue: String(credit.credited) },
+                  amount: { integerValue: String(credited) },
                   source: { stringValue: input.source },
                   referenceId: { stringValue: sanitizeKey(input.referenceId, 120) },
                   description: { stringValue: input.description.slice(0, 240) },
                   status: { stringValue: "COMPLETED" },
-                  balanceAfter: { integerValue: String(credit.next.balance) },
+                  balanceAfter: { integerValue: String(next.balance) },
                   createdAt: { timestampValue: input.nowIso },
                 },
               },
@@ -1191,26 +1292,20 @@ async function creditDiamondsAfterBcpCommit(
           ],
         }),
       });
-      if (res.ok) {
-        return { rewardDiamonds: credit.credited, newDiamondBalance: credit.next.balance };
-      }
+      if (res.ok) return { ok: true, status: res.status };
       const errText = await res.text().catch(() => "");
-      if (res.status === 409 || errText.includes("ALREADY_EXISTS") || errText.includes("FAILED_PRECONDITION")) {
-        // Re-check idempotency ledger on next loop attempt to avoid duplicate credit.
-        continue;
-      }
-      console.error("[diamond-credit-error]", input.placementKey, input.userId, res.status);
-      return { rewardDiamonds: 0, newDiamondBalance: currentBalance };
-    }
-    // Final idempotency check in case a concurrent attempt succeeded.
-    const finalLedger = await getFirestoreDoc(env, accessToken, `diamond_ledger/${ledgerId}`);
-    if (finalLedger) {
-      return { rewardDiamonds: 0, newDiamondBalance: readIntField(finalLedger, "balanceAfter", 0) };
-    }
-  } catch (err) {
-    console.error("[diamond-credit-exception]", input.placementKey, input.userId, err);
-  }
-  return { rewardDiamonds: 0, newDiamondBalance: 0 };
+      return { ok: false, status: res.status, errText };
+    },
+    readFinalLedgerBalance: async () => {
+      const finalLedger = await getFirestoreDoc(env, accessToken, `diamond_ledger/${ledgerId}`);
+      return finalLedger ? readIntField(finalLedger, "balanceAfter", 0) : null;
+    },
+  });
+  return {
+    rewardDiamonds: result.rewardDiamonds,
+    newDiamondBalance: result.newDiamondBalance,
+    recovered: result.rewardDiamonds > 0,
+  };
 }
 
 async function refundDiamondTaskCreationOnce(
@@ -3182,11 +3277,6 @@ async function handleAdMobReward(
   accessToken: string,
   user: VerifiedFirebaseUser
 ): Promise<Response> {
-  const appCfg = await readAppConfig(env, accessToken);
-  if (appCfg.maintenanceMode || appCfg.adsEnabled === false) {
-    return jsonResponse({ success: false, message: "Watch Ad rewards are currently disabled." }, 403);
-  }
-
   const body = (await request.json()) as {
     idempotencyKey?: string;
     payload?: { adUnitId?: string; adNetwork?: string; featureKey?: string; adClaimId?: string; ssvTransactionId?: string };
@@ -3195,16 +3285,111 @@ async function handleAdMobReward(
   if (!key) return jsonResponse({ success: false, message: "idempotencyKey is required." }, 400);
 
   const nowMillis = Date.now();
+  const nowIso = new Date(nowMillis).toISOString();
   const dateKey = computeUtcDateKey(nowMillis);
   const featureKey = body.payload?.featureKey === "spin" ? "spin" : "watch_ad";
   const rawNet = String(body.payload?.adNetwork ?? "ADMOB").trim().toUpperCase();
   const adNetwork = rawNet === "UNITY" ? "UNITY" : rawNet === "META" ? "META" : "ADMOB";
 
-  const [admobDoc, adCooldownCfg, existingCooldownDoc] = await Promise.all([
+  const [existingTx, existingAdReward, appCfg, admobDoc, adCooldownCfg, existingCooldownDoc] = await Promise.all([
+    getFirestoreDoc(env, accessToken, `transactions/tx_${key}`),
+    getFirestoreDoc(env, accessToken, `users/${user.uid}/ad_rewards/${key}`),
+    readAppConfig(env, accessToken),
     getFirestoreDoc(env, accessToken, "app_settings/admob"),
     readAdCooldownConfig(env, accessToken),
     getFirestoreDoc(env, accessToken, `users/${user.uid}/ad_cooldowns/watch_ad`),
   ]);
+
+  const existingTxOwnerUid = readStringField(existingTx, "userId", "");
+  const alreadySettled = Boolean(existingAdReward && readStringField(existingAdReward, "userId", "") === user.uid);
+  const adGate = requireVerifiedSsvForRewardedAd(adNetwork, env.ALLOW_UNVERIFIED_AD_REWARDS, getSsvAvailability(env));
+  if (!adGate.ok) {
+    return jsonResponse({ success: false, message: adGate.message }, adGate.status);
+  }
+
+  // Check cross-user conflicts & idempotent Diamond recovery FIRST so previously earned rewards
+  // always recover their Diamond bonus and never double-credit BCP even if Admin toggled ads off.
+  const preGate = evaluateVerifiedAdPayoutGate({
+    maintenanceMode: appCfg.maintenanceMode,
+    appAdsEnabled: appCfg.adsEnabled,
+    admobAdsEnabled: undefined,
+    requireSsv: adGate.requireSsv,
+    ssvVerified: Boolean(alreadySettled && readBoolField(existingAdReward, "ssvVerified", false)),
+    alreadySettled,
+    existingTxOwnerUid,
+    userUid: user.uid,
+  });
+  if (preGate.action === "CONFLICT_CROSS_USER") {
+    return jsonResponse({ success: false, message: preGate.message }, preGate.status);
+  }
+  if (preGate.action === "RECOVER_DIAMONDS") {
+    const bcpBalanceAfter = readIntField(existingTx, "balanceAfter", 0);
+    const rewardBcpSettled = readIntField(existingAdReward, "rewardBcp", 0);
+    const settledSsv = readBoolField(existingAdReward, "ssvVerified", false);
+    let recovered = { rewardDiamonds: 0, newDiamondBalance: 0, recovered: false };
+    if (settledSsv) {
+      recovered = await reconcileMissingDiamondCredit(env, accessToken, {
+        userId: user.uid,
+        placementKey: "watch_ad",
+        source: "WATCH_AD",
+        referenceId: key,
+        idempotencyKey: key,
+        description: `Watch Ad (${adNetwork}) rewarded ad`,
+        nowIso,
+      });
+    }
+    return jsonResponse({
+      success: true,
+      alreadyCredited: true,
+      recoveredDiamondCredit: recovered.recovered,
+      rewardBcp: rewardBcpSettled,
+      diamondReward: recovered.rewardDiamonds,
+      newDiamondBalance: recovered.newDiamondBalance,
+      newBalance: bcpBalanceAfter,
+      serverTimeMillis: nowMillis,
+      label: `${adNetwork} Reward`,
+    });
+  }
+
+  let fallbackRewardBcp = 20;
+  let dailyAdLimit = 5;
+  let perUserTotalLimit = 0;
+  let admobAdsEnabled = true;
+  const rawPayload = readStringField(admobDoc, "payloadJson", "");
+  if (rawPayload) {
+    try {
+      const parsed = JSON.parse(rawPayload) as {
+        adsEnabled?: boolean;
+        rewardBcpPerAd?: number;
+        dailyAdLimit?: number;
+        perUserTotalAdLimit?: number;
+      };
+      admobAdsEnabled = parsed.adsEnabled !== false;
+      fallbackRewardBcp = Math.max(1, Math.min(500, Number(parsed.rewardBcpPerAd ?? 20)));
+      dailyAdLimit = Math.max(0, Math.min(50, Number(parsed.dailyAdLimit ?? 5)));
+      perUserTotalLimit = Math.max(0, Number(parsed.perUserTotalAdLimit ?? 0));
+    } catch {
+      // keep defaults
+    }
+  }
+
+  const rawClaim = String(body.payload?.adClaimId ?? key).trim();
+  const rawSsv = String(body.payload?.ssvTransactionId ?? "").trim();
+
+  // Only enforce Admin pause switches on unverified claims; SSV-verified earned rewards always proceed.
+  const pauseGate = evaluateVerifiedAdPayoutGate({
+    maintenanceMode: appCfg.maintenanceMode,
+    appAdsEnabled: appCfg.adsEnabled,
+    admobAdsEnabled,
+    requireSsv: adGate.requireSsv,
+    ssvVerified: false,
+    alreadySettled: false,
+    existingTxOwnerUid,
+    userUid: user.uid,
+  });
+  if (pauseGate.action === "BLOCK_ADMIN_PAUSED") {
+    return jsonResponse({ success: false, message: pauseGate.message }, pauseGate.status);
+  }
 
   if (existingCooldownDoc) {
     const cooldownUntil = readIntField(existingCooldownDoc, "cooldownUntilMillis", 0);
@@ -3217,31 +3402,6 @@ async function handleAdMobReward(
         message: `Cooldown active. Please wait ${remSec}s before watching the next rewarded ad.`,
       }, 429);
     }
-  }
-
-  let fallbackRewardBcp = 20;
-  let dailyAdLimit = 5;
-  let perUserTotalLimit = 0;
-  let adsEnabled = true;
-  const rawPayload = readStringField(admobDoc, "payloadJson", "");
-  if (rawPayload) {
-    try {
-      const parsed = JSON.parse(rawPayload) as {
-        adsEnabled?: boolean;
-        rewardBcpPerAd?: number;
-        dailyAdLimit?: number;
-        perUserTotalAdLimit?: number;
-      };
-      adsEnabled = parsed.adsEnabled !== false;
-      fallbackRewardBcp = Math.max(1, Math.min(500, Number(parsed.rewardBcpPerAd ?? 20)));
-      dailyAdLimit = Math.max(0, Math.min(50, Number(parsed.dailyAdLimit ?? 5)));
-      perUserTotalLimit = Math.max(0, Number(parsed.perUserTotalAdLimit ?? 0));
-    } catch {
-      // keep defaults
-    }
-  }
-  if (!adsEnabled) {
-    return jsonResponse({ success: false, message: "Watch Ad rewards are disabled by Admin." }, 403);
   }
 
   const todayAds = await listSubcollectionDocsForDate(env, accessToken, user.uid, "ad_rewards", dateKey);
@@ -3266,7 +3426,6 @@ async function handleAdMobReward(
   const nextCooldownUntil = cooldownSec > 0 ? nowMillis + cooldownSec * 1000 : 0;
 
   const adUnitId = String(body.payload?.adUnitId ?? "rewarded").slice(0, 128);
-  const nowIso = new Date(nowMillis).toISOString();
   const source =
     adNetwork === "UNITY" ? "UNITY_AD_REWARD" : adNetwork === "META" ? "META_AD_REWARD" : "ADMOB_REWARD";
 
@@ -3291,12 +3450,6 @@ async function handleAdMobReward(
     },
   ];
 
-  const adGate = requireVerifiedSsvForRewardedAd(adNetwork, env.ALLOW_UNVERIFIED_AD_REWARDS, getSsvAvailability(env));
-  if (!adGate.ok) {
-    return jsonResponse({ success: false, message: adGate.message }, adGate.status);
-  }
-  const rawClaim = String(body.payload?.adClaimId ?? key).trim();
-  const rawSsv = String(body.payload?.ssvTransactionId ?? "").trim();
   let ssvVerified = false;
   if (adGate.requireSsv || rawSsv) {
     const ssvRes = await resolveAndBuildSsvConsumeWrites(

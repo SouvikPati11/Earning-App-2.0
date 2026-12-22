@@ -1675,9 +1675,6 @@ object AdsWaterfallPolicy {
         if (format == AdFormatType.REWARDED && verifiedOnly && !isNetworkServerVerifiedForTasks(network, unityS2sVerified)) {
             return "Needs SSV"
         }
-        if (format == AdFormatType.REWARDED && isCashRewardPlacement && !settings.isCashRewardPolicyApproved(network)) {
-            return "Policy OFF"
-        }
         val unit = placement.adUnitId.trim()
         val fallback = defaultUnitIdForNetworkFormat(network, format, settings)
         val effectiveUnit = unit.ifBlank { fallback }
@@ -1776,10 +1773,6 @@ object AdsWaterfallPolicy {
             }
             if (format == AdFormatType.REWARDED && verifiedOnly && !isNetworkServerVerifiedForTasks(network, unityS2sVerified)) {
                 reasons[network] = AdResolutionDiagnosticCode.SERVER_VERIFICATION_REQUIRED
-                return@forEach
-            }
-            if (format == AdFormatType.REWARDED && isCashRewardPlacement && !settings.isCashRewardPolicyApproved(network)) {
-                reasons[network] = AdResolutionDiagnosticCode.PROVIDER_POLICY_RESTRICTED
                 return@forEach
             }
             val effectiveTestMode = forceTestMode || settings.isNetworkTestMode(network)
@@ -1933,12 +1926,7 @@ object AdsWaterfallPolicy {
         val ordered = settings.resolvedPriorityOrder()
         val eligible = ordered.filter { network ->
             if (!settings.isNetworkEnabled(network)) return@filter false
-            if (!isUnitConfigured(network, format, settings)) return@filter false
-            if (format == AdFormatType.REWARDED && isCashRewardPlacement) {
-                settings.isCashRewardPolicyApproved(network)
-            } else {
-                true
-            }
+            isUnitConfigured(network, format, settings)
         }
         return if (settings.fallbackEnabled) eligible else eligible.take(1)
     }

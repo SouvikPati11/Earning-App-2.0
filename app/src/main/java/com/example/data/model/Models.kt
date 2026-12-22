@@ -766,11 +766,6 @@ data class AdMobSettingsPayload(
     val admobTestMode: Boolean = false,
     val unityTestMode: Boolean = false,
     val metaTestMode: Boolean = true,
-    // AdMob supports cryptographic ECDSA P-256 SSV in the backend, so default true while honoring explicit Admin false.
-    // Unity/Meta default false because backend rejects unverified rewarded claims unless SSV is enabled server-side.
-    val admobCashRewardPolicyApproved: Boolean = true,
-    val metaCashRewardPolicyApproved: Boolean = false,
-    val unityCashRewardPolicyApproved: Boolean = false,
     val rewardedEnabled: Boolean = true,
     val bannerEnabled: Boolean = true,
     val homeBannerEnabled: Boolean = true,
@@ -838,12 +833,6 @@ data class AdMobSettingsPayload(
         AdNetworkType.ADMOB -> admobTestMode
         AdNetworkType.UNITY -> unityTestMode
         AdNetworkType.META -> metaTestMode
-    }
-
-    fun isCashRewardPolicyApproved(network: AdNetworkType): Boolean = when (network) {
-        AdNetworkType.ADMOB -> admobCashRewardPolicyApproved
-        AdNetworkType.UNITY -> unityCashRewardPolicyApproved
-        AdNetworkType.META -> metaCashRewardPolicyApproved
     }
 
     fun isScreenPlacementEnabled(screenKey: String): Boolean {

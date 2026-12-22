@@ -123,11 +123,21 @@ class RewardedAdFlowTest {
     }
 
     @Test
-    fun shouldAutoRetryPending_enforcesRetryCap() {
+    fun shouldAutoRetryPending_enforcesRetryCapAndExtendedSsvSchedule() {
         assertTrue(AdRewardFlowPolicy.shouldAutoRetryPending(0, maxAttempts = 3))
         assertTrue(AdRewardFlowPolicy.shouldAutoRetryPending(2, maxAttempts = 3))
         assertFalse(AdRewardFlowPolicy.shouldAutoRetryPending(3, maxAttempts = 3))
         assertFalse(AdRewardFlowPolicy.shouldAutoRetryPending(-1, maxAttempts = 3))
+
+        val schedule = AdRewardFlowPolicy.PENDING_SSV_RETRY_DELAYS_MS
+        assertEquals(8, schedule.size)
+        assertTrue("Expected total auto-poll window >= 120s, got ${schedule.sum()}", schedule.sum() >= 120_000L)
+        assertEquals(schedule[0], AdRewardFlowPolicy.pendingSsvRetryDelayMs(0))
+        assertEquals(schedule.last(), AdRewardFlowPolicy.pendingSsvRetryDelayMs(schedule.lastIndex))
+        assertEquals(null, AdRewardFlowPolicy.pendingSsvRetryDelayMs(-1))
+        assertEquals(null, AdRewardFlowPolicy.pendingSsvRetryDelayMs(schedule.size))
+        assertTrue(AdRewardFlowPolicy.shouldAutoRetryPending(schedule.lastIndex))
+        assertFalse(AdRewardFlowPolicy.shouldAutoRetryPending(schedule.size))
     }
 
     @Test

@@ -995,10 +995,7 @@ class MainViewModel(
         attempt: Int = 0,
         onVerificationEvent: ((AdNetworkType, String, String) -> Unit)? = null
     ): Job = viewModelScope.launch {
-        if (!adMobSettings.value.adsEnabled) {
-            _adVerificationState.value = AdRewardVerificationState.Incomplete("Watch Ad rewards are currently disabled.")
-            return@launch
-        }
+        // Never abort an already-earned reward if Admin toggled adsEnabled off during playback.
         if (attempt == 0) {
             pendingAdPollJob?.cancel()
             pendingAdPollJob = null
@@ -1043,6 +1040,42 @@ class MainViewModel(
                 )
                 onVerificationEvent?.invoke(adNetwork, "VERIFIED", verifiedText)
                 emitMessage(verifiedText)
+                // If BCP succeeded but Diamonds returned 0 (e.g. transient Firestore outage),
+                // quietly reconcile once using the same claimId so Diamonds recover automatically.
+                if (creditedDiamonds <= 0L && it.idempotencyKey.isNotBlank()) {
+                    val settledBcp = it.rewardBcp
+                    val settledKey = it.idempotencyKey
+                    viewModelScope.launch {
+                        delay(4_000L)
+                        var recoveredDiamonds = 0L
+                        earningRepo.recordAdMobReward(
+                            userId = currentUserId,
+                            adUnitId = adUnitId,
+                            claimId = settledKey,
+                            rewardBcp = settledBcp,
+                            dailyLimit = cfg.dailyAdLimit,
+                            todayCount = count,
+                            perUserTotalLimit = cfg.perUserTotalAdLimit,
+                            totalCount = watchAdRecords.size,
+                            adNetwork = adNetwork,
+                            featureKey = "watch_ad",
+                            cooldownConfig = adCooldownConfig.value,
+                            currentWatchCooldown = null,
+                            serverClockOffsetMillis = _serverClockOffsetMillis.value,
+                            onDiamondCredited = { diamonds, _ -> recoveredDiamonds = diamonds }
+                        ).onSuccess {
+                            if (recoveredDiamonds > 0L) {
+                                recordCreditedDiamonds("watch_ad_$settledKey", recoveredDiamonds)
+                                refreshWalletsAfterRewardCredit()
+                                _adVerificationState.value = AdRewardVerificationState.Credited(
+                                    amountBcp = settledBcp,
+                                    claimId = settledKey,
+                                    amountDiamonds = recoveredDiamonds
+                                )
+                            }
+                        }
+                    }
+                }
             }.onFailure { err ->
                 if (err is EarningRepository.AdRewardVerificationPendingException) {
                     val msg = err.message.ifBlank {
@@ -1057,9 +1090,8 @@ class MainViewModel(
                         attempt = attempt
                     )
                     onVerificationEvent?.invoke(adNetwork, "PENDING", msg)
-                    val retryDelaysMs = longArrayOf(4_000L, 8_000L, 15_000L)
-                    if (attempt < retryDelaysMs.size) {
-                        val nextDelay = retryDelaysMs[attempt]
+                    val nextDelay = AdRewardFlowPolicy.pendingSsvRetryDelayMs(attempt)
+                    if (nextDelay != null) {
                         pendingAdPollJob?.cancel()
                         pendingAdPollJob = viewModelScope.launch {
                             delay(nextDelay)

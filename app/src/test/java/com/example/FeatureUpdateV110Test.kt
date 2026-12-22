@@ -188,7 +188,7 @@ class FeatureUpdateV110Test {
     }
 
     @Test
-    fun `ads waterfall forces test mode in debug while preserving cash-reward policy gating`() {
+    fun `ads waterfall forces test mode in debug across enabled rewarded networks`() {
         val realSettings = AdMobSettingsPayload(
             adsEnabled = true,
             rewardedEnabled = true,
@@ -201,9 +201,6 @@ class FeatureUpdateV110Test {
             metaEnabled = true,
             metaTestMode = false,
             metaPlacementRewarded = "meta_rew_1",
-            admobCashRewardPolicyApproved = true,
-            unityCashRewardPolicyApproved = true,
-            metaCashRewardPolicyApproved = false,
             placementConfigs = mapOf(
                 AdPlacementKeys.WATCH_AD to AdPlacementConfig(
                     key = AdPlacementKeys.WATCH_AD,
@@ -221,7 +218,7 @@ class FeatureUpdateV110Test {
         )
         assertTrue(candidates.isNotEmpty())
         assertTrue(candidates.all { it.useTestMode })
-        assertFalse(candidates.any { it.network == AdNetworkType.META })
+        assertTrue(candidates.any { it.network == AdNetworkType.META })
         assertTrue(candidates.any { it.network == AdNetworkType.ADMOB })
     }
 

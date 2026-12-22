@@ -535,17 +535,14 @@ class UnifiedAdsManager(
             settings.unityGameId,
             settings.unityRewardedPlacement,
             settings.unityInterstitialPlacement,
-            settings.unityCashRewardPolicyApproved,
             settings.admobEnabled,
             settings.admobTestMode,
             settings.rewardedUnitId,
             settings.interstitialUnitId,
-            settings.admobCashRewardPolicyApproved,
             settings.metaEnabled,
             settings.metaTestMode,
             settings.metaPlacementRewarded,
             settings.metaPlacementInterstitial,
-            settings.metaCashRewardPolicyApproved,
             settings.rewardedEnabled,
             settings.interstitialEnabled,
             settings.priorityOrder.joinToString(","),
@@ -596,24 +593,9 @@ class UnifiedAdsManager(
         networkTestModeMap[AdNetworkType.ADMOB] = forceDebugTest || settings.isNetworkTestMode(AdNetworkType.ADMOB)
         networkTestModeMap[AdNetworkType.META] = forceDebugTest || settings.isNetworkTestMode(AdNetworkType.META)
 
-        val unityPolicyBlocked = settings.unityEnabled && !settings.isCashRewardPolicyApproved(AdNetworkType.UNITY)
-        val admobPolicyBlocked = settings.admobEnabled && !settings.isCashRewardPolicyApproved(AdNetworkType.ADMOB)
-        val metaPolicyBlocked = settings.metaEnabled && !settings.isCashRewardPolicyApproved(AdNetworkType.META)
-        setRewardedPolicyBlocked(AdNetworkType.UNITY, unityPolicyBlocked)
-        setRewardedPolicyBlocked(AdNetworkType.ADMOB, admobPolicyBlocked)
-        setRewardedPolicyBlocked(AdNetworkType.META, metaPolicyBlocked)
-
-        if (configChanged && settings.rewardedEnabled) {
-            if (unityPolicyBlocked) {
-                recordDiagnostic(AdNetworkType.UNITY, AdDiagnosticStage.POLICY, AdFormatType.REWARDED, "preload", settings.unityRewardedPlacement, "PROVIDER_POLICY_RESTRICTED", "Unity SDK playback enabled; reward payouts stay off until approved/verified")
-            }
-            if (admobPolicyBlocked) {
-                recordDiagnostic(AdNetworkType.ADMOB, AdDiagnosticStage.POLICY, AdFormatType.REWARDED, "preload", settings.rewardedUnitId, "PROVIDER_POLICY_RESTRICTED", "AdMob rewarded eligibility toggle OFF in Admin Panel")
-            }
-            if (metaPolicyBlocked) {
-                recordDiagnostic(AdNetworkType.META, AdDiagnosticStage.POLICY, AdFormatType.REWARDED, "preload", settings.metaPlacementRewarded, "PROVIDER_POLICY_RESTRICTED", "Meta rewarded eligibility toggle OFF in Admin Panel")
-            }
-        }
+        setRewardedPolicyBlocked(AdNetworkType.UNITY, false)
+        setRewardedPolicyBlocked(AdNetworkType.ADMOB, false)
+        setRewardedPolicyBlocked(AdNetworkType.META, false)
 
         if (settings.unityEnabled) {
             val unityTest = networkTestModeMap[AdNetworkType.UNITY] ?: true
@@ -651,7 +633,7 @@ class UnifiedAdsManager(
             if (admobConfigChanged) {
                 coordinator.resetNetwork(AdNetworkType.ADMOB, preserveRateLimit = true)
             }
-            if (settings.rewardedEnabled && settings.isCashRewardPolicyApproved(AdNetworkType.ADMOB)) {
+            if (settings.rewardedEnabled) {
                 adMobManager.loadRewardedAd(
                     configuredUnitId = settings.rewardedUnitId,
                     forceReload = false,
@@ -675,7 +657,6 @@ class UnifiedAdsManager(
             val metaTest = networkTestModeMap[AdNetworkType.META] ?: true
             metaAdapter.ensureInitialized(metaTest)
             if (settings.rewardedEnabled &&
-                settings.isCashRewardPolicyApproved(AdNetworkType.META) &&
                 settings.metaPlacementRewarded.isNotBlank()
             ) {
                 metaAdapter.loadRewardedAd(

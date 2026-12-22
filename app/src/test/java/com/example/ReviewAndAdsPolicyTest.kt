@@ -101,8 +101,8 @@ class ReviewAndAdsPolicyTest {
     }
 
     @Test
-    fun `AdsWaterfallPolicy enforces AdMob, Meta and Unity cash-reward gates, Remove-Ads passive exclusion, and backoff`() {
-        val unapprovedSettings = AdMobSettingsPayload(
+    fun `AdsWaterfallPolicy preserves waterfall order, Remove-Ads passive exclusion, and backoff without hidden policy blockers`() {
+        val settings = AdMobSettingsPayload(
             adsEnabled = true,
             unityEnabled = true,
             admobEnabled = true,
@@ -110,67 +110,38 @@ class ReviewAndAdsPolicyTest {
             admobTestMode = true,
             metaPlacementRewarded = "meta_rew_1",
             metaPlacementBanner = "meta_ban_1",
-            admobCashRewardPolicyApproved = false,
-            unityCashRewardPolicyApproved = false,
-            metaCashRewardPolicyApproved = false,
             priorityOrder = listOf("META", "UNITY", "ADMOB"),
             fallbackEnabled = true
         )
 
-        // Default / unapproved: zero rewarded ad networks are activated for cash-convertible BCP rewards
-        assertTrue(
-            AdsWaterfallPolicy.eligibleNetworksFor(
-                format = AdFormatType.REWARDED,
-                screenKey = "scratch",
-                settings = unapprovedSettings,
-                isCashRewardPlacement = true,
-                userRemoveAdsUnlocked = false
-            ).isEmpty()
-        )
-
-        // Only AdMob approved -> only AdMob eligible
-        assertEquals(
-            listOf(AdNetworkType.ADMOB),
-            AdsWaterfallPolicy.eligibleNetworksFor(
-                format = AdFormatType.REWARDED,
-                screenKey = "scratch",
-                settings = unapprovedSettings.copy(admobCashRewardPolicyApproved = true),
-                isCashRewardPlacement = true,
-                userRemoveAdsUnlocked = false
-            )
-        )
-
-        // Once AdMob, Unity & Meta cash-reward policy flags approved, full waterfall order applies
-        val approvedOrder = AdsWaterfallPolicy.eligibleNetworksFor(
+        // All enabled networks participate in configured waterfall order without hidden policy flags
+        val order = AdsWaterfallPolicy.eligibleNetworksFor(
             format = AdFormatType.REWARDED,
             screenKey = "scratch",
-            settings = unapprovedSettings.copy(
-                admobCashRewardPolicyApproved = true,
-                unityCashRewardPolicyApproved = true,
-                metaCashRewardPolicyApproved = true
-            ),
+            settings = settings,
             isCashRewardPlacement = true,
             userRemoveAdsUnlocked = false
         )
-        assertEquals(listOf(AdNetworkType.META, AdNetworkType.UNITY, AdNetworkType.ADMOB), approvedOrder)
+        assertEquals(listOf(AdNetworkType.META, AdNetworkType.UNITY, AdNetworkType.ADMOB), order)
 
-        // Remove-Ads unlocked hides passive formats (banner/interstitial/app open) but keeps policy-approved rewarded
+        // Remove-Ads unlocked hides passive formats (banner/interstitial/app open) but keeps rewarded
         assertTrue(
             AdsWaterfallPolicy.eligibleNetworksFor(
                 format = AdFormatType.BANNER,
                 screenKey = "home",
-                settings = unapprovedSettings,
+                settings = settings,
                 userRemoveAdsUnlocked = true
             ).isEmpty()
         )
-        assertTrue(
+        assertEquals(
+            listOf(AdNetworkType.META, AdNetworkType.UNITY, AdNetworkType.ADMOB),
             AdsWaterfallPolicy.eligibleNetworksFor(
                 format = AdFormatType.REWARDED,
                 screenKey = "watch_ad",
-                settings = unapprovedSettings.copy(admobCashRewardPolicyApproved = true),
+                settings = settings,
                 isCashRewardPlacement = true,
                 userRemoveAdsUnlocked = true
-            ).isNotEmpty()
+            )
         )
 
         // Exponential backoff bounded to 30_000 ms
