@@ -38,7 +38,7 @@ object AdRewardFlowPolicy {
      * BCP credit and appends the Diamond bonus only when the server actually credited it.
      */
     fun formatDualCreditMessage(
-        prefix: String,
+        prefix: String = "Reward Successful!",
         rewardBcp: Long,
         diamondReward: Long = 0L
     ): String {
@@ -46,9 +46,9 @@ object AdRewardFlowPolicy {
         val cleanDiamonds = diamondReward.coerceAtLeast(0L)
         return if (cleanDiamonds > 0L) {
             val diamondLabel = if (cleanDiamonds == 1L) "Diamond" else "Diamonds"
-            "$prefix +$cleanBcp BCP Points & +$cleanDiamonds \uD83D\uDC8E $diamondLabel"
+            "$prefix +$cleanBcp BCP Points and +$cleanDiamonds $diamondLabel added to your wallet."
         } else {
-            "$prefix +$cleanBcp BCP Points"
+            "$prefix +$cleanBcp BCP Points added to your wallet."
         }
     }
 

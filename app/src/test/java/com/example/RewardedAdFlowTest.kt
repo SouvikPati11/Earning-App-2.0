@@ -52,19 +52,23 @@ class RewardedAdFlowTest {
     @Test
     fun formatDualCreditMessage_includesDiamondOnlyWhenCredited() {
         assertEquals(
-            "Automatically credited: +20 BCP Points",
-            AdRewardFlowPolicy.formatDualCreditMessage("Automatically credited:", 20L, 0L)
+            "Reward Successful! +20 BCP Points added to your wallet.",
+            AdRewardFlowPolicy.formatDualCreditMessage("Reward Successful!", 20L, 0L)
         )
         assertEquals(
-            "Automatically credited: +20 BCP Points & +1 \uD83D\uDC8E Diamond",
-            AdRewardFlowPolicy.formatDualCreditMessage("Automatically credited:", 20L, 1L)
+            "Reward Successful! +20 BCP Points and +1 Diamond added to your wallet.",
+            AdRewardFlowPolicy.formatDualCreditMessage("Reward Successful!", 20L, 1L)
         )
         assertEquals(
-            "Automatically credited: +20 BCP Points & +5 \uD83D\uDC8E Diamonds",
-            AdRewardFlowPolicy.formatDualCreditMessage("Automatically credited:", 20L, 5L)
+            "Reward Successful! +20 BCP Points and +5 Diamonds added to your wallet.",
+            AdRewardFlowPolicy.formatDualCreditMessage("Reward Successful!", 20L, 5L)
         )
         assertEquals(
-            "Credited: +0 BCP Points",
+            "Reward Successful! +20 BCP Points and +10 Diamonds added to your wallet.",
+            AdRewardFlowPolicy.formatDualCreditMessage(rewardBcp = 20L, diamondReward = 10L)
+        )
+        assertEquals(
+            "Credited: +0 BCP Points added to your wallet.",
             AdRewardFlowPolicy.formatDualCreditMessage("Credited:", -10L, -3L)
         )
     }

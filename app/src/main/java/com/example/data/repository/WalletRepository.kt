@@ -10,6 +10,7 @@ import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.Source
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
@@ -36,10 +37,23 @@ class WalletRepository(
                     ?: BcpWallet(id = userId, userId = userId)
             }
 
-    suspend fun fetchWalletSnapshot(userId: String): BcpWallet? {
+    suspend fun fetchWalletSnapshot(userId: String, forceServer: Boolean = false): BcpWallet? {
         return try {
-            db.collection("wallets").document(userId).get().await()
+            val source = if (forceServer) Source.SERVER else Source.DEFAULT
+            db.collection("wallets").document(userId).get(source).await()
                 .toObject(BcpWallet::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    suspend fun fetchDiamondWalletSnapshot(userId: String, forceServer: Boolean = false): DiamondWallet? {
+        return try {
+            val source = if (forceServer) Source.SERVER else Source.DEFAULT
+            db.collection("diamond_wallets").document(userId).get(source).await()
+                .toObject(DiamondWallet::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {

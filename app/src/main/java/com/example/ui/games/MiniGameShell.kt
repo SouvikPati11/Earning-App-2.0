@@ -310,7 +310,7 @@ fun GameCompletionRewardPopup(
         availableBalanceBcp = availableBalanceBcp,
         description = if (isCredited) {
             AdRewardFlowPolicy.formatDualCreditMessage(
-                "Automatically credited:",
+                "Reward Successful!",
                 claimedBcp ?: rewardBcp,
                 shownDiamonds
             )

@@ -1288,7 +1288,7 @@ private fun ScratchCardModule(
             availableBalanceBcp = availableBalanceBcp,
             description = if (alreadyClaimed) {
                 AdRewardFlowPolicy.formatDualCreditMessage(
-                    "Automatically credited:",
+                    "Reward Successful!",
                     claimedAmount ?: pendingRewardBcp,
                     shownDiamonds
                 )
@@ -1724,7 +1724,7 @@ private fun SpinWheelModule(
             availableBalanceBcp = availableBalanceBcp,
             description = if (alreadyClaimed) {
                 AdRewardFlowPolicy.formatDualCreditMessage(
-                    "Automatically credited:",
+                    "Reward Successful!",
                     pendingWonBcp,
                     shownDiamonds
                 )
@@ -1912,7 +1912,7 @@ private fun WatchAdModule(
                         Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = EmeraldPrimary)
                         Spacer(Modifier.width(8.dp))
                         val creditedText = AdRewardFlowPolicy.formatDualCreditMessage(
-                            "Credited:",
+                            "Reward Successful!",
                             adVerificationState.amountBcp,
                             adVerificationState.amountDiamonds
                         )
@@ -2096,7 +2096,7 @@ private fun WatchAdModule(
             availableBalanceBcp = availableBalanceBcp,
             description = when {
                 popupCredited -> AdRewardFlowPolicy.formatDualCreditMessage(
-                    "Automatically verified & credited:",
+                    "Reward Successful!",
                     popupReward,
                     shownDiamonds
                 )

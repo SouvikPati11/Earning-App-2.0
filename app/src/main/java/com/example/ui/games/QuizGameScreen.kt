@@ -676,7 +676,7 @@ fun QuizGameScreen(
             availableBalanceBcp = availableBalanceBcp,
             description = when {
                 isCredited -> AdRewardFlowPolicy.formatDualCreditMessage(
-                    "Automatically credited:",
+                    "Reward Successful!",
                     claimedBcp ?: rewardBcp,
                     shownDiamonds
                 )

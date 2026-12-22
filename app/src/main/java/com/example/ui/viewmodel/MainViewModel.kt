@@ -233,6 +233,11 @@ class MainViewModel(
         }
     }
 
+    private suspend fun refreshWalletsAfterRewardCredit() {
+        walletRepo.fetchWalletSnapshot(currentUserId, forceServer = true)
+        walletRepo.fetchDiamondWalletSnapshot(currentUserId, forceServer = true)
+    }
+
     val rewardConfigs: StateFlow<Map<String, RewardConfig>> =
         earningRepo.observeRewardConfigs()
             .catch { unwrapFirestoreError(it); emit(emptyMap()) }
@@ -724,10 +729,10 @@ class MainViewModel(
             )
             res.onSuccess {
                 recordCreditedDiamonds("checkin_${it.dateKey}", creditedDiamonds)
-                walletRepo.fetchWalletSnapshot(currentUserId)
+                refreshWalletsAfterRewardCredit()
                 emitMessage(
                     AdRewardFlowPolicy.formatDualCreditMessage(
-                        "Daily Check-in credited!",
+                        "Reward Successful!",
                         it.rewardBcp,
                         creditedDiamonds
                     )
@@ -803,10 +808,10 @@ class MainViewModel(
                 if (!clientRoundId.isNullOrBlank()) {
                     recordCreditedDiamonds("scratch_$clientRoundId", creditedDiamonds)
                 }
-                walletRepo.fetchWalletSnapshot(currentUserId)
+                refreshWalletsAfterRewardCredit()
                 emitMessage(
                     AdRewardFlowPolicy.formatDualCreditMessage(
-                        "Scratch reward credited!",
+                        "Reward Successful!",
                         it.rewardBcp,
                         creditedDiamonds
                     )
@@ -857,10 +862,10 @@ class MainViewModel(
                 if (!clientRoundId.isNullOrBlank()) {
                     recordCreditedDiamonds("spin_$clientRoundId", creditedDiamonds)
                 }
-                walletRepo.fetchWalletSnapshot(currentUserId)
+                refreshWalletsAfterRewardCredit()
                 emitMessage(
                     AdRewardFlowPolicy.formatDualCreditMessage(
-                        "Spin reward credited!",
+                        "Reward Successful!",
                         it.rewardBcp,
                         creditedDiamonds
                     )
@@ -906,11 +911,11 @@ class MainViewModel(
             )
             res.onSuccess { credited ->
                 recordCreditedDiamonds("mg_${gameKey}_$sessionId", creditedDiamonds)
-                walletRepo.fetchWalletSnapshot(currentUserId)
+                refreshWalletsAfterRewardCredit()
                 if (credited > 0L || creditedDiamonds > 0L) {
                     emitMessage(
                         AdRewardFlowPolicy.formatDualCreditMessage(
-                            "${rule.title} credited!",
+                            "Reward Successful!",
                             credited,
                             creditedDiamonds
                         )
@@ -950,11 +955,11 @@ class MainViewModel(
             )
             res.onSuccess { credited ->
                 recordCreditedDiamonds("qz_${questionId}_$attemptId", creditedDiamonds)
-                walletRepo.fetchWalletSnapshot(currentUserId)
+                refreshWalletsAfterRewardCredit()
                 if (credited > 0L || creditedDiamonds > 0L) {
                     emitMessage(
                         AdRewardFlowPolicy.formatDualCreditMessage(
-                            "Quiz reward credited!",
+                            "Reward Successful!",
                             credited,
                             creditedDiamonds
                         )
@@ -1025,14 +1030,14 @@ class MainViewModel(
                 pendingAdPollJob?.cancel()
                 pendingAdPollJob = null
                 recordCreditedDiamonds("watch_ad_${it.idempotencyKey}", creditedDiamonds)
-                walletRepo.fetchWalletSnapshot(currentUserId)
+                refreshWalletsAfterRewardCredit()
                 _adVerificationState.value = AdRewardVerificationState.Credited(
                     amountBcp = it.rewardBcp,
                     claimId = it.idempotencyKey,
                     amountDiamonds = creditedDiamonds
                 )
                 val verifiedText = AdRewardFlowPolicy.formatDualCreditMessage(
-                    "Rewarded!",
+                    "Reward Successful!",
                     it.rewardBcp,
                     creditedDiamonds
                 )
@@ -1173,10 +1178,10 @@ class MainViewModel(
                 onDiamondCredited = { diamonds, _ -> creditedDiamonds = diamonds }
             ).onSuccess { credited ->
                 recordCreditedDiamonds("task_${submission.id}", creditedDiamonds)
-                walletRepo.fetchWalletSnapshot(currentUserId)
+                refreshWalletsAfterRewardCredit()
                 emitMessage(
                     AdRewardFlowPolicy.formatDualCreditMessage(
-                        "Task reward credited!",
+                        "Reward Successful!",
                         credited,
                         creditedDiamonds
                     )
@@ -1436,10 +1441,10 @@ class MainViewModel(
             )
                 .onSuccess { bonus ->
                     recordCreditedDiamonds("winner_online_${room.id}", creditedDiamonds)
-                    walletRepo.fetchWalletSnapshot(currentUserId)
+                    refreshWalletsAfterRewardCredit()
                     emitMessage(
                         AdRewardFlowPolicy.formatDualCreditMessage(
-                            "Winner Ad Bonus credited!",
+                            "Reward Successful!",
                             bonus,
                             creditedDiamonds
                         )
@@ -1585,10 +1590,10 @@ class MainViewModel(
             ).onSuccess { credited ->
                 recordCreditedDiamonds("winner_local_${st.matchSessionId}", creditedDiamonds)
                 _localLudo.update { it.copy(winnerAdBonusClaimed = true) }
-                walletRepo.fetchWalletSnapshot(currentUserId)
+                refreshWalletsAfterRewardCredit()
                 emitMessage(
                     AdRewardFlowPolicy.formatDualCreditMessage(
-                        "Winner Ad Bonus credited!",
+                        "Reward Successful!",
                         credited,
                         creditedDiamonds
                     )

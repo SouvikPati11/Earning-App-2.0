@@ -143,10 +143,6 @@ internal fun AdminAdsNetworksAndPlacementsContent(
     var admobTestMode by remember(adMobSettings) { mutableStateOf(adMobSettings.admobTestMode) }
     var metaTestMode by remember(adMobSettings) { mutableStateOf(adMobSettings.metaTestMode) }
 
-    var admobCashEligible by remember(adMobSettings) { mutableStateOf(adMobSettings.admobCashRewardPolicyApproved) }
-    var unityCashEligible by remember(adMobSettings) { mutableStateOf(adMobSettings.unityCashRewardPolicyApproved) }
-    var metaCashEligible by remember(adMobSettings) { mutableStateOf(adMobSettings.metaCashRewardPolicyApproved) }
-
     var priorityOrder by remember(adMobSettings) { mutableStateOf(adMobSettings.resolvedPriorityOrder()) }
     var fallbackEnabled by remember(adMobSettings) { mutableStateOf(adMobSettings.fallbackEnabled) }
     var maxRetryAttempts by remember(adMobSettings) { mutableStateOf(adMobSettings.maxRetryAttempts.toString()) }
@@ -175,8 +171,6 @@ internal fun AdminAdsNetworksAndPlacementsContent(
     var adRewardBcp by remember(adMobSettings) { mutableStateOf(adMobSettings.rewardBcpPerAd.toString()) }
     var adLimit by remember(adMobSettings) { mutableStateOf(adMobSettings.dailyAdLimit.toString()) }
     var adTotalLimit by remember(adMobSettings) { mutableStateOf(adMobSettings.perUserTotalAdLimit.toString()) }
-    var ssvEnabled by remember(adMobSettings) { mutableStateOf(adMobSettings.ssvEnabled) }
-    var ssvNote by remember(adMobSettings) { mutableStateOf(adMobSettings.ssvNote) }
 
     var placementMap by remember(adMobSettings) {
         mutableStateOf(
@@ -215,7 +209,6 @@ internal fun AdminAdsNetworksAndPlacementsContent(
     val draftSettings = remember(
         adsEnabled, unityEnabled, admobEnabled, metaEnabled,
         unityTestMode, admobTestMode, metaTestMode,
-        admobCashEligible, unityCashEligible, metaCashEligible,
         priorityOrder, fallbackEnabled, unityGameId, unityBannerId,
         unityInterstitialId, unityRewardedId, rewardedUnit, bannerUnit,
         interstitialUnit, admobNativeUnit, appOpenUnit,
@@ -230,9 +223,6 @@ internal fun AdminAdsNetworksAndPlacementsContent(
             unityTestMode = unityTestMode,
             admobTestMode = admobTestMode,
             metaTestMode = metaTestMode,
-            admobCashRewardPolicyApproved = admobCashEligible,
-            unityCashRewardPolicyApproved = unityCashEligible,
-            metaCashRewardPolicyApproved = metaCashEligible,
             priorityOrder = priorityOrder.map { it.name },
             fallbackEnabled = fallbackEnabled,
             unityGameId = unityGameId.trim().ifBlank { "800500675" },
@@ -792,28 +782,6 @@ internal fun AdminAdsNetworksAndPlacementsContent(
                         modifier = Modifier.weight(1f)
                     )
                 }
-
-                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-                Text("Rewarded Network Policy & Verification", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-                Text(
-                    text = "Unity Rewarded Ads load and play normally with the official Unity Ads SDK without UNITY_S2S_SECRET. Withdrawable BCP payouts stay restricted server-side unless verified (AdMob ECDSA SSV unchanged; Meta SSV unchanged; Unity S2S optional/fail-closed).",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Arena3dToggleRow("AdMob Rewarded Eligibility (ECDSA SSV)", admobCashEligible, { admobCashEligible = it }, accentColor = MaterialTheme.colorScheme.primary)
-                Arena3dToggleRow("Unity Rewarded Payouts (Optional S2S)", unityCashEligible, { unityCashEligible = it }, accentColor = EmeraldPrimary)
-                Arena3dToggleRow("Meta Rewarded Eligibility (SSV Token)", metaCashEligible, { metaCashEligible = it }, accentColor = IndigoAccent)
-
-                Arena3dToggleRow(
-                    title = "Server-Side Verification (SSV)",
-                    checked = ssvEnabled,
-                    onCheckedChange = { ssvEnabled = it },
-                    icon = Icons.Filled.VerifiedUser,
-                    accentColor = IndigoAccent
-                )
-                if (ssvEnabled) {
-                    Arena3dTextField(value = ssvNote, onValueChange = { ssvNote = it }, label = "SSV Note")
-                }
             }
         }
     }
@@ -845,8 +813,6 @@ internal fun AdminAdsNetworksAndPlacementsContent(
                     interstitialCooldownSeconds = (interstitialCooldownSec.toLongOrNull() ?: adMobSettings.interstitialCooldownSeconds).coerceIn(0L, 600L),
                     appOpenCooldownSeconds = (appOpenCooldownSec.toLongOrNull() ?: adMobSettings.appOpenCooldownSeconds).coerceIn(30L, 3600L),
                     appOpenDailyLimit = (appOpenDailyLimit.toLongOrNull() ?: adMobSettings.appOpenDailyLimit).coerceIn(0L, 20L),
-                    ssvEnabled = ssvEnabled,
-                    ssvNote = ssvNote.trim(),
                     placementConfigs = placementMap
                 )
             )
