@@ -413,7 +413,7 @@ jobs:
 
           if [ -n "$WORKER_URL" ]; then
             HEALTH_OK="false"
-            for i in 1 2 3 4 5; do
+            for i in $(seq 1 10); do
               BODY="$(curl -fsS --max-time 10 "${WORKER_URL}/health" 2>/dev/null || true)"
               if echo "$BODY" | grep -q '"status":"ok"' && echo "$BODY" | grep -q '"service":"bcp-arena-worker"'; then
                 echo "Health check OK (attempt $i): $BODY"
@@ -427,17 +427,40 @@ jobs:
               exit 1
             fi
 
-            TIME_CODE="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "${WORKER_URL}/api/time")"
-            echo "GET /api/time HTTP status: $TIME_CODE"
-            if [ "$TIME_CODE" != "200" ]; then
-              echo "ERROR: Expected HTTP 200 from /api/time, got $TIME_CODE" >&2
+            TIME_OK="false"
+            TIME_CODE=""
+            for i in $(seq 1 8); do
+              TIME_TMP="$RUNNER_TEMP/api-time.json"
+              TIME_CODE="$(curl -s -o "$TIME_TMP" -w '%{http_code}' --max-time 10 "${WORKER_URL}/api/time" || true)"
+              TIME_BODY="$(cat "$TIME_TMP" 2>/dev/null || true)"
+              rm -f "$TIME_TMP"
+              if [ "$TIME_CODE" = "200" ] && echo "$TIME_BODY" | grep -q '"serverTimeMillis"'; then
+                echo "GET /api/time OK (attempt $i, HTTP $TIME_CODE): $TIME_BODY"
+                TIME_OK="true"
+                break
+              fi
+              echo "GET /api/time attempt $i returned HTTP ${TIME_CODE:-err}; retrying for edge propagation..."
+              sleep 3
+            done
+            if [ "$TIME_OK" != "true" ]; then
+              echo "ERROR: Expected HTTP 200 with serverTimeMillis from /api/time, got HTTP ${TIME_CODE:-err}" >&2
               exit 1
             fi
 
-            AUTH_CODE="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 -X POST -H 'Content-Type: application/json' -d '{}' "${WORKER_URL}/api/tasks/create-with-diamond")"
-            echo "Unauthenticated POST /api/tasks/create-with-diamond HTTP status: $AUTH_CODE (expected 401)"
-            if [ "$AUTH_CODE" != "401" ]; then
-              echo "ERROR: Expected fail-closed HTTP 401 for unauthenticated request, got $AUTH_CODE" >&2
+            AUTH_OK="false"
+            AUTH_CODE=""
+            for i in $(seq 1 5); do
+              AUTH_CODE="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 -X POST -H 'Content-Type: application/json' -d '{}' "${WORKER_URL}/api/tasks/create-with-diamond" || true)"
+              if [ "$AUTH_CODE" = "401" ]; then
+                echo "Unauthenticated POST /api/tasks/create-with-diamond OK (attempt $i, HTTP 401 fail-closed)"
+                AUTH_OK="true"
+                break
+              fi
+              echo "Unauthenticated POST /api/tasks/create-with-diamond attempt $i returned HTTP ${AUTH_CODE:-err}; retrying..."
+              sleep 3
+            done
+            if [ "$AUTH_OK" != "true" ]; then
+              echo "ERROR: Expected fail-closed HTTP 401 for unauthenticated request, got HTTP ${AUTH_CODE:-err}" >&2
               exit 1
             fi
           fi
