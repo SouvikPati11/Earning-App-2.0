@@ -19,12 +19,18 @@
 
 ### GitHub Actions Secrets (`Settings → Secrets and variables → Actions`)
 For **`.github/workflows/deploy-production.yml`** (Backend & Rules):
-- `FIREBASE_SERVICE_ACCOUNT_JSON` (Service account JSON for project `lifereset-e709f` with Firestore Rules deploy permission, e.g. `roles/firebaserules.admin` or `roles/firebase.developAdmin`)
+- `FIREBASE_SERVICE_ACCOUNT_JSON` (Service account JSON for project `lifereset-e709f` with least-privilege roles below)
+  - **`roles/serviceusage.serviceUsageConsumer`** *(exact fix for `HTTP Error 403: Permission denied to get service [firestore.googleapis.com]` — grants `serviceusage.services.get` and `serviceusage.services.use`)*
+  - **`roles/firebaserules.admin`** *(grants `resourcemanager.projects.get` and `firebaserules.releases.*` / `firebaserules.rulesets.*`)*
+  - **`roles/datastore.viewer`** *(grants `datastore.databases.getMetadata` required by `firebase-tools@15.38.1` to verify the named Firestore database exists; a custom role with only `datastore.databases.getMetadata` can be used if you want zero document-read access)*
+  - Also used by the workflow to auto-sync missing `GOOGLE_CLIENT_EMAIL` / `GOOGLE_PRIVATE_KEY` secrets to `bcp-arena-worker` safely via stdin.
+- `GCP_IAM_ADMIN_SA_JSON` *(Optional — only needed if you want the workflow to automatically add the three missing least-privilege roles above; requires `resourcemanager.projects.getIamPolicy` and `resourcemanager.projects.setIamPolicy`, e.g., `roles/resourcemanager.projectIamAdmin`. Without this secret or `setIamPolicy`, a service account cannot grant itself IAM roles.)*
 - `CLOUDFLARE_API_TOKEN` (Cloudflare API token with Workers Scripts Edit permission)
 - `CLOUDFLARE_ACCOUNT_ID` (Your Cloudflare Account ID from Dashboard URL / Overview)
+- `REPO_CONFIG_TOKEN` *(Optional — fine-grained token with `Variables: Read and write` to also sync repository variable `BACKEND_BASE_URL`. Even without it, `deploy-production.yml` uploads the verified `bcp-reward-worker-url` artifact and `android-ci.yml` consumes it automatically.)*
 
 For **`.github/workflows/android-ci.yml`** (Signed Release AAB/APK):
-- `BACKEND_BASE_URL` (Actual deployed HTTPS URL of `bcp-arena-worker`, copied from `deploy-production.yml` Summary)
+- `BACKEND_BASE_URL` *(Automatic — resolved in order: `secrets.BACKEND_BASE_URL` → `vars.BACKEND_BASE_URL` → latest verified `bcp-reward-worker-url` artifact from `deploy-production.yml`.)*
 - `ADMOB_APP_ID` (Production AdMob App ID: `ca-app-pub-16digits~10digits`, NOT Google's test ID)
 - `GOOGLE_SERVICES_JSON_BASE64` (Base64 of `app/google-services.json` containing `com.aistudio.bcparena.qzkmvx`, Web OAuth client `client_type: 3`, Upload Key SHA-1 `client_type: 1`, and Debug SHA-1 `client_type: 1` because `build_release_apk_aab` depends on `test_and_build_debug`)
 - `DEBUG_KEYSTORE_BASE64` *(Required by `android-ci.yml` as currently written because `build_release_apk_aab` has `needs: test_and_build_debug`, even though Gradle's Release task itself does not use the debug keystore.)*

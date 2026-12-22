@@ -10,11 +10,12 @@ on:
         default: validate_only
         options:
           - validate_only
+          - check_iam_only
           - deploy_all
           - deploy_rules_only
           - deploy_worker_only
       confirm_production:
-        description: 'Type DEPLOY to allow production deployment (keep NO for validate_only)'
+        description: 'Type DEPLOY to allow production deployment (keep NO for validate_only/check_iam_only)'
         required: true
         type: string
         default: 'NO'
@@ -27,8 +28,31 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  check_iam_authorization:
+    name: Read-Only IAM Authorization Check (No Deploy)
+    if: ${{ inputs.mode == 'check_iam_only' }}
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Inspect Existing GitHub Actions Credentials (Read-Only)
+        env:
+          FIREBASE_PROJECT_ID: lifereset-e709f
+          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+          GCP_IAM_ADMIN_SA_JSON: ${{ secrets.GCP_IAM_ADMIN_SA_JSON }}
+          AUTO_GRANT_IAM: 'false'
+        run: node scripts/ci/firebase-iam-preflight.mjs
+
   validate_and_test:
     name: Pre-Deployment Validation & Tests
+    if: ${{ inputs.mode != 'check_iam_only' }}
     runs-on: ubuntu-latest
 
     steps:
@@ -117,8 +141,10 @@ jobs:
   deploy_production:
     name: Deploy Firestore Rules & Cloudflare Worker
     needs: validate_and_test
-    if: ${{ inputs.mode != 'validate_only' }}
+    if: ${{ inputs.mode != 'validate_only' && inputs.mode != 'check_iam_only' }}
     runs-on: ubuntu-latest
+    outputs:
+      worker_url: ${{ steps.deploy_worker.outputs.worker_url }}
 
     steps:
       - name: Checkout Repository
@@ -141,6 +167,15 @@ jobs:
             exit 1
           fi
           echo "Explicit production confirmation accepted for mode: $DEPLOY_MODE"
+
+      - name: Firebase Rules IAM Preflight (Verify & Conditional Least-Privilege Setup)
+        id: iam_preflight
+        if: ${{ inputs.mode == 'deploy_all' || inputs.mode == 'deploy_rules_only' }}
+        env:
+          FIREBASE_PROJECT_ID: lifereset-e709f
+          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+          GCP_IAM_ADMIN_SA_JSON: ${{ secrets.GCP_IAM_ADMIN_SA_JSON }}
+        run: node scripts/ci/firebase-iam-preflight.mjs
 
       - name: Validate & Deploy Firestore Rules (lifereset-e709f)
         if: ${{ inputs.mode == 'deploy_all' || inputs.mode == 'deploy_rules_only' }}
@@ -197,6 +232,7 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          HAS_FIREBASE_SA: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON != '' }}
         run: |
           set -euo pipefail
           if [ -z "${CLOUDFLARE_API_TOKEN//[$'\t\r\n ']}" ]; then
@@ -212,9 +248,10 @@ jobs:
           SECRET_LIST_OUT="$RUNNER_TEMP/cf-secrets.json"
           if npx --prefix backend/cloudflare-worker wrangler secret list --config backend/cloudflare-worker/wrangler.toml --format json > "$SECRET_LIST_OUT" 2>/tmp/cf-secret-err.log; then
             echo "worker_existed=true" >> "$GITHUB_OUTPUT"
-            node - "$SECRET_LIST_OUT" <<'JS'
+            node - "$SECRET_LIST_OUT" "$HAS_FIREBASE_SA" <<'JS'
             const fs = require("node:fs");
             const list = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+            const hasFirebaseSa = process.argv[2] === "true";
             const names = new Set((Array.isArray(list) ? list : []).map((item) => item?.name).filter(Boolean));
             const required = ["GOOGLE_CLIENT_EMAIL", "GOOGLE_PRIVATE_KEY"];
             const optional = ["UNITY_S2S_SECRET", "META_SSV_TOKEN"];
@@ -222,15 +259,18 @@ jobs:
             const missing = required.filter((k) => !names.has(k));
             const optPresent = optional.filter((k) => names.has(k));
             console.log("Optional SSV secret names present:", optPresent.join(", ") || "(none)");
-            if (missing.length > 0) {
+            if (missing.length > 0 && !hasFirebaseSa) {
               console.error("ERROR: Missing required Cloudflare Worker secret(s):", missing.join(", "));
-              console.error("Add them in Cloudflare Dashboard -> Workers & Pages -> bcp-arena-worker -> Settings -> Variables and Secrets (Type: Secret).");
+              console.error("Provide FIREBASE_SERVICE_ACCOUNT_JSON for automatic sync, or add them in Cloudflare Dashboard -> Workers & Pages -> bcp-arena-worker -> Settings -> Variables and Secrets (Type: Secret).");
               process.exit(1);
+            }
+            if (missing.length > 0 && hasFirebaseSa) {
+              console.log("INFO: Missing Worker secret(s) will be synced automatically from FIREBASE_SERVICE_ACCOUNT_JSON after deploy:", missing.join(", "));
             }
             JS
           else
             echo "worker_existed=false" >> "$GITHUB_OUTPUT"
-            echo "INFO: Could not list existing secrets yet (Worker may not exist before first deploy). Will re-check immediately after deploy."
+            echo "INFO: Could not list existing secrets yet (Worker may not exist before first deploy). Will sync/verify immediately after deploy."
           fi
           rm -f "$SECRET_LIST_OUT" /tmp/cf-secret-err.log
 
@@ -249,6 +289,7 @@ jobs:
           if [ -z "$WORKER_URL" ]; then
             WORKER_URL="$(grep -Eo 'https://[a-zA-Z0-9._-]+\.[a-zA-Z]{2,}' "$LOG_FILE" | grep -v 'developers\.cloudflare\.com\|dash\.cloudflare\.com\|npmjs\.com' | tail -n 1 || true)"
           fi
+          WORKER_URL="${WORKER_URL%/}"
           rm -f "$LOG_FILE"
 
           if [ -n "$WORKER_URL" ]; then
@@ -258,6 +299,92 @@ jobs:
             echo "worker_url=" >> "$GITHUB_OUTPUT"
             echo "WARNING: Could not parse Worker HTTPS URL automatically from Wrangler output. Copy it from Cloudflare Dashboard -> Workers & Pages -> bcp-arena-worker."
           fi
+
+      - name: Auto-Sync Missing Required Worker Secrets from Firebase SA
+        id: sync_cf_secrets
+        if: ${{ inputs.mode == 'deploy_all' || inputs.mode == 'deploy_worker_only' }}
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+        run: |
+          set -euo pipefail
+          node - <<'JS'
+          const { spawnSync } = require("node:child_process");
+
+          const listRes = spawnSync(
+            "npx",
+            [
+              "--prefix",
+              "backend/cloudflare-worker",
+              "wrangler",
+              "secret",
+              "list",
+              "--config",
+              "backend/cloudflare-worker/wrangler.toml",
+              "--format",
+              "json",
+            ],
+            { encoding: "utf8" }
+          );
+          if (listRes.status !== 0) {
+            console.error("WARNING: Could not list Worker secrets to verify auto-sync.");
+            process.exit(0);
+          }
+
+          const list = JSON.parse(listRes.stdout || "[]");
+          const names = new Set((Array.isArray(list) ? list : []).map((item) => item?.name).filter(Boolean));
+          const required = ["GOOGLE_CLIENT_EMAIL", "GOOGLE_PRIVATE_KEY"];
+          const missing = required.filter((k) => !names.has(k));
+
+          if (missing.length === 0) {
+            console.log("All required Cloudflare Worker secrets are already configured (values untouched).");
+            process.exit(0);
+          }
+
+          const rawSa = process.env.FIREBASE_SERVICE_ACCOUNT_JSON || "";
+          if (!rawSa.trim()) {
+            console.log(`Missing Worker secret(s) (${missing.join(", ")}) and FIREBASE_SERVICE_ACCOUNT_JSON is not set; skipping auto-sync.`);
+            process.exit(0);
+          }
+
+          const sa = JSON.parse(rawSa);
+          if (String(sa?.project_id || "").trim() !== "lifereset-e709f") {
+            console.error("ERROR: FIREBASE_SERVICE_ACCOUNT_JSON project_id mismatch; refusing to sync Worker secrets.");
+            process.exit(1);
+          }
+
+          const values = {
+            GOOGLE_CLIENT_EMAIL: String(sa.client_email || "").trim(),
+            GOOGLE_PRIVATE_KEY: String(sa.private_key || ""),
+          };
+
+          for (const key of missing) {
+            if (!values[key]) {
+              console.error(`ERROR: Missing field needed to sync Worker secret '${key}'.`);
+              process.exit(1);
+            }
+            const putRes = spawnSync(
+              "npx",
+              [
+                "--prefix",
+                "backend/cloudflare-worker",
+                "wrangler",
+                "secret",
+                "put",
+                key,
+                "--config",
+                "backend/cloudflare-worker/wrangler.toml",
+              ],
+              { input: values[key], encoding: "utf8", stdio: ["pipe", "ignore", "pipe"] }
+            );
+            if (putRes.status !== 0) {
+              console.error(`ERROR: Failed to auto-sync Worker secret '${key}' (exit ${putRes.status}).`);
+              process.exit(1);
+            }
+            console.log(`Synced missing Worker secret '${key}' securely via stdin (value never logged).`);
+          }
+          JS
 
       - name: Verify Worker Secret Names (Post-Deploy) & Live Health Checks
         id: verify_worker
@@ -321,6 +448,97 @@ jobs:
             exit 1
           fi
 
+      - name: Prepare Verified Worker URL Artifact for Android Builds
+        if: ${{ (inputs.mode == 'deploy_all' || inputs.mode == 'deploy_worker_only') && steps.deploy_worker.outputs.worker_url != '' }}
+        env:
+          WORKER_URL: ${{ steps.deploy_worker.outputs.worker_url }}
+        run: |
+          node - "$WORKER_URL" "$RUNNER_TEMP/worker-url.json" <<'JS'
+          const fs = require("node:fs");
+          const url = String(process.argv[2] || "").trim().replace(/\/+$/, "");
+          if (!/^https:\/\/[a-zA-Z0-9.-]+(?::\d+)?$/.test(url)) {
+            console.error(`ERROR: Invalid Worker HTTPS origin '${url}'.`);
+            process.exit(1);
+          }
+          fs.writeFileSync(
+            process.argv[3],
+            JSON.stringify({
+              worker_url: url,
+              project_id: "lifereset-e709f",
+              worker_name: "bcp-arena-worker",
+              enforce_app_check: false,
+              verified_at: new Date().toISOString(),
+            }, null, 2) + "\n",
+            "utf8"
+          );
+          console.log(`Prepared verified worker-url.json for Android CI handoff: ${url}`);
+          JS
+
+      - name: Upload Verified Worker URL Artifact (Automatic Android CI Handoff)
+        if: ${{ (inputs.mode == 'deploy_all' || inputs.mode == 'deploy_worker_only') && steps.deploy_worker.outputs.worker_url != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: bcp-reward-worker-url
+          path: ${{ runner.temp }}/worker-url.json
+          retention-days: 90
+          overwrite: true
+
+      - name: Sync GitHub Variable BACKEND_BASE_URL (When REPO_CONFIG_TOKEN Is Provided)
+        id: sync_backend_var
+        if: ${{ (inputs.mode == 'deploy_all' || inputs.mode == 'deploy_worker_only') && steps.deploy_worker.outputs.worker_url != '' }}
+        env:
+          REPO_CONFIG_TOKEN: ${{ secrets.REPO_CONFIG_TOKEN }}
+          WORKER_URL: ${{ steps.deploy_worker.outputs.worker_url }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          node - <<'JS'
+          async function main() {
+            const token = (process.env.REPO_CONFIG_TOKEN || "").trim();
+            const repo = (process.env.GITHUB_REPOSITORY || "").trim();
+            const workerUrl = (process.env.WORKER_URL || "").trim().replace(/\/+$/, "");
+            if (!token) {
+              console.log("REPO_CONFIG_TOKEN not configured; Android CI will automatically read BACKEND_BASE_URL from the 'bcp-reward-worker-url' artifact.");
+              return;
+            }
+            const headers = {
+              Authorization: `Bearer ${token}`,
+              Accept: "application/vnd.github+json",
+              "Content-Type": "application/json",
+              "X-GitHub-Api-Version": "2022-11-28",
+            };
+            const base = `https://api.github.com/repos/${repo}/actions/variables`;
+            const getRes = await fetch(`${base}/BACKEND_BASE_URL`, { headers });
+            if (getRes.status === 200) {
+              const patchRes = await fetch(`${base}/BACKEND_BASE_URL`, {
+                method: "PATCH",
+                headers,
+                body: JSON.stringify({ name: "BACKEND_BASE_URL", value: workerUrl }),
+              });
+              if (!patchRes.ok) {
+                console.error(`WARNING: Failed to update repository variable BACKEND_BASE_URL (HTTP ${patchRes.status}). Artifact handoff remains active.`);
+                return;
+              }
+              console.log("Updated GitHub repository variable BACKEND_BASE_URL automatically.");
+            } else if (getRes.status === 404) {
+              const postRes = await fetch(base, {
+                method: "POST",
+                headers,
+                body: JSON.stringify({ name: "BACKEND_BASE_URL", value: workerUrl }),
+              });
+              if (!postRes.ok) {
+                console.error(`WARNING: Failed to create repository variable BACKEND_BASE_URL (HTTP ${postRes.status}). Artifact handoff remains active.`);
+                return;
+              }
+              console.log("Created GitHub repository variable BACKEND_BASE_URL automatically.");
+            } else {
+              console.error(`WARNING: Could not read repository variable BACKEND_BASE_URL (HTTP ${getRes.status}). Artifact handoff remains active.`);
+            }
+          }
+          main().catch(() => {
+            console.error("WARNING: Unexpected error syncing repository variable BACKEND_BASE_URL. Artifact handoff remains active.");
+          });
+          JS
+
       - name: Write Mobile-Friendly Deployment Summary
         if: always()
         env:
@@ -337,12 +555,7 @@ jobs:
             echo "- **Cloudflare Worker:** \`bcp-arena-worker\` (\`ENFORCE_APP_CHECK = false\`)"
             if [ -n "$WORKER_URL" ]; then
               echo "- **Deployed Worker HTTPS URL:** \`$WORKER_URL\`"
-              echo ""
-              echo "### Next Step: Set GitHub Secret \`BACKEND_BASE_URL\`"
-              echo "Open **GitHub -> Settings -> Secrets and variables -> Actions -> BACKEND_BASE_URL** and paste:"
-              echo "\`\`\`"
-              echo "$WORKER_URL"
-              echo "\`\`\`"
+              echo "- **Android CI Handoff:** Saved automatically to artifact \`bcp-reward-worker-url\` (and repository variable \`BACKEND_BASE_URL\` if \`REPO_CONFIG_TOKEN\` is set)."
             fi
             if [ -n "$MISSING_SECRETS" ]; then
               echo ""
@@ -362,4 +575,4 @@ jobs:
 
       - name: Clean Up Temporary Files
         if: always()
-        run: rm -f "$RUNNER_TEMP/firebase-sa.json" "$RUNNER_TEMP/wrangler-deploy.log" "$RUNNER_TEMP/cf-secrets.json" "$RUNNER_TEMP/cf-secrets-post.json" /tmp/cf-secret-err.log
+        run: rm -f "$RUNNER_TEMP/firebase-sa.json" "$RUNNER_TEMP/wrangler-deploy.log" "$RUNNER_TEMP/cf-secrets.json" "$RUNNER_TEMP/cf-secrets-post.json" "$RUNNER_TEMP/worker-url.json" /tmp/cf-secret-err.log
