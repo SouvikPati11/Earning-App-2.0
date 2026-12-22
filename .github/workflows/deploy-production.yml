@@ -249,25 +249,25 @@ jobs:
           if npx --prefix backend/cloudflare-worker wrangler secret list --config backend/cloudflare-worker/wrangler.toml --format json > "$SECRET_LIST_OUT" 2>/tmp/cf-secret-err.log; then
             echo "worker_existed=true" >> "$GITHUB_OUTPUT"
             node - "$SECRET_LIST_OUT" "$HAS_FIREBASE_SA" <<'JS'
-            const fs = require("node:fs");
-            const list = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
-            const hasFirebaseSa = process.argv[2] === "true";
-            const names = new Set((Array.isArray(list) ? list : []).map((item) => item?.name).filter(Boolean));
-            const required = ["GOOGLE_CLIENT_EMAIL", "GOOGLE_PRIVATE_KEY"];
-            const optional = ["UNITY_S2S_SECRET", "META_SSV_TOKEN"];
-            console.log("Existing Worker secret names:", [...names].sort().join(", ") || "(none)");
-            const missing = required.filter((k) => !names.has(k));
-            const optPresent = optional.filter((k) => names.has(k));
-            console.log("Optional SSV secret names present:", optPresent.join(", ") || "(none)");
-            if (missing.length > 0 && !hasFirebaseSa) {
-              console.error("ERROR: Missing required Cloudflare Worker secret(s):", missing.join(", "));
-              console.error("Provide FIREBASE_SERVICE_ACCOUNT_JSON for automatic sync, or add them in Cloudflare Dashboard -> Workers & Pages -> bcp-arena-worker -> Settings -> Variables and Secrets (Type: Secret).");
-              process.exit(1);
-            }
-            if (missing.length > 0 && hasFirebaseSa) {
-              console.log("INFO: Missing Worker secret(s) will be synced automatically from FIREBASE_SERVICE_ACCOUNT_JSON after deploy:", missing.join(", "));
-            }
-            JS
+          const fs = require("node:fs");
+          const list = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+          const hasFirebaseSa = process.argv[3] === "true";
+          const names = new Set((Array.isArray(list) ? list : []).map((item) => item?.name).filter(Boolean));
+          const required = ["GOOGLE_CLIENT_EMAIL", "GOOGLE_PRIVATE_KEY"];
+          const optional = ["UNITY_S2S_SECRET", "META_SSV_TOKEN"];
+          console.log("Existing Worker secret names:", [...names].sort().join(", ") || "(none)");
+          const missing = required.filter((k) => !names.has(k));
+          const optPresent = optional.filter((k) => names.has(k));
+          console.log("Optional SSV secret names present:", optPresent.join(", ") || "(none)");
+          if (missing.length > 0 && !hasFirebaseSa) {
+            console.error("ERROR: Missing required Cloudflare Worker secret(s):", missing.join(", "));
+            console.error("Provide FIREBASE_SERVICE_ACCOUNT_JSON for automatic sync, or add them in Cloudflare Dashboard -> Workers & Pages -> bcp-arena-worker -> Settings -> Variables and Secrets (Type: Secret).");
+            process.exit(1);
+          }
+          if (missing.length > 0 && hasFirebaseSa) {
+            console.log("INFO: Missing Worker secret(s) will be synced automatically from FIREBASE_SERVICE_ACCOUNT_JSON after deploy:", missing.join(", "));
+          }
+          JS
           else
             echo "worker_existed=false" >> "$GITHUB_OUTPUT"
             echo "INFO: Could not list existing secrets yet (Worker may not exist before first deploy). Will sync/verify immediately after deploy."
@@ -399,13 +399,13 @@ jobs:
           MISSING_SECRETS=""
           if npx --prefix backend/cloudflare-worker wrangler secret list --config backend/cloudflare-worker/wrangler.toml --format json > "$SECRET_LIST_OUT" 2>/dev/null; then
             MISSING_SECRETS="$(node - "$SECRET_LIST_OUT" <<'JS'
-            const fs = require("node:fs");
-            const list = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
-            const names = new Set((Array.isArray(list) ? list : []).map((item) => item?.name).filter(Boolean));
-            const required = ["GOOGLE_CLIENT_EMAIL", "GOOGLE_PRIVATE_KEY"];
-            const missing = required.filter((k) => !names.has(k));
-            process.stdout.write(missing.join(","));
-            JS
+          const fs = require("node:fs");
+          const list = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+          const names = new Set((Array.isArray(list) ? list : []).map((item) => item?.name).filter(Boolean));
+          const required = ["GOOGLE_CLIENT_EMAIL", "GOOGLE_PRIVATE_KEY"];
+          const missing = required.filter((k) => !names.has(k));
+          process.stdout.write(missing.join(","));
+          JS
             )"
           fi
           rm -f "$SECRET_LIST_OUT"
