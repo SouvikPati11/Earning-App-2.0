@@ -129,6 +129,9 @@ class AdMobManager(
     private var rewardedLoadGeneration: Long = 0L
     private var pendingShow: PendingRewardedShow? = null
     private var pendingShowTimeout: Runnable? = null
+    @Volatile
+    private var sdkInitInProgress: Boolean = false
+    private val deferredAfterSdkInit = mutableListOf<() -> Unit>()
 
     private var interstitialAd: InterstitialAd? = null
     private var loadedInterstitialUnitId: String = ""
@@ -179,6 +182,7 @@ class AdMobManager(
 
     fun markInitializing() {
         runOnMain {
+            sdkInitInProgress = true
             updateStatus(AdRuntimeStatus.INITIALIZING, testMode = BuildConfig.DEBUG)
             emitDiagnostic(AdDiagnosticStage.INIT, null, "sdk", message = "Initializing (debug=${BuildConfig.DEBUG})")
         }
@@ -186,15 +190,21 @@ class AdMobManager(
 
     fun markReady(isTestAppId: Boolean) {
         runOnMain {
+            sdkInitInProgress = false
             if (_sdkStatus.value.status in setOf(AdRuntimeStatus.IDLE, AdRuntimeStatus.INITIALIZING, AdRuntimeStatus.FAILED)) {
                 updateStatus(AdRuntimeStatus.READY, testMode = BuildConfig.DEBUG || isTestAppId)
             }
             emitDiagnostic(AdDiagnosticStage.INIT, null, "sdk", message = "Ready (testAppId=$isTestAppId, debug=${BuildConfig.DEBUG})")
+            val pending = deferredAfterSdkInit.toList()
+            deferredAfterSdkInit.clear()
+            pending.forEach { it() }
         }
     }
 
     fun markInitFailed(code: String, message: String) {
         runOnMain {
+            sdkInitInProgress = false
+            deferredAfterSdkInit.clear()
             val err = message.ifBlank { "AdMob initialization failed" }
             updateStatus(
                 status = AdRuntimeStatus.FAILED,
@@ -260,6 +270,7 @@ class AdMobManager(
     fun clearCachedAds() {
         runOnMain {
             cancelPendingRewardedShow()
+            deferredAfterSdkInit.clear()
             rewardedLoadGeneration++
             rewardedAd = null
             loadedRewardedUnitId = ""
@@ -362,6 +373,20 @@ class AdMobManager(
                     return@runOnMain
                 }
                 LoadGateDecision.Allowed -> Unit
+            }
+
+            if (sdkInitInProgress) {
+                loadedRewardedUnitId = unitId
+                loadedRewardedIsTestMode = effectiveTestIds
+                val queuedGen = ++rewardedLoadGeneration
+                _rewardedState.value = AdLoadState.Loading
+                updateStatus(AdRuntimeStatus.INITIALIZING, AdFormatType.REWARDED, placementTag, testMode = effectiveTestIds)
+                deferredAfterSdkInit.add {
+                    if (queuedGen == rewardedLoadGeneration && loadedRewardedUnitId == unitId) {
+                        loadRewardedAd(configuredUnitId, forceReload = true, useTestIds = useTestIds, placementTag = placementTag, manualRetry = manualRetry)
+                    }
+                }
+                return@runOnMain
             }
 
             if (forceReload || unitChanged) {

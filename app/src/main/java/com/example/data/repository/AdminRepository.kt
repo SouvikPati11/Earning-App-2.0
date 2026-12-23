@@ -1366,7 +1366,7 @@ class AdminRepository(
 
         val normalized = settings.copy(
             adsEnabled = true,
-            admobEnabled = true,
+            admobEnabled = settings.admobEnabled,
             admobTestMode = false,
             unityTestMode = false,
             metaTestMode = false,

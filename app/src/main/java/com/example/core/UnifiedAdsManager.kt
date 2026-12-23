@@ -535,7 +535,8 @@ class UnifiedAdsManager(
             }
             keysToNormalize.forEach { key ->
                 val base = normalizedDefaults.placementConfigFor(key)
-                val keepAdMobUnit = base.network.equals(AdNetworkType.ADMOB.name, ignoreCase = true)
+                val keepAdMobUnit = base.network.equals(AdNetworkType.ADMOB.name, ignoreCase = true) &&
+                    (BuildConfig.DEBUG || !AdIdSafetyPolicy.isGoogleTestId(base.adUnitId))
                 updatedPlacements[key] = base.copy(
                     enabled = true,
                     network = AdNetworkType.ADMOB.name,
@@ -555,7 +556,7 @@ class UnifiedAdsManager(
         return normalizedDefaults.copy(
             adsEnabled = true,
             activeAdMode = if (enforceAdMobPrimary) "ADMOB_REAL" else normalizedDefaults.activeAdMode,
-            admobEnabled = true,
+            admobEnabled = normalizedDefaults.admobEnabled,
             rewardedEnabled = true,
             admobTestMode = false,
             unityTestMode = false,
@@ -603,6 +604,7 @@ class UnifiedAdsManager(
         lastPreloadKey = preloadKey
 
         val admobPreloadKey = listOf(
+            effectiveSettings.admobEnabled,
             effectiveSettings.rewardedUnitId,
             effectiveSettings.interstitialUnitId
         ).joinToString("|")
@@ -612,7 +614,7 @@ class UnifiedAdsManager(
         val order = effectiveSettings.resolvedPriorityOrder()
         val preferredWatchNet = effectiveSettings.placementConfigFor(AdPlacementKeys.WATCH_AD).networkEnum()
         activeRewardedNetwork = when {
-            !unityS2sVerifiedOnServer -> AdNetworkType.ADMOB
+            !unityS2sVerifiedOnServer && effectiveSettings.admobEnabled -> AdNetworkType.ADMOB
             !effectiveSettings.fallbackEnabled -> preferredWatchNet
             effectiveSettings.isNetworkEnabled(preferredWatchNet) -> preferredWatchNet
             else -> order.firstOrNull { effectiveSettings.isNetworkEnabled(it) } ?: preferredWatchNet
@@ -673,21 +675,26 @@ class UnifiedAdsManager(
             updateUnityStatus(AdRuntimeStatus.DISABLED)
         }
 
-        if (admobConfigChanged) {
-            coordinator.resetNetwork(AdNetworkType.ADMOB, preserveRateLimit = true)
-        }
-        adMobManager.loadRewardedAd(
-            configuredUnitId = effectiveSettings.rewardedUnitId,
-            forceReload = false,
-            useTestIds = forceDebugTest,
-            placementTag = "preload"
-        )
-        if (effectiveSettings.interstitialEnabled && !userRemoveAdsUnlocked) {
-            adMobManager.loadInterstitialAd(
-                configuredUnitId = effectiveSettings.interstitialUnitId,
+        if (effectiveSettings.admobEnabled) {
+            if (admobConfigChanged) {
+                coordinator.resetNetwork(AdNetworkType.ADMOB, preserveRateLimit = true)
+            }
+            adMobManager.loadRewardedAd(
+                configuredUnitId = effectiveSettings.rewardedUnitId,
+                forceReload = false,
                 useTestIds = forceDebugTest,
                 placementTag = "preload"
             )
+            if (effectiveSettings.interstitialEnabled && !userRemoveAdsUnlocked) {
+                adMobManager.loadInterstitialAd(
+                    configuredUnitId = effectiveSettings.interstitialUnitId,
+                    useTestIds = forceDebugTest,
+                    placementTag = "preload"
+                )
+            }
+        } else {
+            adMobManager.clearCachedAds()
+            adMobManager.markDisabled()
         }
 
         if (effectiveSettings.metaEnabled) {
@@ -790,8 +797,9 @@ class UnifiedAdsManager(
                     )
                 }
                 AdNetworkType.META -> {
-                    val isRewardedInterstitial = candidate.unitId.trim() == effectiveSettings.metaPlacementRewardedInterstitial.trim() &&
-                        candidate.unitId.isNotBlank()
+                    val isRewardedInterstitial = candidate.format == AdFormatType.REWARDED_INTERSTITIAL ||
+                        (candidate.unitId.trim() == effectiveSettings.metaPlacementRewardedInterstitial.trim() &&
+                            candidate.unitId.isNotBlank())
                     if (isRewardedInterstitial) {
                         metaAdapter.loadRewardedInterstitialAd(
                             placementId = candidate.unitId,
@@ -1221,8 +1229,9 @@ class UnifiedAdsManager(
             }
 
             AdNetworkType.META -> {
-                val isRewardedInterstitial = candidate.unitId.trim() == settings.metaPlacementRewardedInterstitial.trim() &&
-                    candidate.unitId.isNotBlank()
+                val isRewardedInterstitial = candidate.format == AdFormatType.REWARDED_INTERSTITIAL ||
+                    (candidate.unitId.trim() == settings.metaPlacementRewardedInterstitial.trim() &&
+                        candidate.unitId.isNotBlank())
                 if (isRewardedInterstitial) {
                     metaAdapter.showRewardedInterstitialAd(
                         activity = activity,

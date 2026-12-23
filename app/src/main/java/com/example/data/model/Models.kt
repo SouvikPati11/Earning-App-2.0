@@ -22,6 +22,7 @@ enum class AdNetworkType(val label: String) {
 
 enum class AdFormatType(val label: String) {
     REWARDED("Rewarded Video"),
+    REWARDED_INTERSTITIAL("Rewarded Interstitial"),
     INTERSTITIAL("Interstitial"),
     BANNER("Banner (320×50)"),
     MEDIUM_RECTANGLE("Medium Rectangle (300×250)"),

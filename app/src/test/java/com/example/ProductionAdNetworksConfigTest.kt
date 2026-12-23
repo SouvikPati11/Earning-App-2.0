@@ -5,10 +5,13 @@ import com.example.core.AdMobManager
 import com.example.data.model.AdFormatType
 import com.example.data.model.AdMobSettingsPayload
 import com.example.data.model.AdNetworkType
+import com.example.data.model.AdPlacementConfig
 import com.example.data.model.AdPlacementKeys
 import com.example.data.model.ProductionAdDefaults
+import com.example.domain.AdResolutionDiagnosticCode
 import com.example.domain.AdsWaterfallPolicy
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -153,5 +156,76 @@ class ProductionAdNetworksConfigTest {
         )
         assertEquals(AdMobManager.TEST_REWARDED_ID, debugResolved)
         assertEquals("ca-app-pub-9135467957897987/8171315545", releaseResolved)
+    }
+
+    @Test
+    fun `all six supplied Meta placements map to exact SDK formats with Default ID status`() {
+        val settings = AdMobSettingsPayload(metaEnabled = true, fallbackEnabled = false)
+
+        val expectedByFormat = mapOf(
+            AdFormatType.BANNER to "2128358804481716_2128362911147972",
+            AdFormatType.MEDIUM_RECTANGLE to "2128358804481716_2130208210963442",
+            AdFormatType.INTERSTITIAL to "2128358804481716_2128363187814611",
+            AdFormatType.REWARDED_INTERSTITIAL to "2128358804481716_2130207727630157",
+            AdFormatType.NATIVE to "2128358804481716_2130208467630083",
+            AdFormatType.NATIVE_BANNER to "2128358804481716_2130208820963381"
+        )
+        expectedByFormat.forEach { (format, expectedId) ->
+            assertTrue("Expected META to support $format", AdsWaterfallPolicy.isFormatSupportedByNetwork(AdNetworkType.META, format))
+            val resolved = AdsWaterfallPolicy.defaultUnitIdForNetworkFormat(AdNetworkType.META, format, settings)
+            assertEquals("Mismatch for META $format", expectedId, resolved)
+            val status = AdsWaterfallPolicy.resolveUnitStatusLabel(
+                placement = AdPlacementConfig(
+                    key = AdPlacementKeys.WATCH_AD,
+                    displayName = "Test",
+                    category = if (format == AdFormatType.REWARDED_INTERSTITIAL) "REWARD" else "PAGE",
+                    enabled = true,
+                    network = AdNetworkType.META.name,
+                    format = format.name
+                ),
+                settings = settings,
+                verifiedOnly = false,
+                forceTestMode = false
+            )
+            assertEquals("Expected Default ID (not Missing ID) for META $format", "Default ID", status)
+        }
+        assertFalse(AdsWaterfallPolicy.isFormatSupportedByNetwork(AdNetworkType.ADMOB, AdFormatType.REWARDED_INTERSTITIAL))
+        assertFalse(AdsWaterfallPolicy.isFormatSupportedByNetwork(AdNetworkType.UNITY, AdFormatType.REWARDED_INTERSTITIAL))
+    }
+
+    @Test
+    fun `disabling AdMob reports NETWORK_DISABLED and Network OFF instead of forcing AdMob enabled`() {
+        val disabledSettings = AdMobSettingsPayload(
+            adsEnabled = true,
+            admobEnabled = false,
+            fallbackEnabled = false,
+            placementConfigs = mapOf(
+                AdPlacementKeys.WATCH_AD to AdPlacementConfig(
+                    key = AdPlacementKeys.WATCH_AD,
+                    displayName = "Watch Ad",
+                    category = "REWARD",
+                    enabled = true,
+                    network = AdNetworkType.ADMOB.name,
+                    format = AdFormatType.REWARDED.name
+                )
+            )
+        )
+        val res = AdsWaterfallPolicy.resolvePlacementWithDiagnostics(
+            placementKey = AdPlacementKeys.WATCH_AD,
+            settings = disabledSettings,
+            formatOverride = AdFormatType.REWARDED,
+            isCashRewardPlacement = true,
+            forceTestMode = false
+        )
+        assertTrue(res.candidates.isEmpty())
+        assertEquals(AdResolutionDiagnosticCode.NETWORK_DISABLED, res.diagnosticCode)
+        assertEquals(
+            "Network OFF",
+            AdsWaterfallPolicy.resolveUnitStatusLabel(
+                placement = disabledSettings.placementConfigFor(AdPlacementKeys.WATCH_AD),
+                settings = disabledSettings,
+                forceTestMode = false
+            )
+        )
     }
 }

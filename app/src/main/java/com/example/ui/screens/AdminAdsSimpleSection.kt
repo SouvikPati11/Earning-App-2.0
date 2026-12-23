@@ -86,6 +86,7 @@ private fun shortNetworkName(network: AdNetworkType): String = when (network) {
 
 private fun shortFormatName(format: AdFormatType): String = when (format) {
     AdFormatType.REWARDED -> "Rewarded"
+    AdFormatType.REWARDED_INTERSTITIAL -> "Rewarded Int."
     AdFormatType.INTERSTITIAL -> "Interstitial"
     AdFormatType.BANNER -> "Banner"
     AdFormatType.MEDIUM_RECTANGLE -> "300×250"
@@ -100,6 +101,10 @@ private fun allowedFormatsForPlacement(
 ): List<AdFormatType> {
     val categoryFormats = when {
         placement.key == AdPlacementKeys.APP_OPEN -> listOf(AdFormatType.APP_OPEN)
+        placement.category == "REWARD" && network == AdNetworkType.META -> listOf(
+            AdFormatType.REWARDED_INTERSTITIAL,
+            AdFormatType.REWARDED
+        )
         placement.category == "REWARD" -> listOf(AdFormatType.REWARDED)
         placement.category == "GAME" -> listOf(AdFormatType.INTERSTITIAL)
         else -> AdsWaterfallPolicy.COMPACT_PAGE_FORMATS
@@ -126,6 +131,7 @@ internal fun AdminAdsNetworksAndPlacementsContent(
     onSaveAdMob: (AdMobSettingsPayload) -> Unit,
     onSaveAdMobAppId: (String) -> Unit
 ) {
+    var admobEnabled by remember(adMobSettings) { mutableStateOf(adMobSettings.admobEnabled) }
     var priorityOrder by remember(adMobSettings) { mutableStateOf(adMobSettings.resolvedPriorityOrder()) }
     var fallbackEnabled by remember(adMobSettings) { mutableStateOf(adMobSettings.fallbackEnabled) }
     var maxRetryAttempts by remember(adMobSettings) { mutableStateOf(adMobSettings.maxRetryAttempts.toString()) }
@@ -190,7 +196,7 @@ internal fun AdminAdsNetworksAndPlacementsContent(
     }
 
     val draftSettings = remember(
-        priorityOrder, fallbackEnabled, unityGameId, unityBannerId,
+        admobEnabled, priorityOrder, fallbackEnabled, unityGameId, unityBannerId,
         unityInterstitialId, unityRewardedId, rewardedUnit, bannerUnit,
         interstitialUnit, admobNativeUnit, appOpenUnit,
         metaBannerId, metaMediumRectId, metaInterstitialId, metaRewardedId,
@@ -199,7 +205,7 @@ internal fun AdminAdsNetworksAndPlacementsContent(
     ) {
         adMobSettings.copy(
             adsEnabled = true,
-            admobEnabled = true,
+            admobEnabled = admobEnabled,
             unityTestMode = false,
             admobTestMode = false,
             metaTestMode = false,
@@ -286,9 +292,12 @@ internal fun AdminAdsNetworksAndPlacementsContent(
             NetworkStatusCard(
                 network = AdNetworkType.ADMOB,
                 roleBadge = "Primary • SSV",
-                health = networkHealth[AdNetworkType.ADMOB] ?: "Idle",
-                snapshot = networkStatus[AdNetworkType.ADMOB],
-                accent = MaterialTheme.colorScheme.primary
+                health = if (admobEnabled) (networkHealth[AdNetworkType.ADMOB] ?: "Idle") else "Disabled",
+                snapshot = if (admobEnabled) networkStatus[AdNetworkType.ADMOB] else null,
+                accent = MaterialTheme.colorScheme.primary,
+                enabled = admobEnabled,
+                onEnabledChange = { admobEnabled = it },
+                switchTestTag = "admin_network_switch_admob"
             )
             NetworkStatusCard(
                 network = AdNetworkType.UNITY,
@@ -634,7 +643,7 @@ internal fun AdminAdsNetworksAndPlacementsContent(
             onSaveAdMob(
                 draftSettings.withGlobalAdMode(GlobalAdMode.ADMOB_REAL).copy(
                     adsEnabled = true,
-                    admobEnabled = true,
+                    admobEnabled = admobEnabled,
                     admobTestMode = false,
                     unityTestMode = false,
                     metaTestMode = false,
@@ -667,9 +676,13 @@ private fun NetworkStatusCard(
     roleBadge: String,
     health: String,
     snapshot: AdNetworkStatusSnapshot? = null,
-    accent: Color
+    accent: Color,
+    enabled: Boolean? = null,
+    onEnabledChange: ((Boolean) -> Unit)? = null,
+    switchTestTag: String? = null
 ) {
     val effectiveStatus = when {
+        enabled == false -> AdRuntimeStatus.DISABLED
         snapshot != null -> snapshot.status
         else -> when {
             health.contains("Fail", ignoreCase = true) || health.contains("Error", ignoreCase = true) -> AdRuntimeStatus.FAILED
@@ -679,10 +692,11 @@ private fun NetworkStatusCard(
             health.contains("Loading", ignoreCase = true) -> AdRuntimeStatus.LOADING
             health.contains("Init", ignoreCase = true) -> AdRuntimeStatus.INITIALIZING
             health.contains("Ready", ignoreCase = true) -> AdRuntimeStatus.READY
+            health.contains("Disabled", ignoreCase = true) -> AdRuntimeStatus.DISABLED
             else -> AdRuntimeStatus.IDLE
         }
     }
-    val pillLabel = snapshot?.pillText() ?: health
+    val pillLabel = if (enabled == false) "Disabled" else (snapshot?.pillText() ?: health)
     val pillColor = when (effectiveStatus) {
         AdRuntimeStatus.DISABLED, AdRuntimeStatus.IDLE -> MaterialTheme.colorScheme.onSurfaceVariant
         AdRuntimeStatus.INITIALIZING -> accent
@@ -691,7 +705,7 @@ private fun NetworkStatusCard(
         AdRuntimeStatus.SHOWING -> IndigoAccent
         AdRuntimeStatus.FAILED -> CoralDanger
     }
-    val diagnostic = snapshot?.diagnosticLine()
+    val diagnostic = if (enabled == false) null else snapshot?.diagnosticLine()
 
     Surface(
         shape = RoundedCornerShape(14.dp),
@@ -707,19 +721,34 @@ private fun NetworkStatusCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Text(network.label, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                StatusPill(
-                    text = roleBadge,
-                    containerColor = accent.copy(alpha = 0.14f),
-                    contentColor = accent
-                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(network.label, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(4.dp))
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        StatusPill(
+                            text = roleBadge,
+                            containerColor = accent.copy(alpha = 0.14f),
+                            contentColor = accent
+                        )
+                        StatusPill(
+                            text = pillLabel,
+                            containerColor = pillColor.copy(alpha = 0.14f),
+                            contentColor = pillColor
+                        )
+                    }
+                }
+                if (enabled != null && onEnabledChange != null) {
+                    Spacer(Modifier.width(8.dp))
+                    Switch(
+                        checked = enabled,
+                        onCheckedChange = onEnabledChange,
+                        modifier = if (switchTestTag != null) Modifier.testTag(switchTestTag) else Modifier
+                    )
+                }
             }
-            Spacer(Modifier.height(4.dp))
-            StatusPill(
-                text = pillLabel,
-                containerColor = pillColor.copy(alpha = 0.14f),
-                contentColor = pillColor
-            )
             if (!diagnostic.isNullOrBlank()) {
                 Spacer(Modifier.height(4.dp))
                 Text(
@@ -893,7 +922,14 @@ private fun PlacementConfigRow(
                                 selectedSecondaryColor = IndigoAccent,
                                 onClick = {
                                     val validFormats = allowedFormatsForPlacement(config, net)
-                                    val nextFormat = if (selectedFormat in validFormats) selectedFormat else validFormats.firstOrNull() ?: selectedFormat
+                                    val nextFormat = when {
+                                        net == AdNetworkType.META &&
+                                            config.category == "REWARD" &&
+                                            settings.metaPlacementRewarded.isBlank() &&
+                                            AdFormatType.REWARDED_INTERSTITIAL in validFormats -> AdFormatType.REWARDED_INTERSTITIAL
+                                        selectedFormat in validFormats -> selectedFormat
+                                        else -> validFormats.firstOrNull() ?: selectedFormat
+                                    }
                                     onUpdate(config.copy(network = net.name, format = nextFormat.name))
                                 },
                                 modifier = Modifier.testTag("admin_placement_${config.key}_net_${net.name.lowercase()}")

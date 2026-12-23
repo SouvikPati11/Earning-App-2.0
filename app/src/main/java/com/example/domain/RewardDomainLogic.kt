@@ -1561,7 +1561,8 @@ object AdsWaterfallPolicy {
             AdFormatType.INTERSTITIAL,
             AdFormatType.REWARDED,
             AdFormatType.APP_OPEN -> true
-            AdFormatType.NATIVE_BANNER -> false // AdMob SDK exposes NativeAdView / Banner, not Meta NativeBannerAd
+            AdFormatType.NATIVE_BANNER,
+            AdFormatType.REWARDED_INTERSTITIAL -> false // AdMob SDK exposes NativeAdView / Banner and standard RewardedAd
         }
         AdNetworkType.META -> when (format) {
             AdFormatType.BANNER,
@@ -1569,7 +1570,8 @@ object AdsWaterfallPolicy {
             AdFormatType.NATIVE,
             AdFormatType.NATIVE_BANNER,
             AdFormatType.INTERSTITIAL,
-            AdFormatType.REWARDED -> true
+            AdFormatType.REWARDED,
+            AdFormatType.REWARDED_INTERSTITIAL -> true
             AdFormatType.APP_OPEN -> false // Meta Audience Network has no App Open format
         }
         AdNetworkType.UNITY -> when (format) {
@@ -1579,7 +1581,8 @@ object AdsWaterfallPolicy {
             AdFormatType.REWARDED -> true
             AdFormatType.NATIVE,
             AdFormatType.NATIVE_BANNER,
-            AdFormatType.APP_OPEN -> false // Unity Ads SDK 4.22.0 has no Native or App Open formats
+            AdFormatType.REWARDED_INTERSTITIAL,
+            AdFormatType.APP_OPEN -> false // Unity Ads SDK 4.22.0 has no Native, Rewarded Interstitial, or App Open formats
         }
     }
 
@@ -1602,13 +1605,13 @@ object AdsWaterfallPolicy {
             AdFormatType.INTERSTITIAL -> settings.interstitialUnitId.trim()
             AdFormatType.REWARDED -> settings.rewardedUnitId.trim()
             AdFormatType.APP_OPEN -> settings.admobAppOpenUnitId.trim()
-            AdFormatType.NATIVE_BANNER -> ""
+            AdFormatType.NATIVE_BANNER, AdFormatType.REWARDED_INTERSTITIAL -> ""
         }
         AdNetworkType.UNITY -> when (format) {
             AdFormatType.BANNER, AdFormatType.MEDIUM_RECTANGLE -> settings.unityBannerPlacement.trim()
             AdFormatType.INTERSTITIAL -> settings.unityInterstitialPlacement.trim()
             AdFormatType.REWARDED -> settings.unityRewardedPlacement.trim()
-            AdFormatType.NATIVE, AdFormatType.NATIVE_BANNER, AdFormatType.APP_OPEN -> ""
+            AdFormatType.NATIVE, AdFormatType.NATIVE_BANNER, AdFormatType.REWARDED_INTERSTITIAL, AdFormatType.APP_OPEN -> ""
         }
         AdNetworkType.META -> when (format) {
             AdFormatType.BANNER -> settings.metaPlacementBanner.trim()
@@ -1617,6 +1620,7 @@ object AdsWaterfallPolicy {
             AdFormatType.NATIVE_BANNER -> settings.metaPlacementNativeBanner.trim()
             AdFormatType.INTERSTITIAL -> settings.metaPlacementInterstitial.trim()
             AdFormatType.REWARDED -> settings.metaPlacementRewarded.trim()
+            AdFormatType.REWARDED_INTERSTITIAL -> settings.metaPlacementRewardedInterstitial.trim()
             AdFormatType.APP_OPEN -> ""
         }
     }
@@ -1672,7 +1676,7 @@ object AdsWaterfallPolicy {
         if (!settings.adsEnabled || !placement.enabled) return "Disabled"
         if (!isFormatSupportedByNetwork(network, format)) return "Unsupported"
         if (!settings.isNetworkEnabled(network) || !placement.isNetworkEnabledForPlacement(network)) return "Network OFF"
-        if (format == AdFormatType.REWARDED && verifiedOnly && !isNetworkServerVerifiedForTasks(network, unityS2sVerified)) {
+        if ((format == AdFormatType.REWARDED || format == AdFormatType.REWARDED_INTERSTITIAL) && verifiedOnly && !isNetworkServerVerifiedForTasks(network, unityS2sVerified)) {
             return "Needs SSV"
         }
         val unit = placement.adUnitId.trim()
@@ -1726,7 +1730,7 @@ object AdsWaterfallPolicy {
         }
 
         val formatGloballyEnabled = when (format) {
-            AdFormatType.REWARDED -> settings.rewardedEnabled
+            AdFormatType.REWARDED, AdFormatType.REWARDED_INTERSTITIAL -> settings.rewardedEnabled
             AdFormatType.INTERSTITIAL -> settings.interstitialEnabled &&
                 (normalizedKey != AdPlacementKeys.LUDO || settings.ludoInterstitialEnabled)
             AdFormatType.BANNER,
@@ -1771,7 +1775,7 @@ object AdsWaterfallPolicy {
                 reasons[network] = AdResolutionDiagnosticCode.INVALID_CONFIGURATION
                 return@forEach
             }
-            if (format == AdFormatType.REWARDED && verifiedOnly && !isNetworkServerVerifiedForTasks(network, unityS2sVerified)) {
+            if ((format == AdFormatType.REWARDED || format == AdFormatType.REWARDED_INTERSTITIAL) && verifiedOnly && !isNetworkServerVerifiedForTasks(network, unityS2sVerified)) {
                 reasons[network] = AdResolutionDiagnosticCode.SERVER_VERIFICATION_REQUIRED
                 return@forEach
             }
@@ -1906,7 +1910,7 @@ object AdsWaterfallPolicy {
         }
 
         val formatEnabled = when (format) {
-            AdFormatType.REWARDED -> settings.rewardedEnabled
+            AdFormatType.REWARDED, AdFormatType.REWARDED_INTERSTITIAL -> settings.rewardedEnabled
             AdFormatType.INTERSTITIAL -> settings.interstitialEnabled &&
                 (screenKey.lowercase(Locale.US) != "ludo" || settings.ludoInterstitialEnabled)
             AdFormatType.BANNER,
