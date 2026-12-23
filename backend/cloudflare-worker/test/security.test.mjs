@@ -56,9 +56,6 @@ import {
   allocateDiamondCredit,
   allocateDiamondDebit,
   allocateDiamondRefund,
-  evaluateDevTestAdRewardGate,
-  GOOGLE_TEST_REWARDED_UNIT_ID,
-  PRODUCTION_WORKER_HOSTNAME,
   validateUserTaskCreatePayload,
 } from "../src/security.ts";
 
@@ -1367,16 +1364,15 @@ test("Diamond credit retry recovers from transient Firestore failures and preven
   assert.deepEqual(deduped, { rewardDiamonds: 0, newDiamondBalance: 35, recoveredFromExisting: true });
 });
 
-test("Production handleAdMobReward never requires or checks ENABLE_DEV_TEST_AD_REWARDS", async () => {
+test("Production handleAdMobReward uses evaluateVerifiedAdPayoutGate and reconciles missing Diamond credits", async () => {
   const fs = await import("node:fs");
   const path = await import("node:path");
   const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../../..");
   const workerSrc = fs.readFileSync(path.join(repoRoot, "backend/cloudflare-worker/src/index.ts"), "utf8");
   const start = workerSrc.indexOf("async function handleAdMobReward(");
-  const end = workerSrc.indexOf("async function handleDevTestAdReward(", start);
+  const end = workerSrc.indexOf("async function handleMiniGameReward(", start);
   assert.ok(start > 0 && end > start, "Expected handleAdMobReward function body");
   const body = workerSrc.slice(start, end);
-  assert.equal(body.includes("ENABLE_DEV_TEST_AD_REWARDS"), false, "handleAdMobReward must never check ENABLE_DEV_TEST_AD_REWARDS");
   assert.ok(body.includes("evaluateVerifiedAdPayoutGate"), "handleAdMobReward must use evaluateVerifiedAdPayoutGate");
   assert.ok(body.includes("reconcileMissingDiamondCredit"), "handleAdMobReward must reconcile missing Diamond credits on duplicate replay");
 });
@@ -1499,103 +1495,3 @@ test("Regression: Diamond credits stay decoupled after BCP commit, incomplete re
   const unknownFns = [...new Set(calledFns.filter((fn) => !definedFns.has(fn) && !builtins.has(fn)))];
   assert.deepEqual(unknownFns, [], `Undefined helper function(s) in firestore.rules: ${unknownFns.join(", ")}`);
 });
-
-test("Dev-only test ad verification gate is isolated to dev Worker, allowlisted, test-unit-only, and disabled in production wrangler.toml", async () => {
-  const fs = await import("node:fs");
-  const baseInput = {
-    enabledFlag: "true",
-    workerEnv: "dev",
-    requestHostname: "bcp-arena-worker-dev.souvikpatiofficial.workers.dev",
-    configuredSecret: "",
-    providedSecret: "",
-    allowedEmailsCsv: "souvikpatiofficial@gmail.com",
-    allowedUidsCsv: "",
-    userUid: "test_uid_1",
-    userEmail: "souvikpatiofficial@gmail.com",
-    userEmailVerified: true,
-    adUnitId: GOOGLE_TEST_REWARDED_UNIT_ID,
-    adNetwork: "ADMOB",
-    idempotencyKey: "dev_e2e_claim_001",
-  };
-
-  // 1. Default OFF returns 404 (indistinguishable from missing route).
-  const off = evaluateDevTestAdRewardGate({ ...baseInput, enabledFlag: undefined });
-  assert.equal(off.ok, false);
-  assert.equal(off.status, 404);
-
-  // 2. Missing/non-dev WORKER_ENV returns 404.
-  const wrongEnv = evaluateDevTestAdRewardGate({ ...baseInput, workerEnv: "production" });
-  assert.equal(wrongEnv.ok, false);
-  assert.equal(wrongEnv.status, 404);
-  const missingEnv = evaluateDevTestAdRewardGate({ ...baseInput, workerEnv: undefined });
-  assert.equal(missingEnv.ok, false);
-  assert.equal(missingEnv.status, 404);
-
-  // 3. Production Worker hostname is unconditionally blocked even if flags are misconfigured.
-  const prodHost = evaluateDevTestAdRewardGate({ ...baseInput, requestHostname: PRODUCTION_WORKER_HOSTNAME });
-  assert.equal(prodHost.ok, false);
-  assert.equal(prodHost.status, 404);
-
-  // 4. Optional CI header token is enforced via timing-safe match when configured on server.
-  const weakSecret = evaluateDevTestAdRewardGate({ ...baseInput, configuredSecret: "short", providedSecret: "short" });
-  assert.equal(weakSecret.ok, false);
-  assert.equal(weakSecret.status, 403);
-  const badToken = evaluateDevTestAdRewardGate({
-    ...baseInput,
-    configuredSecret: "dev_secret_1234567890",
-    providedSecret: "wrong_token_12345678",
-  });
-  assert.equal(badToken.ok, false);
-  assert.equal(badToken.status, 403);
-  const goodToken = evaluateDevTestAdRewardGate({
-    ...baseInput,
-    configuredSecret: "dev_secret_1234567890",
-    providedSecret: "dev_secret_1234567890",
-  });
-  assert.equal(goodToken.ok, true);
-
-  // 5. Empty allowlist rejected.
-  const emptyAllow = evaluateDevTestAdRewardGate({ ...baseInput, allowedEmailsCsv: "", allowedUidsCsv: "" });
-  assert.equal(emptyAllow.ok, false);
-  assert.equal(emptyAllow.status, 403);
-
-  // 6. Unverified email or non-allowlisted user rejected.
-  const unverified = evaluateDevTestAdRewardGate({ ...baseInput, userEmailVerified: false });
-  assert.equal(unverified.ok, false);
-  assert.equal(unverified.status, 403);
-  const wrongUser = evaluateDevTestAdRewardGate({ ...baseInput, userEmail: "other@example.com" });
-  assert.equal(wrongUser.ok, false);
-  assert.equal(wrongUser.status, 403);
-
-  // 7. Production ad unit ID rejected (ONLY Google's official test rewarded ad unit allowed).
-  const prodUnit = evaluateDevTestAdRewardGate({ ...baseInput, adUnitId: "ca-app-pub-1111111111111111/2222222222" });
-  assert.equal(prodUnit.ok, false);
-  assert.equal(prodUnit.status, 400);
-
-  // 8. Non-AdMob network rejected.
-  const nonAdmob = evaluateDevTestAdRewardGate({ ...baseInput, adNetwork: "UNITY" });
-  assert.equal(nonAdmob.ok, false);
-  assert.equal(nonAdmob.status, 400);
-
-  // 9. Short idempotency key rejected.
-  const shortKey = evaluateDevTestAdRewardGate({ ...baseInput, idempotencyKey: "abc" });
-  assert.equal(shortKey.ok, false);
-  assert.equal(shortKey.status, 400);
-
-  // 10. Valid Firebase-authenticated allowlisted request works with NO APK-embedded shared secret.
-  const ok = evaluateDevTestAdRewardGate(baseInput);
-  assert.equal(ok.ok, true);
-  assert.equal(ok.key, "dev_e2e_claim_001");
-
-  // 11. Production wrangler.toml MUST NEVER enable dev mode; wrangler.dev.toml MUST target separate worker.
-  const wranglerProd = fs.readFileSync(new URL("../wrangler.toml", import.meta.url), "utf8");
-  assert.equal(/^\s*ENABLE_DEV_TEST_AD_REWARDS\s*=/m.test(wranglerProd), false, "Production wrangler.toml must never set ENABLE_DEV_TEST_AD_REWARDS");
-  assert.equal(/^\s*WORKER_ENV\s*=\s*"dev"/m.test(wranglerProd), false, "Production wrangler.toml must never set WORKER_ENV=dev");
-
-  const wranglerDev = fs.readFileSync(new URL("../wrangler.dev.toml", import.meta.url), "utf8");
-  assert.match(wranglerDev, /^\s*name\s*=\s*"bcp-arena-worker-dev"\s*$/m, "Dev config must use separate worker name");
-  assert.match(wranglerDev, /^\s*WORKER_ENV\s*=\s*"dev"\s*$/m, "Dev config must set WORKER_ENV=dev");
-  assert.match(wranglerDev, /^\s*ENABLE_DEV_TEST_AD_REWARDS\s*=\s*"true"\s*$/m, "Dev config must enable dev test rewards");
-});
-
-

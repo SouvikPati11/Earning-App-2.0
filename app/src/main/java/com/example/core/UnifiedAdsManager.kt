@@ -183,13 +183,13 @@ class UnifiedAdsManager(
     }
 
     @Volatile
-    private var activeRewardedNetwork: AdNetworkType = AdNetworkType.UNITY
+    private var activeRewardedNetwork: AdNetworkType = AdNetworkType.ADMOB
 
     @Volatile
     private var activeRewardedCandidates: List<AdNetworkType> = emptyList()
 
     @Volatile
-    private var activeRewardedPolicyBlockedMessage: String? = null
+    private var activeRewardedUnavailableMessage: String? = null
 
     private val _rewardedState = MutableStateFlow<AdLoadState>(AdLoadState.Idle)
     val rewardedState: StateFlow<AdLoadState> = _rewardedState.asStateFlow()
@@ -200,7 +200,7 @@ class UnifiedAdsManager(
     private fun syncAggregateRewardedState() {
         val candidates = if (activeRewardedCandidates.isNotEmpty()) {
             activeRewardedCandidates
-        } else if (activeRewardedPolicyBlockedMessage != null) {
+        } else if (activeRewardedUnavailableMessage != null) {
             emptyList()
         } else {
             listOf(activeRewardedNetwork)
@@ -213,7 +213,7 @@ class UnifiedAdsManager(
         _rewardedState.value = AdRewardedStateResolver.resolve(
             candidateNetworks = candidates,
             statesByNetwork = statesByNetwork,
-            policyBlockedMessage = activeRewardedPolicyBlockedMessage
+            unavailableMessage = activeRewardedUnavailableMessage
         )
     }
 
@@ -223,14 +223,12 @@ class UnifiedAdsManager(
         }
         scope.launch {
             adMobManager.sdkStatus.collect { snap ->
-                val prev = _networkStatus.value[AdNetworkType.ADMOB]
-                updateNetworkSnapshot(snap.copy(rewardedPolicyBlocked = prev?.rewardedPolicyBlocked ?: false))
+                updateNetworkSnapshot(snap)
             }
         }
         scope.launch {
             metaAdapter.sdkStatus.collect { snap ->
-                val prev = _networkStatus.value[AdNetworkType.META]
-                updateNetworkSnapshot(snap.copy(rewardedPolicyBlocked = prev?.rewardedPolicyBlocked ?: false))
+                updateNetworkSnapshot(snap)
             }
         }
         scope.launch {
@@ -275,13 +273,6 @@ class UnifiedAdsManager(
                 updatedAtMillis = System.currentTimeMillis()
             )
         )
-    }
-
-    private fun setRewardedPolicyBlocked(network: AdNetworkType, blocked: Boolean) {
-        val current = _networkStatus.value[network] ?: AdNetworkStatusSnapshot(network)
-        if (current.rewardedPolicyBlocked != blocked) {
-            updateNetworkSnapshot(current.copy(rewardedPolicyBlocked = blocked))
-        }
     }
 
     private fun setNetworkHealth(network: AdNetworkType, status: String) {
@@ -579,7 +570,7 @@ class UnifiedAdsManager(
         )
         val eligibleRewarded = watchResolution.candidates.map { it.network }.distinct()
         activeRewardedCandidates = eligibleRewarded
-        activeRewardedPolicyBlockedMessage = if (settings.rewardedEnabled && eligibleRewarded.isEmpty()) {
+        activeRewardedUnavailableMessage = if (settings.rewardedEnabled && eligibleRewarded.isEmpty()) {
             watchResolution.message.ifBlank {
                 "No eligible rewarded ad network is configured."
             }
@@ -592,10 +583,6 @@ class UnifiedAdsManager(
         networkTestModeMap[AdNetworkType.UNITY] = forceDebugTest || settings.isNetworkTestMode(AdNetworkType.UNITY)
         networkTestModeMap[AdNetworkType.ADMOB] = forceDebugTest || settings.isNetworkTestMode(AdNetworkType.ADMOB)
         networkTestModeMap[AdNetworkType.META] = forceDebugTest || settings.isNetworkTestMode(AdNetworkType.META)
-
-        setRewardedPolicyBlocked(AdNetworkType.UNITY, false)
-        setRewardedPolicyBlocked(AdNetworkType.ADMOB, false)
-        setRewardedPolicyBlocked(AdNetworkType.META, false)
 
         if (settings.unityEnabled) {
             val unityTest = networkTestModeMap[AdNetworkType.UNITY] ?: true
@@ -689,7 +676,7 @@ class UnifiedAdsManager(
     ) {
         if (!settings.adsEnabled) {
             activeRewardedCandidates = emptyList()
-            activeRewardedPolicyBlockedMessage = "Rewarded Ads are currently disabled."
+            activeRewardedUnavailableMessage = "Rewarded Ads are currently disabled."
             syncAggregateRewardedState()
             return
         }
@@ -706,25 +693,25 @@ class UnifiedAdsManager(
         val candidates = resolution.candidates
         if (candidates.isEmpty()) {
             val diagCode = resolution.diagnosticCode?.name ?: "NO_ELIGIBLE_NETWORK"
-            val policyMsg = resolution.message.ifBlank {
+            val unavailableMsg = resolution.message.ifBlank {
                 "No eligible ad network configured for this placement."
             }
             activeRewardedCandidates = emptyList()
-            activeRewardedPolicyBlockedMessage = policyMsg
+            activeRewardedUnavailableMessage = unavailableMsg
             recordDiagnostic(
                 network = settings.placementConfigFor(placementTag).networkEnum(),
                 stage = AdDiagnosticStage.POLICY,
                 format = AdFormatType.REWARDED,
                 placement = placementTag,
                 errorCode = diagCode,
-                message = policyMsg
+                message = unavailableMsg
             )
             syncAggregateRewardedState()
             return
         }
         activeRewardedNetwork = candidates.first().network
         activeRewardedCandidates = candidates.map { it.network }.distinct()
-        activeRewardedPolicyBlockedMessage = null
+        activeRewardedUnavailableMessage = null
         syncAggregateRewardedState()
         candidates.forEach { candidate ->
             when (candidate.network) {

@@ -281,4 +281,33 @@ class AdminStatsLogicTest {
         assertFalse(AdMobAppIdValidator.isValid("ca-app-pub-123~456"))
         assertFalse(AdMobAppIdValidator.isValid("invalid"))
     }
+
+    @Test
+    fun defaultPlacementConfigs_prefersAdMobOverStaleUnityPriorityOrder() {
+        val defaults = AdMobSettingsPayload()
+        assertEquals(listOf("ADMOB", "UNITY", "META"), defaults.priorityOrder)
+        assertEquals(
+            AdNetworkType.ADMOB.name,
+            defaults.placementConfigFor(com.example.data.model.AdPlacementKeys.WATCH_AD).network
+        )
+
+        val staleUnityFirst = AdMobSettingsPayload(
+            activeAdMode = GlobalAdMode.ADMOB_TEST.name,
+            priorityOrder = listOf("UNITY", "ADMOB", "META"),
+            admobEnabled = true,
+            unityEnabled = true,
+            admobTestMode = true
+        )
+        assertEquals(
+            AdNetworkType.ADMOB.name,
+            staleUnityFirst.placementConfigFor(com.example.data.model.AdPlacementKeys.WATCH_AD).network
+        )
+
+        val switchedToAdmobReal = staleUnityFirst.withGlobalAdMode(GlobalAdMode.ADMOB_REAL)
+        assertEquals(AdNetworkType.ADMOB.name, switchedToAdmobReal.priorityOrder.first())
+        assertEquals(
+            AdNetworkType.ADMOB.name,
+            switchedToAdmobReal.placementConfigFor(com.example.data.model.AdPlacementKeys.WATCH_AD).network
+        )
+    }
 }

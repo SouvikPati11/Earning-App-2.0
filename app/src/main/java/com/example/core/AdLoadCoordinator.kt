@@ -32,7 +32,6 @@ data class AdNetworkStatusSnapshot(
     val lastFormat: AdFormatType? = null,
     val lastPlacement: String = "",
     val testMode: Boolean = false,
-    val rewardedPolicyBlocked: Boolean = false,
     val nextRetryAtMillis: Long = 0L,
     val updatedAtMillis: Long = 0L
 ) {
@@ -63,9 +62,6 @@ data class AdNetworkStatusSnapshot(
         }
         if (errorMessage.isNotBlank() && (status == AdRuntimeStatus.FAILED || status == AdRuntimeStatus.NO_FILL)) {
             parts += errorMessage.trim().take(90)
-        }
-        if (rewardedPolicyBlocked && status != AdRuntimeStatus.DISABLED) {
-            parts += "Rewarded cash policy OFF"
         }
         if (lastPlacement.isNotBlank() && status in setOf(
                 AdRuntimeStatus.LOADING,
@@ -481,11 +477,11 @@ object AdRewardedStateResolver {
     fun resolve(
         candidateNetworks: List<AdNetworkType>,
         statesByNetwork: Map<AdNetworkType, AdLoadState>,
-        policyBlockedMessage: String? = null
+        unavailableMessage: String? = null
     ): AdLoadState {
         if (candidateNetworks.isEmpty()) {
-            return if (!policyBlockedMessage.isNullOrBlank()) {
-                AdLoadState.Failed(policyBlockedMessage)
+            return if (!unavailableMessage.isNullOrBlank()) {
+                AdLoadState.Failed(unavailableMessage)
             } else {
                 AdLoadState.Idle
             }

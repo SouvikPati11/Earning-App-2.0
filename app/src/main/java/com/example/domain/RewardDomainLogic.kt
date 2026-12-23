@@ -1506,7 +1506,6 @@ enum class AdResolutionDiagnosticCode(val label: String) {
     PLACEMENT_DISABLED("Placement Disabled"),
     MISSING_AD_UNIT_ID("Missing Ad Unit ID"),
     INVALID_CONFIGURATION("Invalid Configuration"),
-    PROVIDER_POLICY_RESTRICTED("Provider Policy Restricted"),
     SERVER_VERIFICATION_REQUIRED("Server Verification Required"),
     NO_ELIGIBLE_NETWORK("No Eligible Network")
 }
@@ -1854,8 +1853,6 @@ object AdsWaterfallPolicy {
                 "Missing Ad Unit / Placement ID for ${placement.displayName} ($target)."
             AdResolutionDiagnosticCode.INVALID_CONFIGURATION ->
                 "Invalid format or test Ad Unit ID configuration for ${placement.displayName} ($target)."
-            AdResolutionDiagnosticCode.PROVIDER_POLICY_RESTRICTED ->
-                "Rewarded eligibility toggle is OFF for $target in Admin Panel."
             AdResolutionDiagnosticCode.SERVER_VERIFICATION_REQUIRED ->
                 "Backend requires AdMob ECDSA SSV for this rewarded claim; Unity/Meta server verification is not enabled."
             AdResolutionDiagnosticCode.NO_ELIGIBLE_NETWORK -> {

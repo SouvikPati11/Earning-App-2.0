@@ -82,9 +82,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.BuildConfig
 import com.example.core.AdLoadState
-import com.example.debug.DevAdE2ePanel
 import com.example.core.AdShowPhase
 import com.example.core.ArenaCompactAdSlot
 import com.example.core.UnifiedAdsManager
@@ -578,14 +576,6 @@ fun EarnScreen(
                     },
                     onRetryVerification = onRetryAdVerification
                 )
-                if (BuildConfig.DEBUG) {
-                    Spacer(Modifier.height(12.dp))
-                    DevAdE2ePanel(
-                        activity = activity,
-                        userId = currentUserId,
-                        unifiedAdsManager = unifiedAdsManager
-                    )
-                }
             }
         }
 

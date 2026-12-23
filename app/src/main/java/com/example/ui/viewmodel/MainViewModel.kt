@@ -8,6 +8,7 @@ import com.example.core.PreferencesManager
 import com.example.core.ThemePreference
 import com.example.core.UiState
 import com.example.core.UserPreferences
+import com.example.core.isRetryableFirestoreError
 import com.example.core.unwrapFirestoreError
 import com.example.data.model.AdCooldownConfigPayload
 import com.example.data.model.AdCooldownRecord
@@ -85,6 +86,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -204,11 +206,13 @@ class MainViewModel(
 
     val diamondWallet: StateFlow<DiamondWallet> =
         walletRepo.observeDiamondWallet(currentUserId)
+            .retryTransientFirestore("diamondWallet")
             .catch { unwrapFirestoreError(it); emit(DiamondWallet(id = currentUserId, userId = currentUserId)) }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_MS), DiamondWallet(id = currentUserId, userId = currentUserId))
 
     val diamondLedger: StateFlow<List<DiamondLedgerEntry>> =
         walletRepo.observeDiamondLedger(currentUserId)
+            .retryTransientFirestore("diamondLedger")
             .catch { unwrapFirestoreError(it); emit(emptyList()) }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_MS), emptyList())
 
@@ -447,6 +451,7 @@ class MainViewModel(
             preferencesManager.recordFirstAppSeenIfNeeded()
         }
         viewModelScope.launch {
+            runCatching { db.enableNetwork().await() }
             authRepo.ensureUserInitialized()
                 .onSuccess { outcome ->
                     if (outcome.isNewUser) {
@@ -579,8 +584,23 @@ class MainViewModel(
         }
     }
 
+    private fun <T> Flow<T>.retryTransientFirestore(label: String): Flow<T> =
+        this.retryWhen { cause, attempt ->
+            val root = unwrapFirestoreError(cause)
+            if (isRetryableFirestoreError(root) && attempt < 4L) {
+                val backoffMs = minOf(8_000L, 1_000L * (attempt + 1L))
+                Log.w(TAG, "Transient offline error observing $label (attempt ${attempt + 1}), retrying in ${backoffMs}ms", root)
+                runCatching { db.enableNetwork() }
+                delay(backoffMs)
+                true
+            } else {
+                false
+            }
+        }
+
     private fun <T> Flow<T>.toUiState(label: String): StateFlow<UiState<T>> =
-        this.map<T, UiState<T>> { UiState.Success(it) }
+        this.retryTransientFirestore(label)
+            .map<T, UiState<T>> { UiState.Success(it) }
             .catch { error ->
                 val root = unwrapFirestoreError(error)
                 Log.w(TAG, "Error observing $label", root)

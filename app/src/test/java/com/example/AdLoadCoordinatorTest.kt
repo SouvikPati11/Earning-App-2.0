@@ -46,15 +46,13 @@ class AdLoadCoordinatorTest {
             status = AdRuntimeStatus.FAILED,
             errorCode = "1002",
             errorMessage = "Ad was re-loaded too frequently",
-            lastPlacement = "home_banner",
-            rewardedPolicyBlocked = true
+            lastPlacement = "home_banner"
         )
         assertEquals("Failed: Ad was re-loaded too frequently (1002)", failed.pillText())
         val diagnostic = failed.diagnosticLine()
         assertNotNull(diagnostic)
         assertTrue(diagnostic!!.contains("Code 1002"))
         assertTrue(diagnostic.contains("Ad was re-loaded too frequently"))
-        assertTrue(diagnostic.contains("Rewarded cash policy OFF"))
         assertTrue(diagnostic.contains("Slot: home_banner"))
 
         val noFill = AdNetworkStatusSnapshot(
@@ -327,17 +325,17 @@ class AdLoadCoordinatorTest {
         assertTrue(failedReturnedWhenNoneReadyOrLoading is AdLoadState.Failed)
         assertEquals("Rate limited", (failedReturnedWhenNoneReadyOrLoading as AdLoadState.Failed).reason)
 
-        val policyBlocked = AdRewardedStateResolver.resolve(
+        val unavailable = AdRewardedStateResolver.resolve(
             candidateNetworks = emptyList(),
             statesByNetwork = emptyMap(),
-            policyBlockedMessage = "Policy OFF"
+            unavailableMessage = "No eligible ad network configured"
         )
-        assertTrue(policyBlocked is AdLoadState.Failed)
-        assertEquals("Policy OFF", (policyBlocked as AdLoadState.Failed).reason)
+        assertTrue(unavailable is AdLoadState.Failed)
+        assertEquals("No eligible ad network configured", (unavailable as AdLoadState.Failed).reason)
 
         assertEquals(
             AdLoadState.Idle,
-            AdRewardedStateResolver.resolve(emptyList(), emptyMap(), policyBlockedMessage = null)
+            AdRewardedStateResolver.resolve(emptyList(), emptyMap(), unavailableMessage = null)
         )
     }
 

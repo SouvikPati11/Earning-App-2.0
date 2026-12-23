@@ -774,7 +774,7 @@ data class AdMobSettingsPayload(
     val ludoInterstitialEnabled: Boolean = true,
     val appOpenEnabled: Boolean = false,
     val screenPlacements: Map<String, Boolean> = defaultScreenPlacements(),
-    val priorityOrder: List<String> = listOf("UNITY", "ADMOB", "META"),
+    val priorityOrder: List<String> = listOf("ADMOB", "UNITY", "META"),
     val fallbackEnabled: Boolean = true,
     val maxRetryAttempts: Int = 2,
     val retryBaseDelaySeconds: Long = 2L,
@@ -870,14 +870,20 @@ data class AdMobSettingsPayload(
         return parsed
     }
 
-    fun withGlobalAdMode(mode: GlobalAdMode): AdMobSettingsPayload = copy(
-        activeAdMode = mode.name,
-        bannerNetwork = mode.network.name,
-        interstitialNetwork = mode.network.name,
-        rewardedNetwork = mode.network.name,
-        admobTestMode = if (mode.network == AdNetworkType.ADMOB) mode.testMode else admobTestMode,
-        unityTestMode = if (mode.network == AdNetworkType.UNITY) mode.testMode else unityTestMode
-    )
+    fun withGlobalAdMode(mode: GlobalAdMode): AdMobSettingsPayload {
+        val reorderedPriority = (listOf(mode.network.name) + priorityOrder.map { it.trim().uppercase() })
+            .filter { it.isNotBlank() }
+            .distinct()
+        return copy(
+            activeAdMode = mode.name,
+            bannerNetwork = mode.network.name,
+            interstitialNetwork = mode.network.name,
+            rewardedNetwork = mode.network.name,
+            priorityOrder = reorderedPriority,
+            admobTestMode = if (mode.network == AdNetworkType.ADMOB) mode.testMode else admobTestMode,
+            unityTestMode = if (mode.network == AdNetworkType.UNITY) mode.testMode else unityTestMode
+        )
+    }
 
     fun placementConfigFor(placementKey: String): AdPlacementConfig {
         val cleanKey = normalizePlacementKey(placementKey)
@@ -948,12 +954,15 @@ data class AdMobSettingsPayload(
         }
 
         fun defaultPlacementConfigs(settings: AdMobSettingsPayload): Map<String, AdPlacementConfig> {
-            val primaryRewarded = settings.resolvedPriorityOrder().firstOrNull { settings.isNetworkEnabled(it) }?.name
-                ?: settings.rewardedNetwork.ifBlank { AdNetworkType.UNITY.name }
-            val primaryInterstitial = settings.resolvedPriorityOrder().firstOrNull { settings.isNetworkEnabled(it) }?.name
-                ?: settings.interstitialNetwork.ifBlank { AdNetworkType.ADMOB.name }
-            val primaryBanner = settings.resolvedPriorityOrder().firstOrNull { settings.isNetworkEnabled(it) }?.name
-                ?: settings.bannerNetwork.ifBlank { AdNetworkType.ADMOB.name }
+            val preferred = settings.effectiveNetwork()
+            val primaryEnabled = if (settings.isNetworkEnabled(preferred)) {
+                preferred.name
+            } else {
+                settings.resolvedPriorityOrder().firstOrNull { settings.isNetworkEnabled(it) }?.name
+            }
+            val primaryRewarded = primaryEnabled ?: settings.rewardedNetwork.ifBlank { AdNetworkType.ADMOB.name }
+            val primaryInterstitial = primaryEnabled ?: settings.interstitialNetwork.ifBlank { AdNetworkType.ADMOB.name }
+            val primaryBanner = primaryEnabled ?: settings.bannerNetwork.ifBlank { AdNetworkType.ADMOB.name }
             return linkedMapOf(
                 AdPlacementKeys.WATCH_AD to AdPlacementConfig(
                     key = AdPlacementKeys.WATCH_AD,

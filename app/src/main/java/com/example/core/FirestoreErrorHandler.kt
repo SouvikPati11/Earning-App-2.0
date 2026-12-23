@@ -32,6 +32,14 @@ fun unwrapFirestoreError(error: Throwable): Throwable {
     return firestoreError ?: error
 }
 
+fun isRetryableFirestoreError(error: Throwable): Boolean {
+    val root = generateSequence(error) { it.cause }
+        .filterIsInstance<FirebaseFirestoreException>()
+        .firstOrNull() ?: return false
+    return root.code == FirebaseFirestoreException.Code.UNAVAILABLE ||
+        root.code == FirebaseFirestoreException.Code.DEADLINE_EXCEEDED
+}
+
 fun handleFirestoreError(
     exception: Throwable,
     operationType: OperationType,
