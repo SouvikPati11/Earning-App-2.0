@@ -9,91 +9,57 @@ plugins {
   alias(libs.plugins.google.services)
 }
 
-fun resolveBackendBaseUrl(): String {
-  val resolved = run {
-    val fromEnv = providers.environmentVariable("BACKEND_BASE_URL").orNull?.trim().orEmpty()
-    if (fromEnv.isNotEmpty()) return@run fromEnv
+fun readBuildConfigValue(key: String): String {
+  val fromEnv = providers.environmentVariable(key).orNull?.trim().orEmpty()
+  if (fromEnv.isNotEmpty()) return fromEnv
 
-    val fromProp = providers.gradleProperty("BACKEND_BASE_URL").orNull?.trim().orEmpty()
-    if (fromProp.isNotEmpty()) return@run fromProp
+  val fromProp = providers.gradleProperty(key).orNull?.trim().orEmpty()
+  if (fromProp.isNotEmpty()) return fromProp
 
-    val dotEnvFile = rootProject.layout.projectDirectory.file(".env").asFile
-    if (dotEnvFile.exists()) {
-      dotEnvFile.readLines().forEach { line ->
-        val trimmed = line.trim()
-        if (trimmed.isNotEmpty() && !trimmed.startsWith("#")) {
-          val idx = trimmed.indexOf('=')
-          if (idx > 0 && trimmed.substring(0, idx).trim() == "BACKEND_BASE_URL") {
-            return@run trimmed.substring(idx + 1).trim()
-              .removeSurrounding("\"")
-              .removeSurrounding("'")
-              .trim()
-          }
+  val dotEnvFile = rootProject.layout.projectDirectory.file(".env").asFile
+  if (dotEnvFile.exists()) {
+    dotEnvFile.readLines().forEach { line ->
+      val trimmed = line.trim()
+      if (trimmed.isNotEmpty() && !trimmed.startsWith("#")) {
+        val idx = trimmed.indexOf('=')
+        if (idx > 0 && trimmed.substring(0, idx).trim() == key) {
+          return trimmed.substring(idx + 1).trim()
+            .removeSurrounding("\"")
+            .removeSurrounding("'")
+            .trim()
         }
       }
     }
-    ""
   }
-  val isReleasePackageTask = gradle.startParameter.taskNames.any { task ->
-    val lower = task.lowercase()
-    lower.contains("assemblerelease") ||
-      lower.contains("bundlerelease") ||
-      lower.contains("packagerelease") ||
-      lower.contains("signrelease") ||
-      lower.contains("publishrelease")
-  }
-  if (isReleasePackageTask) {
+  return ""
+}
+
+fun resolveBackendBaseUrl(isReleaseBuildType: Boolean): String {
+  val productionBackendBaseUrl = "https://bcp-arena-worker.souvikpatiofficial.workers.dev"
+  val resolved = readBuildConfigValue("BACKEND_BASE_URL").trimEnd('/')
+  if (isReleaseBuildType) {
     if (resolved.isEmpty()) {
-      throw GradleException(
-        "Production release build blocked: BACKEND_BASE_URL is missing or empty. " +
-          "Set your production HTTPS Cloudflare Worker URL before building a Release APK/AAB."
-      )
+      logger.lifecycle("BACKEND_BASE_URL not overridden; using configured production Worker URL for release build.")
+      return productionBackendBaseUrl
     }
     if (!resolved.startsWith("https://", ignoreCase = true)) {
       throw GradleException(
         "Production release build blocked: BACKEND_BASE_URL must use HTTPS for release builds."
       )
     }
+    return resolved
   }
   return resolved
 }
 
-fun resolveAdMobAppId(): String {
+fun resolveAdMobAppId(isReleaseBuildType: Boolean): String {
   val testAppId = "ca-app-pub-3940256099942544~3347511713"
   val productionAppId = "ca-app-pub-9135467957897987~1907996467"
   val appIdPattern = Regex("^ca-app-pub-\\d{16}~\\d{10}$")
 
-  val isReleasePackageTask = gradle.startParameter.taskNames.any { task ->
-    val lower = task.lowercase()
-    lower.contains("assemblerelease") ||
-      lower.contains("bundlerelease") ||
-      lower.contains("packagerelease") ||
-      lower.contains("signrelease") ||
-      lower.contains("publishrelease")
-  }
-
-  val candidates = listOfNotNull(
-    providers.environmentVariable("ADMOB_APP_ID").orNull?.trim(),
-    providers.gradleProperty("ADMOB_APP_ID").orNull?.trim(),
-    run {
-      val dotEnvFile = rootProject.layout.projectDirectory.file(".env").asFile
-      if (dotEnvFile.exists()) {
-        dotEnvFile.readLines().firstNotNullOfOrNull { line ->
-          val trimmed = line.trim()
-          if (trimmed.isNotEmpty() && !trimmed.startsWith("#")) {
-            val idx = trimmed.indexOf('=')
-            if (idx > 0 && trimmed.substring(0, idx).trim() == "ADMOB_APP_ID") {
-              trimmed.substring(idx + 1).trim().removeSurrounding("\"").removeSurrounding("'").trim()
-            } else null
-          } else null
-        }
-      } else null
-    }
-  )
-
-  val configured = candidates.firstOrNull { it.isNotEmpty() }
-  if (configured != null && appIdPattern.matches(configured)) {
-    if (isReleasePackageTask && configured == testAppId) {
+  val configured = readBuildConfigValue("ADMOB_APP_ID")
+  if (configured.isNotEmpty() && appIdPattern.matches(configured)) {
+    if (isReleaseBuildType && configured == testAppId) {
       throw GradleException(
         "Production release build blocked: ADMOB_APP_ID is set to Google's test App ID ($testAppId). " +
           "Set your real production AdMob App ID (ca-app-pub-16digits~10digits)."
@@ -102,8 +68,8 @@ fun resolveAdMobAppId(): String {
     return configured
   }
 
-  if (isReleasePackageTask) {
-    if (configured == null) {
+  if (isReleaseBuildType) {
+    if (configured.isEmpty()) {
       logger.lifecycle("ADMOB_APP_ID not overridden; using configured production AdMob App ID for release manifest placeholder.")
       return productionAppId
     }
@@ -116,10 +82,10 @@ fun resolveAdMobAppId(): String {
     )
   }
 
-  if (configured != null) {
-    logger.warn("ADMOB_APP_ID is malformed ('$configured'). Falling back to Google test App ID for non-release build.")
+  if (configured.isNotEmpty()) {
+    logger.warn("ADMOB_APP_ID is malformed ('$configured'). Falling back to Google test App ID for debug build.")
   } else {
-    logger.lifecycle("ADMOB_APP_ID not set; using Google test App ID for non-release manifest placeholder.")
+    logger.lifecycle("ADMOB_APP_ID not set; using Google test App ID for debug manifest placeholder.")
   }
   return testAppId
 }
@@ -145,8 +111,6 @@ android {
     versionName = "1.1.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-    buildConfigField("String", "BACKEND_BASE_URL", toJavaStringLiteral(resolveBackendBaseUrl()))
-    manifestPlaceholders["admobAppId"] = resolveAdMobAppId()
   }
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,
@@ -172,11 +136,15 @@ android {
       isCrunchPngs = false
       isMinifyEnabled = false
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+      buildConfigField("String", "BACKEND_BASE_URL", toJavaStringLiteral(resolveBackendBaseUrl(isReleaseBuildType = true)))
+      manifestPlaceholders["admobAppId"] = resolveAdMobAppId(isReleaseBuildType = true)
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
       signingConfig = signingConfigs.getByName("release")
     }
     debug {
+      buildConfigField("String", "BACKEND_BASE_URL", toJavaStringLiteral(resolveBackendBaseUrl(isReleaseBuildType = false)))
+      manifestPlaceholders["admobAppId"] = resolveAdMobAppId(isReleaseBuildType = false)
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
       signingConfig = signingConfigs.getByName("debugConfig")

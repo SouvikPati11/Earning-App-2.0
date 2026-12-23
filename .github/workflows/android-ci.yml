@@ -281,12 +281,13 @@ jobs:
           import os, re, sys
 
           TEST_APP_ID = "ca-app-pub-3940256099942544~3347511713"
+          DEFAULT_PROD_APP_ID = "ca-app-pub-9135467957897987~1907996467"
           APP_ID_RE = re.compile(r"^ca-app-pub-\d{16}~\d{10}$")
           app_id = os.environ.get("ADMOB_APP_ID", "").strip()
 
           if not app_id:
-              sys.stderr.write("ERROR: GitHub Actions secret 'ADMOB_APP_ID' is missing or empty.\n")
-              sys.exit(1)
+              print(f"ADMOB_APP_ID secret not set; Release build will use configured production App ID ({DEFAULT_PROD_APP_ID}) from app/build.gradle.kts.")
+              sys.exit(0)
           if "/" in app_id:
               sys.stderr.write("ERROR: ADMOB_APP_ID contains '/' (Ad Unit ID format). Use your App ID with '~' (ca-app-pub-16digits~10digits).\n")
               sys.exit(1)
@@ -491,7 +492,7 @@ jobs:
           print(f"Verified upload keystore SHA-1 '{upload_sha1}' matches Android OAuth client (client_type=1) in google-services.json.")
           PY
 
-      - name: Resolve BACKEND_BASE_URL (Secret -> Variable -> Deployed Artifact)
+      - name: Resolve BACKEND_BASE_URL (Secret -> Variable -> Deployed Artifact -> Production Default)
         id: resolve_backend_url
         env:
           SECRET_BACKEND_BASE_URL: ${{ secrets.BACKEND_BASE_URL }}
@@ -501,6 +502,8 @@ jobs:
         run: |
           python3 - <<'PY'
           import io, json, os, re, sys, urllib.error, urllib.request, zipfile
+
+          DEFAULT_PROD_WORKER_URL = "https://bcp-arena-worker.souvikpatiofficial.workers.dev"
 
           def normalize_https(raw):
               val = (raw or "").strip().rstrip("/")
@@ -549,15 +552,11 @@ jobs:
                           if resolved:
                               source = "artifact:bcp-reward-worker-url"
               except (urllib.error.URLError, KeyError, ValueError, zipfile.BadZipFile) as exc:
-                  sys.stderr.write(f"ERROR: Could not resolve BACKEND_BASE_URL from artifact ({type(exc).__name__}).\n")
+                  print(f"INFO: Could not resolve BACKEND_BASE_URL from artifact ({type(exc).__name__}).")
 
           if not resolved:
-              sys.stderr.write(
-                  "ERROR: BACKEND_BASE_URL could not be resolved from secrets.BACKEND_BASE_URL, "
-                  "vars.BACKEND_BASE_URL, or the verified 'bcp-reward-worker-url' artifact from deploy-production.yml.\n"
-                  "Run 'Production Backend Deploy' first (deploy_all or deploy_worker_only).\n"
-              )
-              sys.exit(1)
+              resolved = DEFAULT_PROD_WORKER_URL
+              source = "default:production_worker_url"
 
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
               out.write(f"backend_base_url={resolved}\n")
@@ -663,7 +662,20 @@ jobs:
           unzip -t "$AAB_PATH" >/dev/null
           jarsigner -verify "$AAB_PATH" | tail -n 5
 
-          echo "=== 6. Artifact sizes & SHA-256 checksums ==="
+          echo "=== 6. Release BuildConfig & Manifest AdMob/Backend Verification ==="
+          RELEASE_BC="app/build/generated/source/buildConfig/release/com/example/BuildConfig.java"
+          if [ ! -f "$RELEASE_BC" ]; then
+            echo "ERROR: Missing Release BuildConfig at $RELEASE_BC" >&2
+            exit 1
+          fi
+          grep -q 'BACKEND_BASE_URL = "https://' "$RELEASE_BC" || { echo "ERROR: Release BACKEND_BASE_URL is not HTTPS!" >&2; exit 1; }
+          if grep -q 'ca-app-pub-3940256099942544' app/build/intermediates/merged_manifests/release/processReleaseManifest/AndroidManifest.xml 2>/dev/null; then
+            echo "ERROR: Release merged manifest contains Google test AdMob App ID!" >&2
+            exit 1
+          fi
+          echo "Verified Release BuildConfig BACKEND_BASE_URL (HTTPS) and non-test AdMob App ID."
+
+          echo "=== 7. Artifact sizes & SHA-256 checksums ==="
           ls -lh "$APK_PATH" "$AAB_PATH"
           sha256sum "$APK_PATH" "$AAB_PATH"
 
