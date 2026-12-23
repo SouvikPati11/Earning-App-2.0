@@ -272,9 +272,7 @@ fun AuthenticatedAppScaffold(
     LaunchedEffect(adMobSettings, userProfile?.removeAdsUnlocked, unityS2sVerifiedOnServer, currentUserId) {
         val removeAds = userProfile?.removeAdsUnlocked == true
         activeAdsManager.setUnityS2sVerifiedOnServer(unityS2sVerifiedOnServer)
-        if (adMobSettings.adsEnabled) {
-            activeAdsManager.preloadConfiguredAds(adMobSettings, userRemoveAdsUnlocked = removeAds, userId = currentUserId)
-        }
+        activeAdsManager.preloadConfiguredAds(adMobSettings, userRemoveAdsUnlocked = removeAds, userId = currentUserId)
         appOpenAdManager?.preloadIfEligible(adMobSettings)
     }
 

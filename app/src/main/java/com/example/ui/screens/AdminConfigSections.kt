@@ -529,7 +529,6 @@ fun AdminAppAndCmsSection(
         var scratchEn by remember(appConfig) { mutableStateOf(appConfig.scratchEnabled) }
         var spinEn by remember(appConfig) { mutableStateOf(appConfig.spinEnabled) }
         var tasksEn by remember(appConfig) { mutableStateOf(appConfig.tasksEnabled) }
-        var adsEn by remember(appConfig) { mutableStateOf(appConfig.adsEnabled) }
         var withdrawalsEn by remember(appConfig) { mutableStateOf(appConfig.withdrawalsEnabled) }
         var ludoEn by remember(appConfig) { mutableStateOf(appConfig.ludoEnabled) }
         var referralsEn by remember(appConfig) { mutableStateOf(appConfig.referralsEnabled) }
@@ -583,7 +582,6 @@ fun AdminAppAndCmsSection(
                 Arena3dToggleRow("Scratch Card Enabled", scratchEn, { scratchEn = it }, icon = Icons.Filled.AutoAwesome)
                 Arena3dToggleRow("Spin Wheel Enabled", spinEn, { spinEn = it }, icon = Icons.Filled.Casino)
                 Arena3dToggleRow("Tasks Enabled", tasksEn, { tasksEn = it }, icon = Icons.Filled.TaskAlt)
-                Arena3dToggleRow("Rewarded Ads Enabled", adsEn, { adsEn = it }, icon = Icons.Filled.PlayCircle)
                 Arena3dToggleRow("Withdrawals Enabled", withdrawalsEn, { withdrawalsEn = it }, icon = Icons.Filled.Payments)
                 Arena3dToggleRow("Game / Ludo Contests Enabled", ludoEn, { ludoEn = it }, icon = Icons.Filled.SportsEsports, accentColor = GamePointsTeal)
                 Arena3dToggleRow("Referral Program Enabled", referralsEn, { referralsEn = it }, icon = Icons.Filled.CardGiftcard)
@@ -601,7 +599,7 @@ fun AdminAppAndCmsSection(
                             scratchEnabled = scratchEn,
                             spinEnabled = spinEn,
                             tasksEnabled = tasksEn,
-                            adsEnabled = adsEn,
+                            adsEnabled = true,
                             withdrawalsEnabled = withdrawalsEn,
                             ludoEnabled = ludoEn,
                             referralsEnabled = referralsEn

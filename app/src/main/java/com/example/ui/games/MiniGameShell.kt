@@ -33,6 +33,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -67,6 +68,7 @@ import com.example.ui.theme.EmeraldSkirt
 import com.example.ui.theme.GoldAccent
 import com.example.ui.theme.GoldDeepLight
 import com.example.ui.theme.GoldSkirt
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import java.util.Locale
 
@@ -258,15 +260,50 @@ fun GameCompletionRewardPopup(
     var statusNotice by remember(sessionId) { mutableStateOf<String?>(null) }
     var pendingVerifyClaimId by remember(sessionId) { mutableStateOf<String?>(null) }
     var pendingVerifyNetwork by remember(sessionId) { mutableStateOf(AdNetworkType.ADMOB) }
+    var pendingVerifyAttempt by remember(sessionId) { mutableIntStateOf(0) }
 
     val rewardBcp = rule.rewardBcp.coerceAtLeast(0L)
-    val adsReady = adsGloballyEnabled && adMobSettings.adsEnabled && unifiedAdsManager != null
+    val adsReady = adsGloballyEnabled && unifiedAdsManager != null
     val idleStateFlow = remember { MutableStateFlow<AdLoadState>(AdLoadState.Idle) }
     val adLoadState by (unifiedAdsManager?.rewardedState ?: idleStateFlow).collectAsState()
 
     LaunchedEffect(sessionId, adsReady, rule.rewardedAdEnabled, placementKey) {
         if (adsReady && rule.rewardedAdEnabled) {
             unifiedAdsManager?.loadRewardedAd(adMobSettings, placementTag = placementKey)
+        }
+    }
+    LaunchedEffect(pendingVerifyClaimId, pendingVerifyAttempt) {
+        val claimId = pendingVerifyClaimId
+        if (!claimId.isNullOrBlank() && claimedBcp == null && !isClaiming) {
+            val nextDelay = AdRewardFlowPolicy.pendingSsvRetryDelayMs(pendingVerifyAttempt)
+            if (nextDelay != null) {
+                delay(nextDelay)
+                if (pendingVerifyClaimId == claimId && claimedBcp == null && !isClaiming) {
+                    isClaiming = true
+                    onClaimReward(sessionId, claimId, pendingVerifyNetwork) { res ->
+                        isClaiming = false
+                        res.onSuccess { credited ->
+                            pendingVerifyClaimId = null
+                            pendingVerifyAttempt = 0
+                            claimedBcp = credited
+                            statusNotice = null
+                        }.onFailure { err ->
+                            if (err is EarningRepository.AdRewardVerificationPendingException) {
+                                statusNotice = err.message
+                                pendingVerifyAttempt += 1
+                            } else {
+                                pendingVerifyClaimId = null
+                                pendingVerifyAttempt = 0
+                                statusNotice = err.localizedMessage ?: "Verification failed. 0 BCP awarded."
+                            }
+                        }
+                    }
+                }
+            } else {
+                pendingVerifyClaimId = null
+                pendingVerifyAttempt = 0
+                statusNotice = "Verification is still pending from ${pendingVerifyNetwork.name}. Please retry shortly."
+            }
         }
     }
     DisposableEffect(sessionId) {
@@ -284,8 +321,7 @@ fun GameCompletionRewardPopup(
     val primaryText = when {
         isCredited || rewardBcp <= 0L -> if (playAgainLoading) "Loading Ad..." else "Play Again"
         !rule.rewardedAdEnabled -> if (isClaiming) "Verifying..." else "Get +$rewardBcp BCP"
-        isClaiming -> "Verifying Reward..."
-        pendingRetry -> "Check Verification (+$rewardBcp BCP)"
+        isClaiming || pendingRetry -> "Verifying Reward..."
         isShowingAd -> "Showing Ad..."
         else -> "Watch Ad (+$rewardBcp BCP)"
     }
@@ -324,9 +360,9 @@ fun GameCompletionRewardPopup(
         primaryButtonEnabled = when {
             isCredited || rewardBcp <= 0L -> !playAgainLoading
             !rule.rewardedAdEnabled -> !isClaiming
-            else -> !isClaiming && !isShowingAd && adsReady
+            else -> !isClaiming && !pendingRetry && !isShowingAd && adsReady
         },
-        primaryButtonLoading = isClaiming || isShowingAd || playAgainLoading,
+        primaryButtonLoading = isClaiming || pendingRetry || isShowingAd || playAgainLoading,
         primaryButtonColor = when {
             isCredited || rewardBcp <= 0L -> MaterialTheme.colorScheme.primary
             !rule.rewardedAdEnabled -> EmeraldPrimary
@@ -365,31 +401,7 @@ fun GameCompletionRewardPopup(
                             .onFailure { statusNotice = it.localizedMessage ?: "Failed to claim." }
                     }
                 }
-                pendingRetry -> {
-                    if (isClaiming || claimedBcp != null) return@RewardedAdClaimDialog
-                    val claimId = pendingVerifyClaimId ?: return@RewardedAdClaimDialog
-                    if (!backendConfigured) {
-                        statusNotice = AdRewardFlowPolicy.BACKEND_NOT_CONFIGURED_MESSAGE
-                        return@RewardedAdClaimDialog
-                    }
-                    isClaiming = true
-                    statusNotice = null
-                    onClaimReward(sessionId, claimId, pendingVerifyNetwork) { res ->
-                        isClaiming = false
-                        res.onSuccess { credited ->
-                            pendingVerifyClaimId = null
-                            claimedBcp = credited
-                            statusNotice = null
-                        }.onFailure { err ->
-                            if (err is EarningRepository.AdRewardVerificationPendingException) {
-                                statusNotice = err.message
-                            } else {
-                                pendingVerifyClaimId = null
-                                statusNotice = err.localizedMessage ?: "Verification failed. 0 BCP awarded."
-                            }
-                        }
-                    }
-                }
+                pendingRetry -> Unit
                 else -> {
                     if (isClaiming || isShowingAd || claimedBcp != null) return@RewardedAdClaimDialog
                     if (!backendConfigured) {
@@ -416,12 +428,14 @@ fun GameCompletionRewardPopup(
                                 isClaiming = false
                                 res.onSuccess { credited ->
                                     pendingVerifyClaimId = null
+                                    pendingVerifyAttempt = 0
                                     claimedBcp = credited
                                     statusNotice = null
                                 }.onFailure { err ->
                                     if (err is EarningRepository.AdRewardVerificationPendingException) {
                                         pendingVerifyClaimId = claimId
                                         pendingVerifyNetwork = network
+                                        pendingVerifyAttempt = 0
                                         statusNotice = err.message
                                     } else {
                                         statusNotice = err.localizedMessage ?: "Verification failed. 0 BCP awarded."

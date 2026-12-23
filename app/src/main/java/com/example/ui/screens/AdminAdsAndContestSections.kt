@@ -77,15 +77,12 @@ fun AdminAdsMediationSection(
     adCooldownConfig: AdCooldownConfigPayload,
     networkHealth: Map<AdNetworkType, String> = emptyMap(),
     networkStatus: Map<AdNetworkType, AdNetworkStatusSnapshot> = emptyMap(),
-    diagnostics: List<com.example.core.AdDiagnosticEntry> = emptyList(),
     unityS2sVerified: Boolean = false,
     metaSsvVerified: Boolean = false,
     inFlightActions: Set<String> = emptySet(),
     onSaveAdMob: (AdMobSettingsPayload) -> Unit,
     onSaveAdMobAppId: (String) -> Unit = {},
-    onSaveAdCooldown: (AdCooldownConfigPayload) -> Unit,
-    onClearDiagnostics: () -> Unit = {},
-    onDebugPreviewRewarded: ((AdNetworkType, (String) -> Unit) -> Unit)? = null
+    onSaveAdCooldown: (AdCooldownConfigPayload) -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         val savingCooldowns = "save_ad_cooldowns" in inFlightActions
@@ -95,14 +92,11 @@ fun AdminAdsMediationSection(
             adMobAppIdConfig = adMobAppIdConfig,
             networkHealth = networkHealth,
             networkStatus = networkStatus,
-            diagnostics = diagnostics,
             unityS2sVerified = unityS2sVerified,
             metaSsvVerified = metaSsvVerified,
             inFlightActions = inFlightActions,
             onSaveAdMob = onSaveAdMob,
-            onSaveAdMobAppId = onSaveAdMobAppId,
-            onClearDiagnostics = onClearDiagnostics,
-            onDebugPreviewRewarded = onDebugPreviewRewarded
+            onSaveAdMobAppId = onSaveAdMobAppId
         )
 
         // Tiered Ad Reward & Cooldown Config Card

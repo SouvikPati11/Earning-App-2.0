@@ -1310,22 +1310,10 @@ class AdminRepository(
             .filter { it in setOf("ADMOB", "UNITY", "META") }
             .distinct()
             .let { list ->
-                val missing = listOf("UNITY", "ADMOB", "META").filterNot { it in list }
+                val missing = listOf("ADMOB", "UNITY", "META").filterNot { it in list }
                 list + missing
             }
-        val topNetwork = cleanPriority.firstOrNull { key ->
-            when (key) {
-                "ADMOB" -> settings.admobEnabled
-                "UNITY" -> settings.unityEnabled
-                "META" -> settings.metaEnabled
-                else -> false
-            }
-        } ?: cleanPriority.firstOrNull() ?: "ADMOB"
-        val legacyMode = when (topNetwork) {
-            "UNITY" -> if (settings.unityTestMode) "UNITY_TEST" else "UNITY_REAL"
-            "ADMOB" -> if (settings.admobTestMode) "ADMOB_TEST" else "ADMOB_REAL"
-            else -> if (settings.admobTestMode) "ADMOB_TEST" else "ADMOB_REAL"
-        }
+        val legacyMode = "ADMOB_REAL"
 
         // Keep legacy v1.0.1 flags aligned with placement configs when explicitly managed
         val syncedHomeBanner = normalizedPlacements[AdPlacementKeys.HOME]?.enabled ?: settings.homeBannerEnabled
@@ -1371,11 +1359,16 @@ class AdminRepository(
         } else {
             settings.screenPlacements
         }
-        val effectiveRewardNet = normalizedPlacements[AdPlacementKeys.WATCH_AD]?.network ?: settings.rewardedNetwork.ifBlank { topNetwork }
-        val effectiveInterstitialNet = normalizedPlacements[AdPlacementKeys.TIC_TAC_TOE]?.network ?: settings.interstitialNetwork.ifBlank { topNetwork }
-        val effectiveBannerNet = normalizedPlacements[AdPlacementKeys.HOME]?.network ?: settings.bannerNetwork.ifBlank { topNetwork }
+        val effectiveRewardNet = normalizedPlacements[AdPlacementKeys.WATCH_AD]?.network ?: settings.rewardedNetwork.ifBlank { "ADMOB" }
+        val effectiveInterstitialNet = normalizedPlacements[AdPlacementKeys.TIC_TAC_TOE]?.network ?: settings.interstitialNetwork.ifBlank { "ADMOB" }
+        val effectiveBannerNet = normalizedPlacements[AdPlacementKeys.HOME]?.network ?: settings.bannerNetwork.ifBlank { "ADMOB" }
 
         val normalized = settings.copy(
+            adsEnabled = true,
+            admobEnabled = true,
+            admobTestMode = false,
+            unityTestMode = false,
+            metaTestMode = false,
             rewardedEnabled = syncedRewarded,
             interstitialEnabled = syncedInterstitial,
             ludoInterstitialEnabled = syncedLudoInterstitial,
@@ -1384,7 +1377,9 @@ class AdminRepository(
             homeBannerEnabled = syncedHomeBanner,
             earnBannerEnabled = syncedEarnBanner || syncedCheckinBanner,
             screenPlacements = syncedScreenPlacements,
-            placementConfigs = normalizedPlacements,
+            placementConfigs = normalizedPlacements.mapValues { (_, cfg) ->
+                if (cfg.category == "REWARD") cfg.copy(enabled = true) else cfg
+            },
             priorityOrder = cleanPriority,
             maxRetryAttempts = settings.maxRetryAttempts.coerceIn(0, 5),
             retryBaseDelaySeconds = settings.retryBaseDelaySeconds.coerceIn(1L, 30L),
@@ -1399,11 +1394,7 @@ class AdminRepository(
             metaPlacementNativeBanner = settings.metaPlacementNativeBanner.trim(),
             admobNativeUnitId = settings.admobNativeUnitId.trim()
         )
-        val res = saveSetting("admob", json.encodeToString(normalized), "Updated Ads networks & placement configuration")
-        if (res.isSuccess) {
-            pushScope.launch { syncAdsEnabledToAppConfig(normalized.adsEnabled) }
-        }
-        return res
+        return saveSetting("admob", json.encodeToString(normalized), "Updated Ads networks & placement configuration")
     }
 
     suspend fun saveAdMobAppIdConfig(rawAppId: String): Result<Unit> {
@@ -1440,51 +1431,7 @@ class AdminRepository(
         }
     }
 
-    private suspend fun syncAdsEnabledToAppConfig(adsEnabled: Boolean) {
-        val (adminUid, _) = try { requireAdminActor() } catch (_: Exception) { return }
-        runCatching {
-            val ref = db.collection("app_settings").document("app_config")
-            val snap = ref.get().await()
-            val raw = snap.getString("payloadJson")
-            val current = if (!raw.isNullOrBlank()) {
-                runCatching { json.decodeFromString<AppConfigPayload>(raw) }.getOrDefault(AppConfigPayload())
-            } else AppConfigPayload()
-            if (current.adsEnabled != adsEnabled) {
-                val updated = current.copy(adsEnabled = adsEnabled)
-                ref.set(
-                    mapOf(
-                        "settingKey" to "app_config",
-                        "payloadJson" to json.encodeToString(updated),
-                        "updatedBy" to adminUid,
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                ).await()
-            }
-        }
-    }
 
-    private suspend fun syncAdsEnabledToAdMobSettings(adsEnabled: Boolean) {
-        val (adminUid, _) = try { requireAdminActor() } catch (_: Exception) { return }
-        runCatching {
-            val ref = db.collection("app_settings").document("admob")
-            val snap = ref.get().await()
-            val raw = snap.getString("payloadJson")
-            val current = if (!raw.isNullOrBlank()) {
-                runCatching { json.decodeFromString<AdMobSettingsPayload>(raw) }.getOrDefault(AdMobSettingsPayload())
-            } else AdMobSettingsPayload()
-            if (current.adsEnabled != adsEnabled) {
-                val updated = current.copy(adsEnabled = adsEnabled)
-                ref.set(
-                    mapOf(
-                        "settingKey" to "admob",
-                        "payloadJson" to json.encodeToString(updated),
-                        "updatedBy" to adminUid,
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                ).await()
-            }
-        }
-    }
 
     suspend fun saveAdCooldownConfig(config: AdCooldownConfigPayload): Result<Unit> {
         AdCooldownPolicy.validateTiers(config.scratchTiers).onFailure { return Result.failure(it) }
@@ -1645,13 +1592,12 @@ class AdminRepository(
         return saveSetting("cms", json.encodeToString(config), "Updated User Panel Page & Content CMS")
     }
 
-    suspend fun saveAppConfig(config: AppConfigPayload): Result<Unit> {
-        val res = saveSetting("app_config", json.encodeToString(config), "Updated App Config (maintenance=${config.maintenanceMode}, theme=${config.accentThemePreset})")
-        if (res.isSuccess) {
-            pushScope.launch { syncAdsEnabledToAdMobSettings(config.adsEnabled) }
-        }
-        return res
-    }
+    suspend fun saveAppConfig(config: AppConfigPayload): Result<Unit> =
+        saveSetting(
+            "app_config",
+            json.encodeToString(config.copy(adsEnabled = true)),
+            "Updated App Config (maintenance=${config.maintenanceMode}, theme=${config.accentThemePreset})"
+        )
 
     private suspend fun saveSetting(key: String, payloadJson: String, auditReason: String): Result<Unit> {
         val (adminUid, adminEmail) = try { requireAdminActor() } catch (e: Exception) { return Result.failure(e) }

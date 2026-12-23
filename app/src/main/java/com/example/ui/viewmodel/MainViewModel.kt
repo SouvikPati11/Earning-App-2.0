@@ -729,7 +729,7 @@ class MainViewModel(
         adNetwork: AdNetworkType = AdNetworkType.ADMOB,
         onResult: (Result<DailyCheckinRecord>) -> Unit = {}
     ) = viewModelScope.launch {
-        if (!appConfig.value.checkinEnabled) {
+        if (verifiedAdClaimId.isNullOrBlank() && !appConfig.value.checkinEnabled) {
             val err = IllegalStateException("Daily check-in is temporarily disabled.")
             emitMessage(err.message!!)
             onResult(Result.failure(err))
@@ -798,7 +798,7 @@ class MainViewModel(
         onResult: (Result<ScratchSession>) -> Unit,
         adNetwork: AdNetworkType = AdNetworkType.ADMOB
     ) = viewModelScope.launch {
-        if (!appConfig.value.scratchEnabled) {
+        if (verifiedAdClaimId.isNullOrBlank() && !appConfig.value.scratchEnabled) {
             val err = IllegalStateException("Scratch Card is temporarily disabled.")
             emitMessage(err.message!!)
             onResult(Result.failure(err))
@@ -851,7 +851,7 @@ class MainViewModel(
         onResult: (Result<SpinSession>) -> Unit,
         adNetwork: AdNetworkType = AdNetworkType.ADMOB
     ) = viewModelScope.launch {
-        if (!appConfig.value.spinEnabled) {
+        if (verifiedAdClaimId.isNullOrBlank() && !appConfig.value.spinEnabled) {
             val err = IllegalStateException("Spin Wheel is temporarily disabled.")
             emitMessage(err.message!!)
             onResult(Result.failure(err))
@@ -904,7 +904,7 @@ class MainViewModel(
         onResult: (Result<Long>) -> Unit,
         adNetwork: AdNetworkType = AdNetworkType.ADMOB
     ) = viewModelScope.launch {
-        if (!appConfig.value.ludoEnabled) {
+        if (verifiedAdClaimId.isNullOrBlank() && !appConfig.value.ludoEnabled) {
             val err = IllegalStateException("Game section is currently disabled by Admin.")
             emitMessage(err.message!!)
             onResult(Result.failure(err))

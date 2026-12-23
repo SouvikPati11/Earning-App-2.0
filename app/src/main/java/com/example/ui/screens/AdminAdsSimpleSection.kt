@@ -22,7 +22,6 @@ import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.PlayCircle
-import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Tune
@@ -50,14 +49,9 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.BuildConfig
-import com.example.core.AdDiagnosticEntry
-import com.example.core.AdDiagnosticStage
 import com.example.core.AdMobConfigHelper
 import com.example.core.AdNetworkStatusSnapshot
 import com.example.core.AdRuntimeStatus
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 import com.example.data.model.AdFormatType
 import com.example.data.model.AdMobAppIdConfigPayload
 import com.example.data.model.AdMobAppIdValidator
@@ -125,25 +119,12 @@ internal fun AdminAdsNetworksAndPlacementsContent(
     adMobAppIdConfig: AdMobAppIdConfigPayload,
     networkHealth: Map<AdNetworkType, String>,
     networkStatus: Map<AdNetworkType, AdNetworkStatusSnapshot> = emptyMap(),
-    diagnostics: List<AdDiagnosticEntry> = emptyList(),
     unityS2sVerified: Boolean = false,
     metaSsvVerified: Boolean = false,
     inFlightActions: Set<String>,
     onSaveAdMob: (AdMobSettingsPayload) -> Unit,
-    onSaveAdMobAppId: (String) -> Unit,
-    onClearDiagnostics: () -> Unit = {},
-    onDebugPreviewRewarded: ((AdNetworkType, (String) -> Unit) -> Unit)? = null
+    onSaveAdMobAppId: (String) -> Unit
 ) {
-    var adsEnabled by remember(adMobSettings) { mutableStateOf(adMobSettings.adsEnabled) }
-
-    var unityEnabled by remember(adMobSettings) { mutableStateOf(adMobSettings.unityEnabled) }
-    var admobEnabled by remember(adMobSettings) { mutableStateOf(adMobSettings.admobEnabled) }
-    var metaEnabled by remember(adMobSettings) { mutableStateOf(adMobSettings.metaEnabled) }
-
-    var unityTestMode by remember(adMobSettings) { mutableStateOf(adMobSettings.unityTestMode) }
-    var admobTestMode by remember(adMobSettings) { mutableStateOf(adMobSettings.admobTestMode) }
-    var metaTestMode by remember(adMobSettings) { mutableStateOf(adMobSettings.metaTestMode) }
-
     var priorityOrder by remember(adMobSettings) { mutableStateOf(adMobSettings.resolvedPriorityOrder()) }
     var fallbackEnabled by remember(adMobSettings) { mutableStateOf(adMobSettings.fallbackEnabled) }
     var maxRetryAttempts by remember(adMobSettings) { mutableStateOf(adMobSettings.maxRetryAttempts.toString()) }
@@ -183,8 +164,6 @@ internal fun AdminAdsNetworksAndPlacementsContent(
     var expandedPlacementKey by remember { mutableStateOf<String?>(null) }
     var showNetworkDefaults by remember { mutableStateOf(false) }
     var showAdvanced by remember { mutableStateOf(false) }
-    var showDiagnostics by remember { mutableStateOf(BuildConfig.DEBUG) }
-    var debugPreviewResult by remember { mutableStateOf<Map<AdNetworkType, String>>(emptyMap()) }
 
     var admobAppIdInput by remember(adMobAppIdConfig.admobAppId) {
         mutableStateOf(adMobAppIdConfig.admobAppId)
@@ -208,8 +187,6 @@ internal fun AdminAdsNetworksAndPlacementsContent(
     }
 
     val draftSettings = remember(
-        adsEnabled, unityEnabled, admobEnabled, metaEnabled,
-        unityTestMode, admobTestMode, metaTestMode,
         priorityOrder, fallbackEnabled, unityGameId, unityBannerId,
         unityInterstitialId, unityRewardedId, rewardedUnit, bannerUnit,
         interstitialUnit, admobNativeUnit, appOpenUnit,
@@ -217,13 +194,11 @@ internal fun AdminAdsNetworksAndPlacementsContent(
         placementMap
     ) {
         adMobSettings.copy(
-            adsEnabled = adsEnabled,
-            unityEnabled = unityEnabled,
-            admobEnabled = admobEnabled,
-            metaEnabled = metaEnabled,
-            unityTestMode = unityTestMode,
-            admobTestMode = admobTestMode,
-            metaTestMode = metaTestMode,
+            adsEnabled = true,
+            admobEnabled = true,
+            unityTestMode = false,
+            admobTestMode = false,
+            metaTestMode = false,
             priorityOrder = priorityOrder.map { it.name },
             fallbackEnabled = fallbackEnabled,
             unityGameId = unityGameId.trim().ifBlank { "800500675" },
@@ -240,33 +215,27 @@ internal fun AdminAdsNetworksAndPlacementsContent(
             metaPlacementRewarded = metaRewardedId.trim(),
             metaPlacementNative = metaNativeId.trim(),
             metaPlacementNativeBanner = metaNativeBannerId.trim(),
-            placementConfigs = placementMap
+            placementConfigs = placementMap.mapValues { (_, cfg) ->
+                if (cfg.category == "REWARD") cfg.copy(enabled = true) else cfg
+            }
         )
     }
 
     val savingAdSettings = "save_admob" in inFlightActions
     val savingAppId = "save_admob_app_id" in inFlightActions
 
-    // Card 1: Ad Networks (All 3 independently ON/OFF)
+    // Card 1: Ad Networks Status (read-only; Google AdMob SSV stays active for verified rewards)
     Arena3dCard(accentColor = IndigoAccent, contentPadding = PaddingValues(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Arena3dIconBadge(icon = Icons.Filled.PlayCircle, accent = IndigoAccent, contentDescription = null)
             Spacer(Modifier.width(12.dp))
             SectionHeader(
                 title = "Ad Networks",
-                subtitle = "Enable any combination of networks together",
+                subtitle = "Google AdMob SSV is active for verified BCP & Diamond rewards",
                 modifier = Modifier.weight(1f)
             )
         }
         Spacer(Modifier.height(10.dp))
-        Arena3dToggleRow(
-            title = "Enable Ads Globally",
-            checked = adsEnabled,
-            onCheckedChange = { adsEnabled = it },
-            icon = Icons.Filled.PowerSettingsNew,
-            accentColor = IndigoAccent
-        )
-        Spacer(Modifier.height(8.dp))
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -274,7 +243,7 @@ internal fun AdminAdsNetworksAndPlacementsContent(
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             listOf(
-                Triple("AdMob SSV", true, EmeraldPrimary),
+                Triple("AdMob SSV: ON", true, EmeraldPrimary),
                 Triple(
                     if (unityS2sVerified) "Unity S2S: ON" else "Unity S2S: OFF",
                     unityS2sVerified,
@@ -293,7 +262,7 @@ internal fun AdminAdsNetworksAndPlacementsContent(
                     modifier = Modifier.weight(1f)
                 ) {
                     Text(
-                        text = if (label == "AdMob SSV") "AdMob SSV: ON" else label,
+                        text = label,
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.SemiBold,
                         color = color,
@@ -307,170 +276,27 @@ internal fun AdminAdsNetworksAndPlacementsContent(
         Spacer(Modifier.height(10.dp))
 
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            NetworkToggleCard(
-                network = AdNetworkType.UNITY,
-                enabled = unityEnabled,
-                testMode = unityTestMode,
-                health = networkHealth[AdNetworkType.UNITY] ?: "Idle",
-                snapshot = networkStatus[AdNetworkType.UNITY],
-                accent = EmeraldPrimary,
-                onEnabledChange = { unityEnabled = it },
-                onTestModeChange = { unityTestMode = it },
-                debugPreviewMessage = debugPreviewResult[AdNetworkType.UNITY],
-                onDebugPreview = onDebugPreviewRewarded?.let { preview ->
-                    {
-                        preview(AdNetworkType.UNITY) { msg ->
-                            debugPreviewResult = debugPreviewResult + (AdNetworkType.UNITY to msg)
-                        }
-                    }
-                }
-            )
-            NetworkToggleCard(
+            NetworkStatusCard(
                 network = AdNetworkType.ADMOB,
-                enabled = admobEnabled,
-                testMode = admobTestMode,
+                roleBadge = "Primary • SSV",
                 health = networkHealth[AdNetworkType.ADMOB] ?: "Idle",
                 snapshot = networkStatus[AdNetworkType.ADMOB],
-                accent = MaterialTheme.colorScheme.primary,
-                onEnabledChange = { admobEnabled = it },
-                onTestModeChange = { admobTestMode = it },
-                debugPreviewMessage = debugPreviewResult[AdNetworkType.ADMOB],
-                onDebugPreview = onDebugPreviewRewarded?.let { preview ->
-                    {
-                        preview(AdNetworkType.ADMOB) { msg ->
-                            debugPreviewResult = debugPreviewResult + (AdNetworkType.ADMOB to msg)
-                        }
-                    }
-                }
+                accent = MaterialTheme.colorScheme.primary
             )
-            NetworkToggleCard(
+            NetworkStatusCard(
+                network = AdNetworkType.UNITY,
+                roleBadge = if (unityS2sVerified) "S2S Ready" else "Banner / Game",
+                health = networkHealth[AdNetworkType.UNITY] ?: "Idle",
+                snapshot = networkStatus[AdNetworkType.UNITY],
+                accent = EmeraldPrimary
+            )
+            NetworkStatusCard(
                 network = AdNetworkType.META,
-                enabled = metaEnabled,
-                testMode = metaTestMode,
+                roleBadge = if (metaSsvVerified) "SSV Ready" else "Passive Only",
                 health = networkHealth[AdNetworkType.META] ?: "Idle",
                 snapshot = networkStatus[AdNetworkType.META],
-                accent = IndigoAccent,
-                onEnabledChange = { metaEnabled = it },
-                onTestModeChange = { metaTestMode = it },
-                debugPreviewMessage = debugPreviewResult[AdNetworkType.META],
-                onDebugPreview = onDebugPreviewRewarded?.let { preview ->
-                    {
-                        preview(AdNetworkType.META) { msg ->
-                            debugPreviewResult = debugPreviewResult + (AdNetworkType.META to msg)
-                        }
-                    }
-                }
+                accent = IndigoAccent
             )
-        }
-    }
-
-    // Collapsible Live Ad Diagnostics (non-PII runtime events)
-    Arena3dCard(accentColor = MaterialTheme.colorScheme.primary, contentPadding = PaddingValues(14.dp)) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .clickable { showDiagnostics = !showDiagnostics }
-                .padding(vertical = 6.dp, horizontal = 4.dp)
-                .testTag("admin_toggle_ad_diagnostics"),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Arena3dIconBadge(
-                icon = Icons.Filled.Shield,
-                accent = MaterialTheme.colorScheme.primary,
-                contentDescription = null,
-                size = 38.dp,
-                iconSize = 20.dp
-            )
-            Spacer(Modifier.width(10.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text("Live Ad Diagnostics", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                Text(
-                    if (diagnostics.isEmpty()) "No runtime ad events recorded yet"
-                    else "${diagnostics.size} recent SDK events (non-PII)",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            Icon(
-                imageVector = if (showDiagnostics) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
-                contentDescription = if (showDiagnostics) "Collapse diagnostics" else "Expand diagnostics"
-            )
-        }
-
-        AnimatedVisibility(visible = showDiagnostics) {
-            val timeFmt = remember { SimpleDateFormat("HH:mm:ss", Locale.US) }
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 10.dp)) {
-                if (diagnostics.isNotEmpty()) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End
-                    ) {
-                        Arena3dCompactButton(
-                            text = "Clear Log",
-                            onClick = onClearDiagnostics,
-                            containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                            contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.testTag("admin_clear_ad_diagnostics_button")
-                        )
-                    }
-                    diagnostics.take(25).forEach { entry ->
-                        val stageColor = when (entry.stage) {
-                            AdDiagnosticStage.LOADED, AdDiagnosticStage.REWARD, AdDiagnosticStage.SHOWING -> EmeraldPrimary
-                            AdDiagnosticStage.FAILED -> CoralDanger
-                            AdDiagnosticStage.NO_FILL, AdDiagnosticStage.COOLDOWN, AdDiagnosticStage.POLICY -> GoldAccent
-                            else -> MaterialTheme.colorScheme.primary
-                        }
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.38f),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    StatusPill(
-                                        text = entry.stage.label,
-                                        containerColor = stageColor.copy(alpha = 0.16f),
-                                        contentColor = stageColor
-                                    )
-                                    Text(
-                                        text = shortNetworkName(entry.network),
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                    Spacer(Modifier.weight(1f))
-                                    Text(
-                                        text = timeFmt.format(Date(entry.timestampMs)),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                                Spacer(Modifier.height(2.dp))
-                                Text(
-                                    text = entry.summary().ifBlank { "-" },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                    }
-                } else {
-                    Text(
-                        text = if (BuildConfig.DEBUG) {
-                            "Tap Test Ad on any enabled network above to verify live SDK initialization, request, and response callbacks (0 wallet credits)."
-                        } else {
-                            "SDK init, request, load, no-fill, failure, and policy events will appear here."
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
         }
     }
 
@@ -792,20 +618,18 @@ internal fun AdminAdsNetworksAndPlacementsContent(
         enabled = !savingAdSettings,
         isLoading = savingAdSettings,
         onClick = {
-            val primaryEnabledNetwork = priorityOrder.firstOrNull { net ->
-                when (net) {
-                    AdNetworkType.UNITY -> unityEnabled
-                    AdNetworkType.ADMOB -> admobEnabled
-                    AdNetworkType.META -> metaEnabled
-                }
-            } ?: adMobSettings.effectiveNetwork()
-            val syncedMode = when (primaryEnabledNetwork) {
-                AdNetworkType.UNITY -> if (unityTestMode) GlobalAdMode.UNITY_TEST else GlobalAdMode.UNITY_REAL
-                AdNetworkType.ADMOB -> if (admobTestMode) GlobalAdMode.ADMOB_TEST else GlobalAdMode.ADMOB_REAL
-                AdNetworkType.META -> if (admobTestMode) GlobalAdMode.ADMOB_TEST else GlobalAdMode.ADMOB_REAL
+            val normalizedPriority = (listOf("ADMOB") + priorityOrder.map { it.name }).distinct()
+            val normalizedPlacements = placementMap.mapValues { (_, cfg) ->
+                if (cfg.category == "REWARD") cfg.copy(enabled = true) else cfg
             }
             onSaveAdMob(
-                draftSettings.withGlobalAdMode(syncedMode).copy(
+                draftSettings.withGlobalAdMode(GlobalAdMode.ADMOB_REAL).copy(
+                    adsEnabled = true,
+                    admobEnabled = true,
+                    admobTestMode = false,
+                    unityTestMode = false,
+                    metaTestMode = false,
+                    priorityOrder = normalizedPriority,
                     rewardBcpPerAd = (adRewardBcp.toLongOrNull() ?: adMobSettings.rewardBcpPerAd).coerceIn(1L, 500L),
                     dailyAdLimit = (adLimit.toLongOrNull() ?: adMobSettings.dailyAdLimit).coerceAtLeast(1L),
                     perUserTotalAdLimit = (adTotalLimit.toLongOrNull() ?: adMobSettings.perUserTotalAdLimit).coerceAtLeast(0L),
@@ -814,7 +638,7 @@ internal fun AdminAdsNetworksAndPlacementsContent(
                     interstitialCooldownSeconds = (interstitialCooldownSec.toLongOrNull() ?: adMobSettings.interstitialCooldownSeconds).coerceIn(0L, 600L),
                     appOpenCooldownSeconds = (appOpenCooldownSec.toLongOrNull() ?: adMobSettings.appOpenCooldownSeconds).coerceIn(30L, 3600L),
                     appOpenDailyLimit = (appOpenDailyLimit.toLongOrNull() ?: adMobSettings.appOpenDailyLimit).coerceIn(0L, 20L),
-                    placementConfigs = placementMap
+                    placementConfigs = normalizedPlacements
                 )
             )
         },
@@ -829,20 +653,14 @@ internal fun AdminAdsNetworksAndPlacementsContent(
 }
 
 @Composable
-private fun NetworkToggleCard(
+private fun NetworkStatusCard(
     network: AdNetworkType,
-    enabled: Boolean,
-    testMode: Boolean,
+    roleBadge: String,
     health: String,
     snapshot: AdNetworkStatusSnapshot? = null,
-    accent: Color,
-    onEnabledChange: (Boolean) -> Unit,
-    onTestModeChange: (Boolean) -> Unit,
-    debugPreviewMessage: String? = null,
-    onDebugPreview: (() -> Unit)? = null
+    accent: Color
 ) {
     val effectiveStatus = when {
-        !enabled -> AdRuntimeStatus.DISABLED
         snapshot != null -> snapshot.status
         else -> when {
             health.contains("Fail", ignoreCase = true) || health.contains("Error", ignoreCase = true) -> AdRuntimeStatus.FAILED
@@ -855,120 +673,53 @@ private fun NetworkToggleCard(
             else -> AdRuntimeStatus.IDLE
         }
     }
-    val pillLabel = when {
-        !enabled -> AdRuntimeStatus.DISABLED.label
-        snapshot != null -> snapshot.pillText()
-        else -> health
-    }
+    val pillLabel = snapshot?.pillText() ?: health
     val pillColor = when (effectiveStatus) {
-        AdRuntimeStatus.DISABLED -> MaterialTheme.colorScheme.onSurfaceVariant
-        AdRuntimeStatus.IDLE -> MaterialTheme.colorScheme.onSurfaceVariant
+        AdRuntimeStatus.DISABLED, AdRuntimeStatus.IDLE -> MaterialTheme.colorScheme.onSurfaceVariant
         AdRuntimeStatus.INITIALIZING -> accent
-        AdRuntimeStatus.READY -> EmeraldPrimary
-        AdRuntimeStatus.LOADING -> GoldAccent
-        AdRuntimeStatus.LOADED -> EmeraldPrimary
+        AdRuntimeStatus.READY, AdRuntimeStatus.LOADED -> EmeraldPrimary
+        AdRuntimeStatus.LOADING, AdRuntimeStatus.NO_FILL -> GoldAccent
         AdRuntimeStatus.SHOWING -> IndigoAccent
-        AdRuntimeStatus.NO_FILL -> GoldAccent
         AdRuntimeStatus.FAILED -> CoralDanger
     }
-    val diagnostic = if (enabled) snapshot?.diagnosticLine() else null
+    val diagnostic = snapshot?.diagnosticLine()
 
     Surface(
         shape = RoundedCornerShape(14.dp),
-        color = if (enabled) accent.copy(alpha = 0.08f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
-        border = BorderStroke(1.dp, if (enabled) accent.copy(alpha = 0.3f) else MaterialTheme.colorScheme.outlineVariant),
+        color = accent.copy(alpha = 0.08f),
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.3f)),
         modifier = Modifier
             .fillMaxWidth()
             .testTag("admin_network_card_${network.name.lowercase()}")
     ) {
-        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Text(network.label, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                        if (enabled && BuildConfig.DEBUG) {
-                            StatusPill(
-                                text = "DEBUG TEST",
-                                containerColor = GoldAccent.copy(alpha = 0.16f),
-                                contentColor = GoldAccent
-                            )
-                        }
-                    }
-                    Spacer(Modifier.height(4.dp))
-                    StatusPill(
-                        text = pillLabel,
-                        containerColor = pillColor.copy(alpha = 0.14f),
-                        contentColor = pillColor
-                    )
-                    if (!diagnostic.isNullOrBlank()) {
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = diagnostic,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (effectiveStatus == AdRuntimeStatus.FAILED) CoralDanger else MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-                Switch(
-                    checked = enabled,
-                    onCheckedChange = onEnabledChange,
-                    modifier = Modifier.testTag("admin_network_switch_${network.name.lowercase()}")
+                Text(network.label, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                StatusPill(
+                    text = roleBadge,
+                    containerColor = accent.copy(alpha = 0.14f),
+                    contentColor = accent
                 )
             }
-            AnimatedVisibility(visible = enabled) {
-                Column {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            text = "Test Mode",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Switch(
-                            checked = testMode,
-                            onCheckedChange = onTestModeChange,
-                            modifier = Modifier.testTag("admin_network_test_${network.name.lowercase()}")
-                        )
-                    }
-                    if (BuildConfig.DEBUG && onDebugPreview != null) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Arena3dCompactButton(
-                                text = "Test Ad",
-                                onClick = onDebugPreview,
-                                containerColor = accent,
-                                contentColor = MaterialTheme.colorScheme.onPrimary,
-                                modifier = Modifier.testTag("admin_network_preview_${network.name.lowercase()}")
-                            )
-                            Text(
-                                text = debugPreviewMessage ?: "Debug SDK check (no wallet credit)",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                    }
-                }
+            Spacer(Modifier.height(4.dp))
+            StatusPill(
+                text = pillLabel,
+                containerColor = pillColor.copy(alpha = 0.14f),
+                contentColor = pillColor
+            )
+            if (!diagnostic.isNullOrBlank()) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = diagnostic,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (effectiveStatus == AdRuntimeStatus.FAILED) CoralDanger else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
     }
@@ -1066,11 +817,19 @@ private fun PlacementConfigRow(
                     }
                 }
                 Spacer(Modifier.width(6.dp))
-                Switch(
-                    checked = config.enabled,
-                    onCheckedChange = { onUpdate(config.copy(enabled = it)) },
-                    modifier = Modifier.testTag("admin_placement_switch_${config.key}")
-                )
+                if (isCashReward) {
+                    StatusPill(
+                        text = "ACTIVE",
+                        containerColor = EmeraldPrimary.copy(alpha = 0.14f),
+                        contentColor = EmeraldPrimary
+                    )
+                } else {
+                    Switch(
+                        checked = config.enabled,
+                        onCheckedChange = { onUpdate(config.copy(enabled = it)) },
+                        modifier = Modifier.testTag("admin_placement_switch_${config.key}")
+                    )
+                }
             }
 
             AnimatedVisibility(visible = expanded) {
@@ -1203,9 +962,8 @@ private fun PlacementConfigRow(
                         }
                     } else if (resolution.candidates.isNotEmpty()) {
                         val route = resolution.candidates.joinToString(" → ") { shortNetworkName(it.network) }
-                        val routeSuffix = if (resolution.candidates.any { it.useTestMode }) " (Test Mode)" else ""
                         Text(
-                            text = "Active route: $route$routeSuffix",
+                            text = "Active route: $route",
                             style = MaterialTheme.typography.labelSmall,
                             color = EmeraldPrimary,
                             fontWeight = FontWeight.Medium

@@ -73,6 +73,7 @@ import com.example.ui.components.Arena3dSecondaryButton
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.RewardedAdClaimDialog
 import com.example.ui.components.SectionHeader
+import kotlinx.coroutines.delay
 import com.example.ui.components.StatusPill
 import com.example.ui.components.Tactile3dButton
 import com.example.ui.theme.BrandBlueSkirt
@@ -621,12 +622,48 @@ fun QuizGameScreen(
         var notice by remember(st.attemptId) { mutableStateOf<String?>(null) }
         var pendingVerifyClaimId by remember(st.attemptId) { mutableStateOf<String?>(null) }
         var pendingVerifyNetwork by remember(st.attemptId) { mutableStateOf(AdNetworkType.ADMOB) }
+        var pendingVerifyAttempt by remember(st.attemptId) { mutableIntStateOf(0) }
         val rewardBcp = rule.rewardBcp.coerceAtLeast(0L)
         val correctOptionText = st.question.options.getOrNull(st.question.correctIndex).orEmpty()
 
         LaunchedEffect(st.attemptId, adsReady, rule.rewardedAdEnabled) {
             if (adsReady && rule.rewardedAdEnabled) {
                 unifiedAdsManager?.loadRewardedAd(adMobSettings, placementTag = "quiz")
+            }
+        }
+        LaunchedEffect(pendingVerifyClaimId, pendingVerifyAttempt) {
+            val claimId = pendingVerifyClaimId
+            if (!claimId.isNullOrBlank() && claimedBcp == null && !isClaiming) {
+                val nextDelay = AdRewardFlowPolicy.pendingSsvRetryDelayMs(pendingVerifyAttempt)
+                if (nextDelay != null) {
+                    delay(nextDelay)
+                    if (pendingVerifyClaimId == claimId && claimedBcp == null && !isClaiming) {
+                        isClaiming = true
+                        onClaimQuestionReward(st.question.id, st.attemptId, st.isCorrect, claimId, pendingVerifyNetwork) { res ->
+                            isClaiming = false
+                            res.onSuccess { credited ->
+                                pendingVerifyClaimId = null
+                                pendingVerifyAttempt = 0
+                                claimedBcp = credited
+                                totalClaimedBcp += credited.toInt()
+                                notice = null
+                            }.onFailure { err ->
+                                if (err is EarningRepository.AdRewardVerificationPendingException) {
+                                    notice = err.message
+                                    pendingVerifyAttempt += 1
+                                } else {
+                                    pendingVerifyClaimId = null
+                                    pendingVerifyAttempt = 0
+                                    notice = err.localizedMessage ?: "Could not verify reward."
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    pendingVerifyClaimId = null
+                    pendingVerifyAttempt = 0
+                    notice = "Verification is still pending from ${pendingVerifyNetwork.name}. Please retry shortly."
+                }
             }
         }
         DisposableEffect(st.attemptId) {
@@ -648,8 +685,7 @@ fun QuizGameScreen(
         val primaryText = when {
             isCredited || rewardBcp <= 0L -> if (currentIndex + 1 < activeQuestions.size) "Next Question" else "Finish Quiz"
             !rule.rewardedAdEnabled -> if (isClaiming) "Verifying..." else "Get +$rewardBcp BCP"
-            isClaiming -> "Verifying Reward..."
-            pendingRetry -> "Check Verification (+$rewardBcp BCP)"
+            isClaiming || pendingRetry -> "Verifying Reward..."
             isShowingAd -> "Showing Ad..."
             else -> "Watch Ad (+$rewardBcp BCP)"
         }
@@ -690,9 +726,9 @@ fun QuizGameScreen(
             primaryButtonEnabled = when {
                 isCredited || rewardBcp <= 0L -> true
                 !rule.rewardedAdEnabled -> !isClaiming
-                else -> !isClaiming && !isShowingAd && adsReady
+                else -> !isClaiming && !pendingRetry && !isShowingAd && adsReady
             },
-            primaryButtonLoading = isClaiming || isShowingAd,
+            primaryButtonLoading = isClaiming || pendingRetry || isShowingAd,
             primaryButtonColor = when {
                 isCredited || rewardBcp <= 0L -> MaterialTheme.colorScheme.primary
                 !rule.rewardedAdEnabled -> EmeraldPrimary
@@ -733,32 +769,7 @@ fun QuizGameScreen(
                             }.onFailure { notice = it.localizedMessage ?: "Failed to claim." }
                         }
                     }
-                    pendingRetry -> {
-                        if (isClaiming || claimedBcp != null) return@RewardedAdClaimDialog
-                        val claimId = pendingVerifyClaimId ?: return@RewardedAdClaimDialog
-                        if (!backendConfigured) {
-                            notice = AdRewardFlowPolicy.BACKEND_NOT_CONFIGURED_MESSAGE
-                            return@RewardedAdClaimDialog
-                        }
-                        isClaiming = true
-                        notice = null
-                        onClaimQuestionReward(st.question.id, st.attemptId, st.isCorrect, claimId, pendingVerifyNetwork) { res ->
-                            isClaiming = false
-                            res.onSuccess { credited ->
-                                pendingVerifyClaimId = null
-                                claimedBcp = credited
-                                totalClaimedBcp += credited.toInt()
-                                notice = null
-                            }.onFailure { err ->
-                                if (err is EarningRepository.AdRewardVerificationPendingException) {
-                                    notice = err.message
-                                } else {
-                                    pendingVerifyClaimId = null
-                                    notice = err.localizedMessage ?: "Could not verify reward."
-                                }
-                            }
-                        }
-                    }
+                    pendingRetry -> Unit
                     else -> {
                         if (isClaiming || isShowingAd || claimedBcp != null) return@RewardedAdClaimDialog
                         if (!backendConfigured) {
@@ -785,6 +796,7 @@ fun QuizGameScreen(
                                     isClaiming = false
                                     res.onSuccess { credited ->
                                         pendingVerifyClaimId = null
+                                        pendingVerifyAttempt = 0
                                         claimedBcp = credited
                                         totalClaimedBcp += credited.toInt()
                                         notice = null
@@ -792,6 +804,7 @@ fun QuizGameScreen(
                                         if (err is EarningRepository.AdRewardVerificationPendingException) {
                                             pendingVerifyClaimId = claimId
                                             pendingVerifyNetwork = network
+                                            pendingVerifyAttempt = 0
                                             notice = err.message
                                         } else {
                                             notice = err.localizedMessage ?: "Could not verify reward."

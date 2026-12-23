@@ -892,6 +892,7 @@ private fun ScratchCardModule(
     var popupNotice by remember { mutableStateOf<String?>(null) }
     var pendingVerifyClaimId by remember { mutableStateOf<String?>(null) }
     var pendingVerifyNetwork by remember { mutableStateOf(AdNetworkType.ADMOB) }
+    var pendingVerifyAttempt by remember { mutableIntStateOf(0) }
     val claimedRoundIds = remember { mutableStateListOf<String>() }
 
     LaunchedEffect(adState) {
@@ -910,12 +911,50 @@ private fun ScratchCardModule(
         }
     }
 
+    LaunchedEffect(pendingVerifyClaimId, pendingVerifyAttempt) {
+        val roundId = pendingRoundId
+        val claimId = pendingVerifyClaimId
+        if (!claimId.isNullOrBlank() && roundId != null && roundId !in claimedRoundIds && !claimStarted) {
+            val nextDelay = AdRewardFlowPolicy.pendingSsvRetryDelayMs(pendingVerifyAttempt)
+            if (nextDelay != null) {
+                delay(nextDelay)
+                if (pendingVerifyClaimId == claimId && pendingRoundId == roundId && roundId !in claimedRoundIds && !claimStarted) {
+                    claimStarted = true
+                    onRetryPendingScratch(roundId, pendingRewardBcp, claimId, pendingVerifyNetwork) { res ->
+                        claimStarted = false
+                        res.onSuccess { session ->
+                            claimedRoundIds.add(roundId)
+                            pendingVerifyClaimId = null
+                            pendingVerifyAttempt = 0
+                            revealedSession = session
+                            popupNotice = null
+                        }.onFailure { err ->
+                            if (err is EarningRepository.AdRewardVerificationPendingException) {
+                                popupNotice = err.message
+                                pendingVerifyAttempt += 1
+                            } else {
+                                pendingVerifyClaimId = null
+                                pendingVerifyAttempt = 0
+                                popupNotice = err.localizedMessage ?: "Verification failed."
+                            }
+                        }
+                    }
+                }
+            } else {
+                pendingVerifyClaimId = null
+                pendingVerifyAttempt = 0
+                popupNotice = "Verification is still pending from ${pendingVerifyNetwork.name}. Please retry shortly."
+            }
+        }
+    }
+
     val resetCardForNext: () -> Unit = {
         revealedSession = null
         foilScratchedEnough = false
         claimStarted = false
         pendingRoundId = null
         pendingVerifyClaimId = null
+        pendingVerifyAttempt = 0
         showWinPopup = false
         popupNotice = null
         completedStrokes.clear()
@@ -958,13 +997,16 @@ private fun ScratchCardModule(
                 res.onSuccess { session ->
                     claimedRoundIds.add(roundId)
                     pendingVerifyClaimId = null
+                    pendingVerifyAttempt = 0
                     revealedSession = session
                     popupNotice = null
                 }.onFailure { err ->
                     if (err is EarningRepository.AdRewardVerificationPendingException) {
                         popupNotice = err.message
+                        pendingVerifyAttempt = 0
                     } else {
                         pendingVerifyClaimId = null
+                        pendingVerifyAttempt = 0
                         popupNotice = err.localizedMessage ?: "Verification failed."
                     }
                 }
@@ -985,6 +1027,7 @@ private fun ScratchCardModule(
                             if (err is EarningRepository.AdRewardVerificationPendingException) {
                                 // Flag pending state; parent map supplies the exact original adClaimId on retry
                                 pendingVerifyClaimId = roundId
+                                pendingVerifyAttempt = 0
                                 pendingVerifyNetwork = AdNetworkType.entries.firstOrNull { it.name == err.adNetwork } ?: AdNetworkType.ADMOB
                             }
                         }
@@ -1296,15 +1339,14 @@ private fun ScratchCardModule(
             accentColor = if (alreadyClaimed) EmeraldPrimary else GoldDeepLight,
             primaryButtonText = when {
                 alreadyClaimed -> "Next Scratch Card"
-                isInFlight || claimStarted -> "Verifying Reward..."
-                pendingRetry -> "Check Verification (+$pendingRewardBcp BCP)"
+                isInFlight || claimStarted || pendingRetry -> "Verifying Reward..."
                 adState is AdLoadState.Loading -> "Loading Ad..."
                 adState is AdLoadState.Failed -> "Retry Ad (+$pendingRewardBcp BCP)"
                 else -> "Watch Ad (+$pendingRewardBcp BCP)"
             },
             primaryButtonTag = if (alreadyClaimed) "scratch_popup_next_button" else "scratch_popup_watch_ad_button",
-            primaryButtonEnabled = if (alreadyClaimed) true else (!isInFlight && !claimStarted),
-            primaryButtonLoading = !alreadyClaimed && (isInFlight || claimStarted),
+            primaryButtonEnabled = if (alreadyClaimed) true else (!isInFlight && !claimStarted && !pendingRetry),
+            primaryButtonLoading = !alreadyClaimed && (isInFlight || claimStarted || pendingRetry),
             primaryButtonColor = if (alreadyClaimed) EmeraldPrimary else GoldDeepLight,
             primaryButtonSkirt = if (alreadyClaimed) EmeraldSkirt else GoldSkirt,
             primaryButtonIcon = if (alreadyClaimed) Icons.Filled.CheckCircle else Icons.Filled.OndemandVideo,
@@ -1388,6 +1430,7 @@ private fun SpinWheelModule(
     var popupNotice by remember { mutableStateOf<String?>(null) }
     var pendingVerifyClaimId by remember { mutableStateOf<String?>(null) }
     var pendingVerifyNetwork by remember { mutableStateOf(AdNetworkType.ADMOB) }
+    var pendingVerifyAttempt by remember { mutableIntStateOf(0) }
     var claimStarted by remember { mutableStateOf(false) }
     val claimedRoundIds = remember { mutableStateListOf<String>() }
     var lastResult by remember { mutableStateOf<SpinSession?>(null) }
@@ -1409,6 +1452,44 @@ private fun SpinWheelModule(
         }
     }
 
+    LaunchedEffect(pendingVerifyClaimId, pendingVerifyAttempt) {
+        val roundId = pendingRoundId
+        val claimId = pendingVerifyClaimId
+        val idx = pendingSpinSegmentIdx
+        if (!claimId.isNullOrBlank() && roundId != null && roundId !in claimedRoundIds && idx in segments.indices && !claimStarted) {
+            val nextDelay = AdRewardFlowPolicy.pendingSsvRetryDelayMs(pendingVerifyAttempt)
+            if (nextDelay != null) {
+                delay(nextDelay)
+                if (pendingVerifyClaimId == claimId && pendingRoundId == roundId && roundId !in claimedRoundIds && !claimStarted) {
+                    claimStarted = true
+                    onRetryPendingSpin(idx, roundId, pendingWonBcp, claimId, pendingVerifyNetwork) { res ->
+                        claimStarted = false
+                        res.onSuccess { session ->
+                            claimedRoundIds.add(roundId)
+                            pendingVerifyClaimId = null
+                            pendingVerifyAttempt = 0
+                            lastResult = session
+                            popupNotice = null
+                        }.onFailure { err ->
+                            if (err is EarningRepository.AdRewardVerificationPendingException) {
+                                popupNotice = err.message
+                                pendingVerifyAttempt += 1
+                            } else {
+                                pendingVerifyClaimId = null
+                                pendingVerifyAttempt = 0
+                                popupNotice = err.localizedMessage ?: "Verification failed."
+                            }
+                        }
+                    }
+                }
+            } else {
+                pendingVerifyClaimId = null
+                pendingVerifyAttempt = 0
+                popupNotice = "Verification is still pending from ${pendingVerifyNetwork.name}. Please retry shortly."
+            }
+        }
+    }
+
     val startClaimForCurrentSpin: () -> Unit = {
         val roundId = pendingRoundId
         val idx = pendingSpinSegmentIdx
@@ -1421,13 +1502,16 @@ private fun SpinWheelModule(
                 res.onSuccess { session ->
                     claimedRoundIds.add(roundId)
                     pendingVerifyClaimId = null
+                    pendingVerifyAttempt = 0
                     lastResult = session
                     popupNotice = null
                 }.onFailure { err ->
                     if (err is EarningRepository.AdRewardVerificationPendingException) {
                         popupNotice = err.message
+                        pendingVerifyAttempt = 0
                     } else {
                         pendingVerifyClaimId = null
+                        pendingVerifyAttempt = 0
                         popupNotice = err.localizedMessage ?: "Verification failed."
                     }
                 }
@@ -1448,6 +1532,7 @@ private fun SpinWheelModule(
                             if (err is EarningRepository.AdRewardVerificationPendingException) {
                                 // Flag pending state; parent map supplies the exact original adClaimId on retry
                                 pendingVerifyClaimId = roundId
+                                pendingVerifyAttempt = 0
                                 pendingVerifyNetwork = AdNetworkType.entries.firstOrNull { it.name == err.adNetwork } ?: AdNetworkType.ADMOB
                             }
                         }
@@ -1732,15 +1817,14 @@ private fun SpinWheelModule(
             accentColor = if (alreadyClaimed) EmeraldPrimary else GoldDeepLight,
             primaryButtonText = when {
                 alreadyClaimed -> "Done"
-                isInFlight || claimStarted -> "Verifying Reward..."
-                pendingRetry -> "Check Verification (+$pendingWonBcp BCP)"
+                isInFlight || claimStarted || pendingRetry -> "Verifying Reward..."
                 adState is AdLoadState.Loading -> "Loading Ad..."
                 adState is AdLoadState.Failed -> "Retry Ad (+$pendingWonBcp BCP)"
                 else -> "Watch Ad (+$pendingWonBcp BCP)"
             },
             primaryButtonTag = if (alreadyClaimed) "spin_popup_done_button" else "spin_popup_watch_ad_button",
-            primaryButtonEnabled = if (alreadyClaimed) true else (!isInFlight && !claimStarted),
-            primaryButtonLoading = !alreadyClaimed && (isInFlight || claimStarted),
+            primaryButtonEnabled = if (alreadyClaimed) true else (!isInFlight && !claimStarted && !pendingRetry),
+            primaryButtonLoading = !alreadyClaimed && (isInFlight || claimStarted || pendingRetry),
             primaryButtonColor = if (alreadyClaimed) EmeraldPrimary else GoldDeepLight,
             primaryButtonSkirt = if (alreadyClaimed) EmeraldSkirt else GoldSkirt,
             primaryButtonIcon = if (alreadyClaimed) Icons.Filled.CheckCircle else Icons.Filled.OndemandVideo,
@@ -1758,6 +1842,7 @@ private fun SpinWheelModule(
                     showWinPopup = false
                     pendingRoundId = null
                     pendingVerifyClaimId = null
+                    pendingVerifyAttempt = 0
                     pendingSpinSegmentIdx = -1
                 } else {
                     startClaimForCurrentSpin()
@@ -1941,7 +2026,7 @@ private fun WatchAdModule(
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth().testTag("ad_pending_banner")
                 ) {
-                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                             Spacer(Modifier.width(8.dp))
@@ -1957,14 +2042,10 @@ private fun WatchAdModule(
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onTertiaryContainer
                         )
-                        Arena3dSecondaryButton(
-                            text = "Check Status",
-                            icon = Icons.Filled.Refresh,
-                            onClick = onRetryVerification,
-                            accentColor = GoldDeepLight,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("check_pending_ad_button")
+                        Text(
+                            text = "Checking server verification automatically...",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.85f)
                         )
                     }
                 }
@@ -2097,22 +2178,21 @@ private fun WatchAdModule(
                     popupReward,
                     shownDiamonds
                 )
-                popupPending -> "Waiting for server-side verification before crediting BCP Points. You can check status shortly."
+                popupPending -> "Waiting for automatic server-side verification before crediting BCP Points..."
                 else -> "Watch the full video ad to automatically credit +$nextTierReward BCP to your wallet. Closing early awards 0 BCP."
             },
             icon = if (popupCredited) Icons.Filled.CheckCircle else Icons.Filled.OndemandVideo,
             accentColor = if (popupCredited) EmeraldPrimary else GoldDeepLight,
             primaryButtonText = when {
                 popupCredited -> "Done"
-                popupPending -> "Check Status"
-                isVerifying -> "Verifying Reward..."
+                popupPending || isVerifying -> "Verifying Reward..."
                 adPlaying -> "Showing Ad..."
                 adState is AdLoadState.Loading -> "Loading Ad..."
                 else -> "Watch Ad (+$nextTierReward BCP)"
             },
             primaryButtonTag = "watch_ad_popup_confirm_button",
-            primaryButtonEnabled = if (popupCredited || popupPending) true else (adsEnabled && !inCooldown && !isVerifying && !adPlaying && adState !is AdLoadState.Loading),
-            primaryButtonLoading = !popupCredited && !popupPending && (isVerifying || adPlaying || adState is AdLoadState.Loading),
+            primaryButtonEnabled = if (popupCredited) true else (adsEnabled && !popupPending && !inCooldown && !isVerifying && !adPlaying && adState !is AdLoadState.Loading),
+            primaryButtonLoading = !popupCredited && (popupPending || isVerifying || adPlaying || adState is AdLoadState.Loading),
             primaryButtonColor = if (popupCredited) EmeraldPrimary else GoldDeepLight,
             primaryButtonSkirt = if (popupCredited) EmeraldSkirt else GoldSkirt,
             primaryButtonIcon = if (popupCredited) Icons.Filled.CheckCircle else Icons.Filled.OndemandVideo,
@@ -2131,7 +2211,7 @@ private fun WatchAdModule(
                         showWatchAdPopup = false
                         popupWatchTriggered = false
                     }
-                    popupPending -> onRetryVerification()
+                    popupPending -> Unit
                     adState !is AdLoadState.Ready -> onLoadAd()
                     else -> {
                         popupWatchTriggered = true

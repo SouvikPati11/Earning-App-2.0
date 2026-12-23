@@ -30,6 +30,7 @@ import com.example.data.model.AdAnalyticsEventType
 import com.example.data.model.AdFormatType
 import com.example.data.model.AdMobSettingsPayload
 import com.example.data.model.AdNetworkType
+import com.example.data.model.AdPlacementKeys
 import com.example.data.repository.AdAnalyticsRepository
 import com.example.domain.AdsWaterfallPolicy
 import com.google.android.gms.ads.AdListener
@@ -347,8 +348,8 @@ class UnifiedAdsManager(
     }
 
     private fun unityModeConflictMessage(requestedTestMode: Boolean): String {
-        val target = if (requestedTestMode) "Unity Test Ad" else "Unity Real Ad"
-        return "Ad mode changed to $target. Please restart the app to safely apply this mode."
+        val target = if (requestedTestMode) "test mode" else "live mode"
+        return "Unity Ads switched to $target. Please restart the app to safely apply this mode."
     }
 
     fun resetAdShowPhase() {
@@ -502,66 +503,109 @@ class UnifiedAdsManager(
         }
     }
 
+    private fun effectiveProductionSettings(
+        settings: AdMobSettingsPayload,
+        placementTag: String = "",
+        isCashRewardPlacement: Boolean = false
+    ): AdMobSettingsPayload {
+        val cashRewardKeys = setOf(
+            AdPlacementKeys.WATCH_AD,
+            AdPlacementKeys.SCRATCH_CARD,
+            AdPlacementKeys.SPIN_WHEEL,
+            AdPlacementKeys.TASKS,
+            AdPlacementKeys.QUIZ,
+            AdPlacementKeys.MINI_GAMES,
+            AdPlacementKeys.DAILY_CHECKIN
+        )
+        val normalizedTag = AdMobSettingsPayload.normalizePlacementKey(placementTag)
+        val enforceAdMobPrimary = !unityS2sVerifiedOnServer
+        val updatedPlacements = settings.placementConfigs.toMutableMap()
+        if (enforceAdMobPrimary) {
+            val keysToNormalize = buildSet {
+                addAll(cashRewardKeys)
+                if (isCashRewardPlacement && normalizedTag.isNotBlank()) add(normalizedTag)
+            }
+            keysToNormalize.forEach { key ->
+                val base = settings.placementConfigFor(key)
+                val keepAdMobUnit = base.network.equals(AdNetworkType.ADMOB.name, ignoreCase = true)
+                updatedPlacements[key] = base.copy(
+                    enabled = true,
+                    network = AdNetworkType.ADMOB.name,
+                    adUnitId = if (keepAdMobUnit) base.adUnitId else "",
+                    enabledNetworks = listOf(AdNetworkType.ADMOB.name)
+                )
+            }
+        }
+        val basePriority = settings.priorityOrder
+            .map { it.trim().uppercase() }
+            .filter { it.isNotBlank() }
+        val normalizedPriority = if (enforceAdMobPrimary) {
+            (listOf(AdNetworkType.ADMOB.name) + basePriority).distinct()
+        } else {
+            basePriority.ifEmpty { listOf(AdNetworkType.ADMOB.name, AdNetworkType.UNITY.name, AdNetworkType.META.name) }
+        }
+        return settings.copy(
+            adsEnabled = true,
+            activeAdMode = if (enforceAdMobPrimary) "ADMOB_REAL" else settings.activeAdMode,
+            admobEnabled = true,
+            rewardedEnabled = true,
+            admobTestMode = false,
+            unityTestMode = false,
+            metaTestMode = false,
+            rewardedNetwork = if (enforceAdMobPrimary) AdNetworkType.ADMOB.name else settings.rewardedNetwork,
+            priorityOrder = normalizedPriority,
+            placementConfigs = updatedPlacements
+        )
+    }
+
     fun preloadConfiguredAds(
         settings: AdMobSettingsPayload,
         userRemoveAdsUnlocked: Boolean = false,
         userId: String = ""
     ) {
-        if (!settings.adsEnabled) {
-            cancelPendingRewardedShow()
-            adMobManager.clearCachedAds()
-            adMobManager.markDisabled()
-            metaAdapter.clearCachedAds()
-            metaAdapter.markDisabled()
-            clearUnityPendingAndReady()
-            _rewardedState.value = AdLoadState.Idle
-            updateUnityStatus(AdRuntimeStatus.DISABLED)
-            return
-        }
+        val effectiveSettings = effectiveProductionSettings(settings, placementTag = AdPlacementKeys.WATCH_AD, isCashRewardPlacement = true)
 
         val preloadKey = listOf(
-            settings.activeAdMode,
-            settings.unityEnabled,
-            settings.unityTestMode,
-            settings.unityGameId,
-            settings.unityRewardedPlacement,
-            settings.unityInterstitialPlacement,
-            settings.admobEnabled,
-            settings.admobTestMode,
-            settings.rewardedUnitId,
-            settings.interstitialUnitId,
-            settings.metaEnabled,
-            settings.metaTestMode,
-            settings.metaPlacementRewarded,
-            settings.metaPlacementInterstitial,
-            settings.rewardedEnabled,
-            settings.interstitialEnabled,
-            settings.priorityOrder.joinToString(","),
-            settings.fallbackEnabled,
-            settings.placementConfigs[com.example.data.model.AdPlacementKeys.WATCH_AD]?.toString().orEmpty(),
+            effectiveSettings.activeAdMode,
+            effectiveSettings.unityEnabled,
+            effectiveSettings.unityGameId,
+            effectiveSettings.unityRewardedPlacement,
+            effectiveSettings.unityInterstitialPlacement,
+            effectiveSettings.admobEnabled,
+            effectiveSettings.rewardedUnitId,
+            effectiveSettings.interstitialUnitId,
+            effectiveSettings.metaEnabled,
+            effectiveSettings.metaPlacementRewarded,
+            effectiveSettings.metaPlacementInterstitial,
+            effectiveSettings.rewardedEnabled,
+            effectiveSettings.interstitialEnabled,
+            effectiveSettings.priorityOrder.joinToString(","),
+            effectiveSettings.fallbackEnabled,
+            effectiveSettings.placementConfigs[AdPlacementKeys.WATCH_AD]?.toString().orEmpty(),
+            unityS2sVerifiedOnServer,
             userRemoveAdsUnlocked
         ).joinToString("|")
         val configChanged = lastPreloadKey != preloadKey
         lastPreloadKey = preloadKey
 
         val admobPreloadKey = listOf(
-            settings.admobTestMode,
-            settings.rewardedUnitId,
-            settings.interstitialUnitId
+            effectiveSettings.rewardedUnitId,
+            effectiveSettings.interstitialUnitId
         ).joinToString("|")
         val admobConfigChanged = lastAdMobPreloadKey.isNotEmpty() && lastAdMobPreloadKey != admobPreloadKey
         lastAdMobPreloadKey = admobPreloadKey
 
-        val order = settings.resolvedPriorityOrder()
-        val preferredWatchNet = settings.placementConfigFor(com.example.data.model.AdPlacementKeys.WATCH_AD).networkEnum()
+        val order = effectiveSettings.resolvedPriorityOrder()
+        val preferredWatchNet = effectiveSettings.placementConfigFor(AdPlacementKeys.WATCH_AD).networkEnum()
         activeRewardedNetwork = when {
-            !settings.fallbackEnabled -> preferredWatchNet
-            settings.isNetworkEnabled(preferredWatchNet) -> preferredWatchNet
-            else -> order.firstOrNull { settings.isNetworkEnabled(it) } ?: preferredWatchNet
+            !unityS2sVerifiedOnServer -> AdNetworkType.ADMOB
+            !effectiveSettings.fallbackEnabled -> preferredWatchNet
+            effectiveSettings.isNetworkEnabled(preferredWatchNet) -> preferredWatchNet
+            else -> order.firstOrNull { effectiveSettings.isNetworkEnabled(it) } ?: preferredWatchNet
         }
         val watchResolution = AdsWaterfallPolicy.resolvePlacementWithDiagnostics(
-            placementKey = com.example.data.model.AdPlacementKeys.WATCH_AD,
-            settings = settings,
+            placementKey = AdPlacementKeys.WATCH_AD,
+            settings = effectiveSettings,
             formatOverride = AdFormatType.REWARDED,
             isCashRewardPlacement = true,
             userRemoveAdsUnlocked = false,
@@ -570,7 +614,7 @@ class UnifiedAdsManager(
         )
         val eligibleRewarded = watchResolution.candidates.map { it.network }.distinct()
         activeRewardedCandidates = eligibleRewarded
-        activeRewardedUnavailableMessage = if (settings.rewardedEnabled && eligibleRewarded.isEmpty()) {
+        activeRewardedUnavailableMessage = if (eligibleRewarded.isEmpty()) {
             watchResolution.message.ifBlank {
                 "No eligible rewarded ad network is configured."
             }
@@ -580,27 +624,27 @@ class UnifiedAdsManager(
         syncAggregateRewardedState()
 
         val forceDebugTest = BuildConfig.DEBUG
-        networkTestModeMap[AdNetworkType.UNITY] = forceDebugTest || settings.isNetworkTestMode(AdNetworkType.UNITY)
-        networkTestModeMap[AdNetworkType.ADMOB] = forceDebugTest || settings.isNetworkTestMode(AdNetworkType.ADMOB)
-        networkTestModeMap[AdNetworkType.META] = forceDebugTest || settings.isNetworkTestMode(AdNetworkType.META)
+        networkTestModeMap[AdNetworkType.UNITY] = forceDebugTest
+        networkTestModeMap[AdNetworkType.ADMOB] = forceDebugTest
+        networkTestModeMap[AdNetworkType.META] = forceDebugTest
 
-        if (settings.unityEnabled) {
-            val unityTest = networkTestModeMap[AdNetworkType.UNITY] ?: true
-            if (hasUnityModeConflict(settings.unityGameId, unityTest)) {
+        if (effectiveSettings.unityEnabled) {
+            val unityTest = forceDebugTest
+            if (hasUnityModeConflict(effectiveSettings.unityGameId, unityTest)) {
                 clearUnityPendingAndReady()
                 updateUnityStatus(AdRuntimeStatus.FAILED, errorCode = "MODE_CONFLICT", errorMessage = "Restart app to switch Unity mode", testMode = unityTest)
-                recordDiagnostic(AdNetworkType.UNITY, AdDiagnosticStage.FAILED, null, "sdk", settings.unityGameId, "MODE_CONFLICT", "Restart app to switch Unity mode")
+                recordDiagnostic(AdNetworkType.UNITY, AdDiagnosticStage.FAILED, null, "sdk", effectiveSettings.unityGameId, "MODE_CONFLICT", "Restart app to switch Unity mode")
             } else {
                 ensureUnityInitialized(
-                    gameId = settings.unityGameId,
+                    gameId = effectiveSettings.unityGameId,
                     testMode = unityTest,
                     onInitialized = {
                         // Unity Rewarded Ads preload normally via official Unity Ads SDK without requiring S2S callbacks.
-                        if (settings.rewardedEnabled && settings.unityRewardedPlacement.isNotBlank()) {
-                            loadUnityRewarded(settings.unityRewardedPlacement, forceReload = false)
+                        if (unityS2sVerifiedOnServer && effectiveSettings.rewardedEnabled && effectiveSettings.unityRewardedPlacement.isNotBlank()) {
+                            loadUnityRewarded(effectiveSettings.unityRewardedPlacement, forceReload = false)
                         }
-                        if (settings.interstitialEnabled && !userRemoveAdsUnlocked) {
-                            loadUnityInterstitial(settings.unityInterstitialPlacement, forceReload = false)
+                        if (effectiveSettings.interstitialEnabled && !userRemoveAdsUnlocked) {
+                            loadUnityInterstitial(effectiveSettings.unityInterstitialPlacement, forceReload = false)
                         }
                     },
                     onConflict = { msg ->
@@ -615,49 +659,41 @@ class UnifiedAdsManager(
             updateUnityStatus(AdRuntimeStatus.DISABLED)
         }
 
-        if (settings.admobEnabled) {
-            val admobTest = networkTestModeMap[AdNetworkType.ADMOB] ?: true
-            if (admobConfigChanged) {
-                coordinator.resetNetwork(AdNetworkType.ADMOB, preserveRateLimit = true)
-            }
-            if (settings.rewardedEnabled) {
-                adMobManager.loadRewardedAd(
-                    configuredUnitId = settings.rewardedUnitId,
-                    forceReload = false,
-                    useTestIds = admobTest,
-                    placementTag = "preload"
-                )
-            }
-            if (settings.interstitialEnabled && !userRemoveAdsUnlocked) {
-                adMobManager.loadInterstitialAd(
-                    configuredUnitId = settings.interstitialUnitId,
-                    useTestIds = admobTest,
-                    placementTag = "preload"
-                )
-            }
-        } else {
-            adMobManager.clearCachedAds()
-            adMobManager.markDisabled()
+        if (admobConfigChanged) {
+            coordinator.resetNetwork(AdNetworkType.ADMOB, preserveRateLimit = true)
+        }
+        adMobManager.loadRewardedAd(
+            configuredUnitId = effectiveSettings.rewardedUnitId,
+            forceReload = false,
+            useTestIds = forceDebugTest,
+            placementTag = "preload"
+        )
+        if (effectiveSettings.interstitialEnabled && !userRemoveAdsUnlocked) {
+            adMobManager.loadInterstitialAd(
+                configuredUnitId = effectiveSettings.interstitialUnitId,
+                useTestIds = forceDebugTest,
+                placementTag = "preload"
+            )
         }
 
-        if (settings.metaEnabled) {
-            val metaTest = networkTestModeMap[AdNetworkType.META] ?: true
-            metaAdapter.ensureInitialized(metaTest)
-            if (settings.rewardedEnabled &&
-                settings.metaPlacementRewarded.isNotBlank()
+        if (effectiveSettings.metaEnabled) {
+            metaAdapter.ensureInitialized(forceDebugTest)
+            if (effectiveSettings.rewardedEnabled &&
+                effectiveSettings.metaPlacementRewarded.isNotBlank() &&
+                unityS2sVerifiedOnServer
             ) {
                 metaAdapter.loadRewardedAd(
-                    placementId = settings.metaPlacementRewarded,
-                    testMode = metaTest,
+                    placementId = effectiveSettings.metaPlacementRewarded,
+                    testMode = forceDebugTest,
                     placementTag = "preload",
                     forceReload = false,
                     userId = userId
                 )
             }
-            if (settings.interstitialEnabled && !userRemoveAdsUnlocked && settings.metaPlacementInterstitial.isNotBlank()) {
+            if (effectiveSettings.interstitialEnabled && !userRemoveAdsUnlocked && effectiveSettings.metaPlacementInterstitial.isNotBlank()) {
                 metaAdapter.loadInterstitial(
-                    placementId = settings.metaPlacementInterstitial,
-                    testMode = metaTest,
+                    placementId = effectiveSettings.metaPlacementInterstitial,
+                    testMode = forceDebugTest,
                     placementTag = "preload"
                 )
             }
@@ -674,15 +710,10 @@ class UnifiedAdsManager(
         isCashRewardPlacement: Boolean = true,
         userId: String = ""
     ) {
-        if (!settings.adsEnabled) {
-            activeRewardedCandidates = emptyList()
-            activeRewardedUnavailableMessage = "Rewarded Ads are currently disabled."
-            syncAggregateRewardedState()
-            return
-        }
+        val effectiveSettings = effectiveProductionSettings(settings, placementTag, isCashRewardPlacement)
         val resolution = AdsWaterfallPolicy.resolvePlacementWithDiagnostics(
             placementKey = placementTag,
-            settings = settings,
+            settings = effectiveSettings,
             formatOverride = AdFormatType.REWARDED,
             isCashRewardPlacement = isCashRewardPlacement,
             verifiedOnly = placementTag == "task_claim",
@@ -699,7 +730,7 @@ class UnifiedAdsManager(
             activeRewardedCandidates = emptyList()
             activeRewardedUnavailableMessage = unavailableMsg
             recordDiagnostic(
-                network = settings.placementConfigFor(placementTag).networkEnum(),
+                network = effectiveSettings.placementConfigFor(placementTag).networkEnum(),
                 stage = AdDiagnosticStage.POLICY,
                 format = AdFormatType.REWARDED,
                 placement = placementTag,
@@ -717,9 +748,9 @@ class UnifiedAdsManager(
             when (candidate.network) {
                 AdNetworkType.UNITY -> {
                     val placement = candidate.unitId.trim()
-                    if (placement.isNotBlank() && !hasUnityModeConflict(settings.unityGameId, candidate.useTestMode)) {
+                    if (placement.isNotBlank() && !hasUnityModeConflict(effectiveSettings.unityGameId, candidate.useTestMode)) {
                         ensureUnityInitialized(
-                            gameId = settings.unityGameId,
+                            gameId = effectiveSettings.unityGameId,
                             testMode = candidate.useTestMode,
                             onInitialized = {
                                 loadUnityRewarded(placement, forceReload = forceReload, placementTag = placementTag, manualRetry = forceReload)
@@ -1000,6 +1031,7 @@ class UnifiedAdsManager(
         onDismissedWithoutReward: () -> Unit,
         onFailedToShow: (String) -> Unit
     ) {
+        val effectiveSettings = effectiveProductionSettings(settings, placementTag, isCashRewardPlacement)
         if (!context.isNetworkAvailable()) {
             val msg = "No internet connection available. Connect to internet and retry."
             _adShowPhase.value = AdShowPhase.Failed(msg)
@@ -1009,7 +1041,7 @@ class UnifiedAdsManager(
         val requireVerifiedSsv = verifiedOnly || placementTag == "task_claim"
         val resolution = AdsWaterfallPolicy.resolvePlacementWithDiagnostics(
             placementKey = placementTag,
-            settings = settings,
+            settings = effectiveSettings,
             formatOverride = AdFormatType.REWARDED,
             isCashRewardPlacement = isCashRewardPlacement,
             verifiedOnly = requireVerifiedSsv,
@@ -1018,14 +1050,14 @@ class UnifiedAdsManager(
             unityS2sVerified = unityS2sVerifiedOnServer
         )
         val candidates = resolution.candidates
-        candidates.forEach { networkTestModeMap[it.network] = it.useTestMode }
+        candidates.forEach { networkTestModeMap[it.network] = BuildConfig.DEBUG }
         if (candidates.isEmpty()) {
             val diagCode = resolution.diagnosticCode?.name ?: "NO_ELIGIBLE_NETWORK"
             val msg = resolution.message.ifBlank {
                 "No eligible ad network configured for this placement."
             }
             recordDiagnostic(
-                network = settings.placementConfigFor(placementTag).networkEnum(),
+                network = effectiveSettings.placementConfigFor(placementTag).networkEnum(),
                 stage = AdDiagnosticStage.POLICY,
                 format = AdFormatType.REWARDED,
                 placement = placementTag,
@@ -1049,7 +1081,7 @@ class UnifiedAdsManager(
         tryShowRewardedWaterfall(
             activity = activity,
             userId = userId,
-            settings = settings,
+            settings = effectiveSettings,
             placementTag = placementTag,
             candidates = candidates,
             index = 0,
@@ -1843,92 +1875,6 @@ class UnifiedAdsManager(
     }
 
     /**
-     * Debug-only non-crediting SDK verification helper.
-     * Exercises the real SDK load+show pipeline independently of cash-reward policy flags
-     * and NEVER credits any wallet, backend endpoint, or user reward.
-     */
-    fun debugPreviewRewardedAd(
-        activity: Activity,
-        settings: AdMobSettingsPayload,
-        network: AdNetworkType,
-        onResult: (String) -> Unit
-    ) {
-        if (!BuildConfig.DEBUG) return
-        if (!context.isNetworkAvailable()) {
-            onResult("Offline: connect to internet to test ${network.label}.")
-            return
-        }
-        onResult("Testing ${network.label} rewarded SDK...")
-        recordDiagnostic(network, AdDiagnosticStage.SHOW_REQUEST, AdFormatType.REWARDED, "debug_preview", message = "Debug-only non-crediting test")
-        when (network) {
-            AdNetworkType.ADMOB -> {
-                adMobManager.showRewardedAd(
-                    activity = activity,
-                    userId = "debug_preview",
-                    configuredUnitId = settings.rewardedUnitId,
-                    useTestIds = true,
-                    placementTag = "debug_preview",
-                    onEarnedReward = { unitId, _ -> onResult("AdMob OK: completed (${AdIdSafetyPolicy.maskUnitId(unitId)}, no credit)") },
-                    onDismissedWithoutReward = { onResult("AdMob OK: closed before completion (no credit)") },
-                    onFailedToShow = { err -> onResult("AdMob failed: $err") }
-                )
-            }
-            AdNetworkType.META -> {
-                val placement = settings.metaPlacementRewarded.trim()
-                if (placement.isEmpty()) {
-                    onResult("Meta placement ID is blank in Admin settings.")
-                    return
-                }
-                metaAdapter.showRewardedAd(
-                    activity = activity,
-                    userId = "debug_preview",
-                    placementId = placement,
-                    placementTag = "debug_preview",
-                    testMode = true,
-                    onEarnedReward = { unitId, _ -> onResult("Meta OK: completed (${AdIdSafetyPolicy.maskUnitId(unitId)}, no credit)") },
-                    onDismissedWithoutReward = { onResult("Meta OK: closed before completion (no credit)") },
-                    onFailedToShow = { err -> onResult("Meta failed: $err") }
-                )
-            }
-            AdNetworkType.UNITY -> {
-                val placement = settings.unityRewardedPlacement.trim()
-                if (placement.isEmpty()) {
-                    onResult("Unity Rewarded Placement ID is blank in Admin settings.")
-                    return
-                }
-                if (hasUnityModeConflict(settings.unityGameId, true)) {
-                    onResult(unityModeConflictMessage(true))
-                    return
-                }
-                pendingUnityShowTimeout?.let { mainHandler.removeCallbacks(it) }
-                pendingUnityShow = PendingUnityRewardedShow(
-                    activityRef = WeakReference(activity),
-                    userId = "debug_preview",
-                    placement = placement,
-                    placementTag = "debug_preview",
-                    requestedTestMode = true,
-                    onEarnedReward = { _, unitId, _ -> onResult("Unity OK: completed (${AdIdSafetyPolicy.maskUnitId(unitId)}, no credit)") },
-                    onDismissedWithoutReward = { onResult("Unity OK: closed before completion (no credit)") },
-                    onFailedToShow = { err -> onResult("Unity failed: $err") }
-                )
-                val timeoutRunnable = Runnable {
-                    if (pendingUnityShow != null) failPendingUnityShow("Unity Rewarded Ad timed out.")
-                }
-                pendingUnityShowTimeout = timeoutRunnable
-                mainHandler.postDelayed(timeoutRunnable, 10_000L)
-                ensureUnityInitialized(
-                    gameId = settings.unityGameId,
-                    testMode = true,
-                    onInitialized = {
-                        loadUnityRewarded(placement, forceReload = false, placementTag = "debug_preview", manualRetry = true)
-                    },
-                    onConflict = { conflict -> failPendingUnityShow(conflict) }
-                )
-            }
-        }
-    }
-
-    /**
      * Plays a Unity Rewarded Ad using the official Unity Ads Android SDK directly,
      * with no dependency on UNITY_S2S_SECRET, PlayerMetaData, or /api/unity/ssv.
      * Callers must NOT grant withdrawable BCP Points from client-only completion.
@@ -1941,8 +1887,8 @@ class UnifiedAdsManager(
         onDismissedWithoutCompletion: () -> Unit,
         onFailedToShow: (String) -> Unit
     ) {
-        if (!settings.adsEnabled || !settings.unityEnabled || !settings.rewardedEnabled) {
-            onFailedToShow("Unity Rewarded Ads are disabled in Admin settings.")
+        if (!settings.unityEnabled) {
+            onFailedToShow("Unity Rewarded Ads are currently unavailable.")
             return
         }
         val resolution = AdsWaterfallPolicy.resolvePlacementWithDiagnostics(
@@ -1960,7 +1906,7 @@ class UnifiedAdsManager(
             onFailedToShow("Unity Rewarded Placement ID is missing.")
             return
         }
-        val useTestMode = unityCandidate?.useTestMode ?: (BuildConfig.DEBUG || settings.isNetworkTestMode(AdNetworkType.UNITY))
+        val useTestMode = BuildConfig.DEBUG
         if (!context.isNetworkAvailable()) {
             onFailedToShow("No internet connection available. Connect to internet and retry.")
             return
