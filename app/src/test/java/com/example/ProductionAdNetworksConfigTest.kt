@@ -1,0 +1,157 @@
+package com.example
+
+import com.example.core.AdIdSafetyPolicy
+import com.example.core.AdMobManager
+import com.example.data.model.AdFormatType
+import com.example.data.model.AdMobSettingsPayload
+import com.example.data.model.AdNetworkType
+import com.example.data.model.AdPlacementKeys
+import com.example.data.model.ProductionAdDefaults
+import com.example.domain.AdsWaterfallPolicy
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ProductionAdNetworksConfigTest {
+
+    @Test
+    fun `production defaults match exact supplied IDs for AdMob Meta and Unity`() {
+        val defaults = AdMobSettingsPayload()
+
+        // Google AdMob
+        assertEquals("ca-app-pub-9135467957897987~1907996467", ProductionAdDefaults.ADMOB_APP_ID)
+        assertEquals("ca-app-pub-9135467957897987/8205452055", defaults.bannerUnitId)
+        assertEquals("ca-app-pub-9135467957897987/2998879916", defaults.interstitialUnitId)
+        assertEquals("ca-app-pub-9135467957897987/8171315545", defaults.rewardedUnitId)
+        assertEquals("ca-app-pub-9135467957897987/4074635358", defaults.admobNativeUnitId)
+        assertEquals("ca-app-pub-9135467957897987/3883063663", defaults.admobAppOpenUnitId)
+
+        // Meta Audience Network
+        assertEquals("2128358804481716", defaults.metaAppId)
+        assertEquals("2128358804481716_2128363187814611", defaults.metaPlacementInterstitial)
+        assertEquals("2128358804481716_2128362911147972", defaults.metaPlacementBanner)
+        assertEquals("2128358804481716_2130207727630157", defaults.metaPlacementRewardedInterstitial)
+        assertEquals("2128358804481716_2130208210963442", defaults.metaPlacementMediumRectangle)
+        assertEquals("2128358804481716_2130208467630083", defaults.metaPlacementNative)
+        assertEquals("2128358804481716_2130208820963381", defaults.metaPlacementNativeBanner)
+        // Standard Meta RewardedVideoAd placement was NOT supplied — must stay blank so Rewarded Interstitial never misroutes.
+        assertEquals("", defaults.metaPlacementRewarded)
+
+        // Unity Ads
+        assertEquals("800500675", defaults.unityGameId)
+        assertEquals("BP_Banner_Android", defaults.unityBannerPlacement)
+        assertEquals("BP_Interstitial_Android", defaults.unityInterstitialPlacement)
+        assertEquals("BP_Rewarded_Android", defaults.unityRewardedPlacement)
+    }
+
+    @Test
+    fun `withProductionAdDefaults heals blank legacy Firestore IDs and relocates misplaced Meta Rewarded Interstitial`() {
+        val stale = AdMobSettingsPayload(
+            unityGameId = "",
+            unityBannerPlacement = "",
+            unityInterstitialPlacement = "",
+            unityRewardedPlacement = "",
+            rewardedUnitId = "",
+            bannerUnitId = "",
+            interstitialUnitId = "",
+            admobNativeUnitId = "",
+            admobAppOpenUnitId = "",
+            metaAppId = "",
+            metaPlacementBanner = "",
+            metaPlacementMediumRectangle = "",
+            metaPlacementInterstitial = "",
+            metaPlacementRewarded = "2128358804481716_2130207727630157",
+            metaPlacementRewardedInterstitial = "",
+            metaPlacementNative = "",
+            metaPlacementNativeBanner = ""
+        )
+
+        val healed = stale.withProductionAdDefaults()
+
+        assertEquals(ProductionAdDefaults.ADMOB_REWARDED_UNIT_ID, healed.rewardedUnitId)
+        assertEquals(ProductionAdDefaults.ADMOB_BANNER_UNIT_ID, healed.bannerUnitId)
+        assertEquals(ProductionAdDefaults.ADMOB_INTERSTITIAL_UNIT_ID, healed.interstitialUnitId)
+        assertEquals(ProductionAdDefaults.ADMOB_NATIVE_UNIT_ID, healed.admobNativeUnitId)
+        assertEquals(ProductionAdDefaults.ADMOB_APP_OPEN_UNIT_ID, healed.admobAppOpenUnitId)
+        assertEquals(ProductionAdDefaults.META_APP_ID, healed.metaAppId)
+        assertEquals(ProductionAdDefaults.META_BANNER_PLACEMENT_ID, healed.metaPlacementBanner)
+        assertEquals(ProductionAdDefaults.META_MEDIUM_RECTANGLE_PLACEMENT_ID, healed.metaPlacementMediumRectangle)
+        assertEquals(ProductionAdDefaults.META_INTERSTITIAL_PLACEMENT_ID, healed.metaPlacementInterstitial)
+        assertEquals(ProductionAdDefaults.META_NATIVE_PLACEMENT_ID, healed.metaPlacementNative)
+        assertEquals(ProductionAdDefaults.META_NATIVE_BANNER_PLACEMENT_ID, healed.metaPlacementNativeBanner)
+        // Relocated out of standard RewardedVideoAd slot to prevent Meta Error 1203
+        assertEquals("", healed.metaPlacementRewarded)
+        assertEquals(
+            ProductionAdDefaults.META_REWARDED_INTERSTITIAL_PLACEMENT_ID,
+            healed.metaPlacementRewardedInterstitial
+        )
+    }
+
+    @Test
+    fun `Meta Medium Rectangle uses dedicated placement separate from Banner and Rewarded Video never receives Rewarded Interstitial`() {
+        val settings = AdMobSettingsPayload(metaEnabled = true)
+
+        val metaBanner = AdsWaterfallPolicy.defaultUnitIdForNetworkFormat(
+            AdNetworkType.META, AdFormatType.BANNER, settings
+        )
+        val metaMrec = AdsWaterfallPolicy.defaultUnitIdForNetworkFormat(
+            AdNetworkType.META, AdFormatType.MEDIUM_RECTANGLE, settings
+        )
+        val metaRewardedVideo = AdsWaterfallPolicy.defaultUnitIdForNetworkFormat(
+            AdNetworkType.META, AdFormatType.REWARDED, settings
+        )
+
+        assertEquals("2128358804481716_2128362911147972", metaBanner)
+        assertEquals("2128358804481716_2130208210963442", metaMrec)
+        assertNotEquals(metaBanner, metaMrec)
+        assertEquals("", metaRewardedVideo)
+        assertNotEquals(settings.metaPlacementRewardedInterstitial, metaRewardedVideo)
+    }
+
+    @Test
+    fun `all AdMob rewarded placements resolve to exact production Rewarded Unit ID in Release`() {
+        val settings = AdMobSettingsPayload()
+        val rewardedPlacements = listOf(
+            AdPlacementKeys.WATCH_AD,
+            AdPlacementKeys.SCRATCH_CARD,
+            AdPlacementKeys.SPIN_WHEEL,
+            AdPlacementKeys.TASKS,
+            AdPlacementKeys.QUIZ,
+            AdPlacementKeys.MINI_GAMES
+        )
+        rewardedPlacements.forEach { placementKey ->
+            val res = AdsWaterfallPolicy.resolvePlacementWithDiagnostics(
+                placementKey = placementKey,
+                settings = settings,
+                formatOverride = AdFormatType.REWARDED,
+                isCashRewardPlacement = true,
+                verifiedOnly = placementKey == AdPlacementKeys.TASKS,
+                forceTestMode = false
+            )
+            assertTrue("Expected candidate for $placementKey", res.candidates.isNotEmpty())
+            val primary = res.candidates.first()
+            assertEquals(AdNetworkType.ADMOB, primary.network)
+            assertEquals(AdFormatType.REWARDED, primary.format)
+            assertEquals("ca-app-pub-9135467957897987/8171315545", primary.unitId)
+        }
+    }
+
+    @Test
+    fun `AdIdSafetyPolicy serves Google test units in Debug and exact production units in Release`() {
+        val debugResolved = AdIdSafetyPolicy.resolveAdMobUnitId(
+            configuredId = ProductionAdDefaults.ADMOB_REWARDED_UNIT_ID,
+            useTestIds = false,
+            isDebugBuild = true,
+            testUnitId = AdMobManager.TEST_REWARDED_ID
+        )
+        val releaseResolved = AdIdSafetyPolicy.resolveAdMobUnitId(
+            configuredId = ProductionAdDefaults.ADMOB_REWARDED_UNIT_ID,
+            useTestIds = false,
+            isDebugBuild = false,
+            testUnitId = AdMobManager.TEST_REWARDED_ID
+        )
+        assertEquals(AdMobManager.TEST_REWARDED_ID, debugResolved)
+        assertEquals("ca-app-pub-9135467957897987/8171315545", releaseResolved)
+    }
+}

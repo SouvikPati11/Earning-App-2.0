@@ -179,8 +179,15 @@ class UnifiedAdsManager(
     @Volatile
     private var unityS2sVerifiedOnServer: Boolean = false
 
+    @Volatile
+    private var metaSsvVerifiedOnServer: Boolean = false
+
     fun setUnityS2sVerifiedOnServer(verified: Boolean) {
         unityS2sVerifiedOnServer = verified
+    }
+
+    fun setMetaSsvVerifiedOnServer(verified: Boolean) {
+        metaSsvVerifiedOnServer = verified
     }
 
     @Volatile
@@ -508,6 +515,7 @@ class UnifiedAdsManager(
         placementTag: String = "",
         isCashRewardPlacement: Boolean = false
     ): AdMobSettingsPayload {
+        val normalizedDefaults = settings.withProductionAdDefaults()
         val cashRewardKeys = setOf(
             AdPlacementKeys.WATCH_AD,
             AdPlacementKeys.SCRATCH_CARD,
@@ -519,14 +527,14 @@ class UnifiedAdsManager(
         )
         val normalizedTag = AdMobSettingsPayload.normalizePlacementKey(placementTag)
         val enforceAdMobPrimary = !unityS2sVerifiedOnServer
-        val updatedPlacements = settings.placementConfigs.toMutableMap()
+        val updatedPlacements = normalizedDefaults.placementConfigs.toMutableMap()
         if (enforceAdMobPrimary) {
             val keysToNormalize = buildSet {
                 addAll(cashRewardKeys)
                 if (isCashRewardPlacement && normalizedTag.isNotBlank()) add(normalizedTag)
             }
             keysToNormalize.forEach { key ->
-                val base = settings.placementConfigFor(key)
+                val base = normalizedDefaults.placementConfigFor(key)
                 val keepAdMobUnit = base.network.equals(AdNetworkType.ADMOB.name, ignoreCase = true)
                 updatedPlacements[key] = base.copy(
                     enabled = true,
@@ -536,7 +544,7 @@ class UnifiedAdsManager(
                 )
             }
         }
-        val basePriority = settings.priorityOrder
+        val basePriority = normalizedDefaults.priorityOrder
             .map { it.trim().uppercase() }
             .filter { it.isNotBlank() }
         val normalizedPriority = if (enforceAdMobPrimary) {
@@ -544,15 +552,15 @@ class UnifiedAdsManager(
         } else {
             basePriority.ifEmpty { listOf(AdNetworkType.ADMOB.name, AdNetworkType.UNITY.name, AdNetworkType.META.name) }
         }
-        return settings.copy(
+        return normalizedDefaults.copy(
             adsEnabled = true,
-            activeAdMode = if (enforceAdMobPrimary) "ADMOB_REAL" else settings.activeAdMode,
+            activeAdMode = if (enforceAdMobPrimary) "ADMOB_REAL" else normalizedDefaults.activeAdMode,
             admobEnabled = true,
             rewardedEnabled = true,
             admobTestMode = false,
             unityTestMode = false,
             metaTestMode = false,
-            rewardedNetwork = if (enforceAdMobPrimary) AdNetworkType.ADMOB.name else settings.rewardedNetwork,
+            rewardedNetwork = if (enforceAdMobPrimary) AdNetworkType.ADMOB.name else normalizedDefaults.rewardedNetwork,
             priorityOrder = normalizedPriority,
             placementConfigs = updatedPlacements
         )
@@ -576,13 +584,19 @@ class UnifiedAdsManager(
             effectiveSettings.interstitialUnitId,
             effectiveSettings.metaEnabled,
             effectiveSettings.metaPlacementRewarded,
+            effectiveSettings.metaPlacementRewardedInterstitial,
+            effectiveSettings.metaPlacementMediumRectangle,
             effectiveSettings.metaPlacementInterstitial,
+            effectiveSettings.metaPlacementNative,
+            effectiveSettings.metaPlacementNativeBanner,
+            effectiveSettings.admobNativeUnitId,
             effectiveSettings.rewardedEnabled,
             effectiveSettings.interstitialEnabled,
             effectiveSettings.priorityOrder.joinToString(","),
             effectiveSettings.fallbackEnabled,
             effectiveSettings.placementConfigs[AdPlacementKeys.WATCH_AD]?.toString().orEmpty(),
             unityS2sVerifiedOnServer,
+            metaSsvVerifiedOnServer,
             userRemoveAdsUnlocked
         ).joinToString("|")
         val configChanged = lastPreloadKey != preloadKey
@@ -678,17 +692,25 @@ class UnifiedAdsManager(
 
         if (effectiveSettings.metaEnabled) {
             metaAdapter.ensureInitialized(forceDebugTest)
-            if (effectiveSettings.rewardedEnabled &&
-                effectiveSettings.metaPlacementRewarded.isNotBlank() &&
-                unityS2sVerifiedOnServer
-            ) {
-                metaAdapter.loadRewardedAd(
-                    placementId = effectiveSettings.metaPlacementRewarded,
-                    testMode = forceDebugTest,
-                    placementTag = "preload",
-                    forceReload = false,
-                    userId = userId
-                )
+            if (effectiveSettings.rewardedEnabled && metaSsvVerifiedOnServer) {
+                if (effectiveSettings.metaPlacementRewardedInterstitial.isNotBlank()) {
+                    metaAdapter.loadRewardedInterstitialAd(
+                        placementId = effectiveSettings.metaPlacementRewardedInterstitial,
+                        testMode = forceDebugTest,
+                        placementTag = "preload",
+                        forceReload = false,
+                        userId = userId
+                    )
+                }
+                if (effectiveSettings.metaPlacementRewarded.isNotBlank()) {
+                    metaAdapter.loadRewardedAd(
+                        placementId = effectiveSettings.metaPlacementRewarded,
+                        testMode = forceDebugTest,
+                        placementTag = "preload",
+                        forceReload = false,
+                        userId = userId
+                    )
+                }
             }
             if (effectiveSettings.interstitialEnabled && !userRemoveAdsUnlocked && effectiveSettings.metaPlacementInterstitial.isNotBlank()) {
                 metaAdapter.loadInterstitial(
@@ -768,14 +790,27 @@ class UnifiedAdsManager(
                     )
                 }
                 AdNetworkType.META -> {
-                    metaAdapter.loadRewardedAd(
-                        placementId = candidate.unitId,
-                        testMode = candidate.useTestMode,
-                        placementTag = placementTag,
-                        forceReload = forceReload,
-                        manualRetry = forceReload,
-                        userId = userId
-                    )
+                    val isRewardedInterstitial = candidate.unitId.trim() == effectiveSettings.metaPlacementRewardedInterstitial.trim() &&
+                        candidate.unitId.isNotBlank()
+                    if (isRewardedInterstitial) {
+                        metaAdapter.loadRewardedInterstitialAd(
+                            placementId = candidate.unitId,
+                            testMode = candidate.useTestMode,
+                            placementTag = placementTag,
+                            forceReload = forceReload,
+                            manualRetry = forceReload,
+                            userId = userId
+                        )
+                    } else {
+                        metaAdapter.loadRewardedAd(
+                            placementId = candidate.unitId,
+                            testMode = candidate.useTestMode,
+                            placementTag = placementTag,
+                            forceReload = forceReload,
+                            manualRetry = forceReload,
+                            userId = userId
+                        )
+                    }
                 }
             }
         }
@@ -1186,22 +1221,43 @@ class UnifiedAdsManager(
             }
 
             AdNetworkType.META -> {
-                metaAdapter.showRewardedAd(
-                    activity = activity,
-                    userId = userId,
-                    placementId = candidate.unitId,
-                    testMode = candidate.useTestMode,
-                    placementTag = placementTag,
-                    onEarnedReward = { unitId, claimId ->
-                        _adShowPhase.value = AdShowPhase.Completed
-                        onEarnedReward(AdNetworkType.META, unitId, claimId)
-                    },
-                    onDismissedWithoutReward = {
-                        _adShowPhase.value = AdShowPhase.Skipped
-                        onDismissedWithoutReward()
-                    },
-                    onFailedToShow = tryNext
-                )
+                val isRewardedInterstitial = candidate.unitId.trim() == settings.metaPlacementRewardedInterstitial.trim() &&
+                    candidate.unitId.isNotBlank()
+                if (isRewardedInterstitial) {
+                    metaAdapter.showRewardedInterstitialAd(
+                        activity = activity,
+                        userId = userId,
+                        placementId = candidate.unitId,
+                        testMode = candidate.useTestMode,
+                        placementTag = placementTag,
+                        onEarnedReward = { unitId, claimId ->
+                            _adShowPhase.value = AdShowPhase.Completed
+                            onEarnedReward(AdNetworkType.META, unitId, claimId)
+                        },
+                        onDismissedWithoutReward = {
+                            _adShowPhase.value = AdShowPhase.Skipped
+                            onDismissedWithoutReward()
+                        },
+                        onFailedToShow = tryNext
+                    )
+                } else {
+                    metaAdapter.showRewardedAd(
+                        activity = activity,
+                        userId = userId,
+                        placementId = candidate.unitId,
+                        testMode = candidate.useTestMode,
+                        placementTag = placementTag,
+                        onEarnedReward = { unitId, claimId ->
+                            _adShowPhase.value = AdShowPhase.Completed
+                            onEarnedReward(AdNetworkType.META, unitId, claimId)
+                        },
+                        onDismissedWithoutReward = {
+                            _adShowPhase.value = AdShowPhase.Skipped
+                            onDismissedWithoutReward()
+                        },
+                        onFailedToShow = tryNext
+                    )
+                }
             }
 
             AdNetworkType.UNITY -> {
@@ -1986,30 +2042,31 @@ fun ArenaBannerAdSlot(
     userRemoveAdsUnlocked: Boolean = false,
     modifier: Modifier = Modifier
 ) {
+    val safeSettings = settings.withProductionAdDefaults()
     val candidates = remember(
         placementTag,
-        settings.adsEnabled,
-        settings.bannerEnabled,
-        settings.homeBannerEnabled,
-        settings.earnBannerEnabled,
-        settings.admobEnabled,
-        settings.admobTestMode,
-        settings.bannerUnitId,
-        settings.unityEnabled,
-        settings.unityTestMode,
-        settings.unityGameId,
-        settings.unityBannerPlacement,
-        settings.metaEnabled,
-        settings.metaTestMode,
-        settings.metaPlacementBanner,
-        settings.fallbackEnabled,
-        settings.priorityOrder,
-        settings.placementConfigs[AdMobSettingsPayload.normalizePlacementKey(placementTag)],
+        safeSettings.adsEnabled,
+        safeSettings.bannerEnabled,
+        safeSettings.homeBannerEnabled,
+        safeSettings.earnBannerEnabled,
+        safeSettings.admobEnabled,
+        safeSettings.admobTestMode,
+        safeSettings.bannerUnitId,
+        safeSettings.unityEnabled,
+        safeSettings.unityTestMode,
+        safeSettings.unityGameId,
+        safeSettings.unityBannerPlacement,
+        safeSettings.metaEnabled,
+        safeSettings.metaTestMode,
+        safeSettings.metaPlacementBanner,
+        safeSettings.fallbackEnabled,
+        safeSettings.priorityOrder,
+        safeSettings.placementConfigs[AdMobSettingsPayload.normalizePlacementKey(placementTag)],
         userRemoveAdsUnlocked
     ) {
         AdsWaterfallPolicy.resolvePlacementCandidates(
             placementKey = placementTag,
-            settings = settings,
+            settings = safeSettings,
             formatOverride = AdFormatType.BANNER,
             isCashRewardPlacement = false,
             userRemoveAdsUnlocked = userRemoveAdsUnlocked,

@@ -68,7 +68,9 @@ class AppOpenAdManager(
 
     fun resolveUnitId(settings: AdMobSettingsPayload): String =
         AdIdSafetyPolicy.resolveAdMobUnitId(
-            configuredId = settings.admobAppOpenUnitId,
+            configuredId = settings.admobAppOpenUnitId.trim().ifBlank {
+                com.example.data.model.ProductionAdDefaults.ADMOB_APP_OPEN_UNIT_ID
+            },
             useTestIds = settings.admobTestMode,
             isDebugBuild = BuildConfig.DEBUG,
             testUnitId = TEST_APP_OPEN_ID

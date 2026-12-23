@@ -9,6 +9,7 @@ import com.example.BuildConfig
 import com.example.data.model.AdAnalyticsEventType
 import com.example.data.model.AdFormatType
 import com.example.data.model.AdNetworkType
+import com.example.data.model.ProductionAdDefaults
 import com.facebook.ads.Ad
 import com.facebook.ads.AdError
 import com.facebook.ads.AdListener
@@ -22,6 +23,8 @@ import com.facebook.ads.NativeAd
 import com.facebook.ads.NativeAdListener
 import com.facebook.ads.NativeBannerAd
 import com.facebook.ads.RewardData
+import com.facebook.ads.RewardedInterstitialAd
+import com.facebook.ads.RewardedInterstitialAdListener
 import com.facebook.ads.RewardedVideoAd
 import com.facebook.ads.RewardedVideoAdListener
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -36,7 +39,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Direct Meta Audience Network (FAN) SDK 6.22.1 adapter supporting
- * Banner, Medium Rectangle, Native, Native Banner, Interstitial, and Rewarded Video.
+ * Banner, Medium Rectangle, Native, Native Banner, Interstitial, Rewarded Video,
+ * and Rewarded Interstitial (kept strictly separate from Rewarded Video to prevent error 1203).
  *
  * Guarantees:
  * - Single coordinated SDK initialization on the main thread with test mode applied BEFORE init.
@@ -80,6 +84,12 @@ class MetaAudienceNetworkAdapter(
     private var loadedRewardedClaimId: String = ""
     private var rewardedReady = false
 
+    private var rewardedInterstitialAd: RewardedInterstitialAd? = null
+    private var loadedRewardedInterstitialPlacement: String = ""
+    private var loadedRewardedInterstitialUserId: String = ""
+    private var loadedRewardedInterstitialClaimId: String = ""
+    private var rewardedInterstitialReady = false
+
     private var interstitialAd: InterstitialAd? = null
     private var loadedInterstitialPlacement: String = ""
     private var interstitialReady = false
@@ -100,7 +110,11 @@ class MetaAudienceNetworkAdapter(
     private var pendingShow: PendingShow? = null
     private var pendingTimeout: Runnable? = null
 
+    private var pendingRewardedInterstitialShow: PendingShow? = null
+    private var pendingRewardedInterstitialTimeout: Runnable? = null
+
     private var activeRewardedCallbacks: ActiveRewardedCallbacks? = null
+    private var activeRewardedInterstitialCallbacks: ActiveRewardedCallbacks? = null
 
     private data class ActiveRewardedCallbacks(
         val onEarned: (unitId: String) -> Unit,
@@ -233,6 +247,14 @@ class MetaAudienceNetworkAdapter(
             loadedRewardedPlacement = ""
             rewardedReady = false
 
+            rewardedInterstitialAd?.destroy()
+            rewardedInterstitialAd = null
+            loadedRewardedInterstitialPlacement = ""
+            loadedRewardedInterstitialUserId = ""
+            loadedRewardedInterstitialClaimId = ""
+            rewardedInterstitialReady = false
+            activeRewardedInterstitialCallbacks = null
+
             interstitialAd?.destroy()
             interstitialAd = null
             loadedInterstitialPlacement = ""
@@ -247,6 +269,10 @@ class MetaAudienceNetworkAdapter(
             pendingTimeout?.let { mainHandler.removeCallbacks(it) }
             pendingTimeout = null
             pendingShow = null
+
+            pendingRewardedInterstitialTimeout?.let { mainHandler.removeCallbacks(it) }
+            pendingRewardedInterstitialTimeout = null
+            pendingRewardedInterstitialShow = null
         }
     }
 
@@ -272,6 +298,14 @@ class MetaAudienceNetworkAdapter(
                 _rewardedState.value = AdLoadState.Failed(msg)
                 updateStatus(AdRuntimeStatus.FAILED, AdFormatType.REWARDED, placementTag, "NO_ID", msg, effectiveTestMode)
                 onDiagnostic(AdDiagnosticStage.FAILED, AdFormatType.REWARDED, placementTag, "", "NO_ID", msg)
+                failPending(msg)
+                return@runOnMain
+            }
+            if (clean == ProductionAdDefaults.META_REWARDED_INTERSTITIAL_PLACEMENT_ID) {
+                val msg = "Meta placement $clean is Rewarded Interstitial and must use RewardedInterstitialAd, not RewardedVideoAd."
+                _rewardedState.value = AdLoadState.Failed(msg)
+                updateStatus(AdRuntimeStatus.FAILED, AdFormatType.REWARDED, placementTag, "FORMAT_MISMATCH", msg, effectiveTestMode)
+                onDiagnostic(AdDiagnosticStage.FAILED, AdFormatType.REWARDED, placementTag, clean, "FORMAT_MISMATCH", msg)
                 failPending(msg)
                 return@runOnMain
             }
@@ -605,6 +639,359 @@ class MetaAudienceNetworkAdapter(
         pendingTimeout?.let { mainHandler.removeCallbacks(it) }
         pendingTimeout = null
         pendingShow = null
+        p.onFailedToShow(message)
+    }
+
+    fun isRewardedInterstitialReady(placementId: String): Boolean {
+        val clean = placementId.trim()
+        return clean.isNotEmpty() && loadedRewardedInterstitialPlacement == clean && rewardedInterstitialReady &&
+            (rewardedInterstitialAd?.isAdLoaded == true) && (rewardedInterstitialAd?.isAdInvalidated == false)
+    }
+
+    /**
+     * Loads a Meta Audience Network Rewarded Interstitial placement using [RewardedInterstitialAd]
+     * (never [RewardedVideoAd], which triggers Meta error 1203 format mismatch).
+     */
+    fun loadRewardedInterstitialAd(
+        placementId: String,
+        testMode: Boolean,
+        placementTag: String = "watch_ad",
+        forceReload: Boolean = false,
+        manualRetry: Boolean = false,
+        userId: String = ""
+    ) {
+        runOnMain {
+            val clean = placementId.trim()
+            val effectiveTestMode = BuildConfig.DEBUG || testMode
+            if (clean.isEmpty()) {
+                val msg = "Meta Rewarded Interstitial Placement ID is not configured."
+                _rewardedState.value = AdLoadState.Failed(msg)
+                updateStatus(AdRuntimeStatus.FAILED, AdFormatType.REWARDED, placementTag, "NO_ID", msg, effectiveTestMode)
+                onDiagnostic(AdDiagnosticStage.FAILED, AdFormatType.REWARDED, placementTag, "", "NO_ID", msg)
+                failPendingRewardedInterstitial(msg)
+                return@runOnMain
+            }
+            if (!context.isNetworkAvailable()) {
+                val msg = "No internet connection available for ads."
+                _rewardedState.value = AdLoadState.Failed(msg)
+                updateStatus(AdRuntimeStatus.FAILED, AdFormatType.REWARDED, placementTag, "NO_NET", msg, effectiveTestMode)
+                onAnalytics(AdNetworkType.META, AdFormatType.REWARDED, placementTag, AdAnalyticsEventType.FAILURE, clean, "NO_NET", msg)
+                onDiagnostic(AdDiagnosticStage.FAILED, AdFormatType.REWARDED, placementTag, clean, "NO_NET", msg)
+                failPendingRewardedInterstitial(msg)
+                return@runOnMain
+            }
+            ensureInitialized(effectiveTestMode)
+
+            val cleanUserId = userId.trim()
+            val userMatches = cleanUserId.isEmpty() ||
+                (loadedRewardedInterstitialUserId == cleanUserId && loadedRewardedInterstitialClaimId.isNotEmpty())
+            if (isRewardedInterstitialReady(clean) && userMatches) {
+                _rewardedState.value = AdLoadState.Ready
+                updateStatus(AdRuntimeStatus.LOADED, AdFormatType.REWARDED, placementTag, testMode = effectiveTestMode)
+                return@runOnMain
+            }
+
+            val slotKey = AdLoadCoordinator.slotKey(AdNetworkType.META, AdFormatType.REWARDED, "ri:$clean")
+            val gate = coordinator.canStartLoad(
+                key = slotKey,
+                minReloadIntervalMs = AdLoadCoordinator.META_FULLSCREEN_MIN_RELOAD_MS,
+                ignoreCooldown = forceReload || manualRetry,
+                manualRetryFloorMs = AdLoadCoordinator.META_FULLSCREEN_MIN_RELOAD_MS,
+                respectBackoffOnManualRetry = true
+            )
+            when (gate) {
+                LoadGateDecision.BlockedInFlight -> {
+                    onDiagnostic(AdDiagnosticStage.COOLDOWN, AdFormatType.REWARDED, placementTag, clean, "IN_FLIGHT", "Already loading rewarded interstitial")
+                    return@runOnMain
+                }
+                is LoadGateDecision.BlockedBackoff -> {
+                    val msg = AdRewardedStateResolver.formatWaitMessage(gate, "Meta")
+                    _rewardedState.value = AdLoadState.Failed(msg)
+                    updateStatus(
+                        status = if (gate.isRateLimited) AdRuntimeStatus.FAILED else _sdkStatus.value.status,
+                        format = AdFormatType.REWARDED,
+                        placement = placementTag,
+                        errorCode = if (gate.isRateLimited) "1002" else _sdkStatus.value.errorCode,
+                        errorMessage = msg,
+                        testMode = effectiveTestMode,
+                        nextRetryAtMillis = coordinator.nextAllowedLoadAtMs(slotKey)
+                    )
+                    failPendingRewardedInterstitial(msg)
+                    return@runOnMain
+                }
+                is LoadGateDecision.BlockedCooldown -> {
+                    val msg = AdRewardedStateResolver.formatWaitMessage(gate, "Meta")
+                    _rewardedState.value = AdLoadState.Failed(msg)
+                    failPendingRewardedInterstitial(msg)
+                    return@runOnMain
+                }
+                is LoadGateDecision.BlockedMaxRetries -> {
+                    val msg = AdRewardedStateResolver.formatWaitMessage(gate, "Meta")
+                    _rewardedState.value = AdLoadState.Failed(msg)
+                    failPendingRewardedInterstitial(msg)
+                    return@runOnMain
+                }
+                LoadGateDecision.Allowed -> Unit
+            }
+
+            rewardedInterstitialAd?.destroy()
+            rewardedInterstitialAd = null
+            rewardedInterstitialReady = false
+            loadedRewardedInterstitialPlacement = clean
+            val dateKey = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+            val boundClaimId = if (cleanUserId.isNotEmpty()) {
+                "ad_meta_ri_${cleanUserId}_${dateKey}_${UUID.randomUUID().toString().replace("-", "").take(10)}"
+            } else {
+                ""
+            }
+            loadedRewardedInterstitialUserId = cleanUserId
+            loadedRewardedInterstitialClaimId = boundClaimId
+            coordinator.onLoadStarted(slotKey)
+            _rewardedState.value = AdLoadState.Loading
+            updateStatus(AdRuntimeStatus.LOADING, AdFormatType.REWARDED, placementTag, testMode = effectiveTestMode)
+            onAnalytics(AdNetworkType.META, AdFormatType.REWARDED, placementTag, AdAnalyticsEventType.REQUEST, clean, "", "")
+            onDiagnostic(AdDiagnosticStage.REQUEST, AdFormatType.REWARDED, placementTag, clean, "", "Requesting Meta rewarded interstitial (test=$effectiveTestMode)")
+
+            try {
+                val ad = RewardedInterstitialAd(appContext, clean)
+                val earnedGuard = AtomicBoolean(false)
+                val listener = object : RewardedInterstitialAdListener {
+                    override fun onError(adObj: Ad?, error: AdError?) {
+                        runOnMain {
+                            rewardedInterstitialReady = false
+                            val code = error?.errorCode?.toString().orEmpty()
+                            val rawMsg = error?.errorMessage?.ifBlank { "Meta error $code" } ?: "Meta rewarded interstitial error"
+                            val isNoFill = error?.errorCode?.let { AdLoadCoordinator.isMetaNoFill(it) } == true
+                            val isRateLimited = AdLoadCoordinator.isMetaRateLimited(code, rawMsg)
+                            val backoffMs = coordinator.onLoadFailed(
+                                key = slotKey,
+                                errorCode = code,
+                                errorMessage = rawMsg,
+                                isNoFill = isNoFill,
+                                isRateLimited = isRateLimited
+                            )
+                            val status = if (isNoFill) AdRuntimeStatus.NO_FILL else AdRuntimeStatus.FAILED
+                            val displayMsg = if (isRateLimited) {
+                                "Ad was re-loaded too frequently (wait ${backoffMs / 1000L}s)"
+                            } else rawMsg
+                            _rewardedState.value = AdLoadState.Failed(displayMsg)
+                            updateStatus(
+                                status = status,
+                                format = AdFormatType.REWARDED,
+                                placement = placementTag,
+                                errorCode = code,
+                                errorMessage = displayMsg,
+                                testMode = effectiveTestMode,
+                                nextRetryAtMillis = coordinator.nextAllowedLoadAtMs(slotKey)
+                            )
+                            onAnalytics(AdNetworkType.META, AdFormatType.REWARDED, placementTag, AdAnalyticsEventType.FAILURE, clean, code, rawMsg)
+                            onDiagnostic(
+                                if (isNoFill) AdDiagnosticStage.NO_FILL else AdDiagnosticStage.FAILED,
+                                AdFormatType.REWARDED,
+                                placementTag,
+                                clean,
+                                code,
+                                displayMsg
+                            )
+                            failPendingRewardedInterstitial(displayMsg)
+                        }
+                    }
+
+                    override fun onAdLoaded(adObj: Ad?) {
+                        runOnMain {
+                            if (loadedRewardedInterstitialPlacement != clean) return@runOnMain
+                            coordinator.onLoadSucceeded(slotKey)
+                            rewardedInterstitialReady = true
+                            _rewardedState.value = AdLoadState.Ready
+                            updateStatus(AdRuntimeStatus.LOADED, AdFormatType.REWARDED, placementTag, testMode = effectiveTestMode)
+                            onAnalytics(AdNetworkType.META, AdFormatType.REWARDED, placementTag, AdAnalyticsEventType.LOAD, clean, "", "")
+                            onDiagnostic(AdDiagnosticStage.LOADED, AdFormatType.REWARDED, placementTag, clean, "", "Rewarded interstitial loaded")
+                            val pending = pendingRewardedInterstitialShow
+                            if (pending != null && pending.placementId == clean) {
+                                pendingRewardedInterstitialTimeout?.let { mainHandler.removeCallbacks(it) }
+                                pendingRewardedInterstitialTimeout = null
+                                pendingRewardedInterstitialShow = null
+                                presentRewardedInterstitialInternal(ad, pending)
+                            }
+                        }
+                    }
+
+                    override fun onAdClicked(adObj: Ad?) {
+                        AnalyticsManager.logAdEvent(
+                            eventName = AnalyticsManager.EVENT_AD_CLICKED,
+                            network = AdNetworkType.META.name,
+                            format = AdFormatType.REWARDED.name,
+                            placementKey = placementTag,
+                            isTestMode = effectiveTestMode
+                        )
+                    }
+
+                    override fun onLoggingImpression(adObj: Ad?) {
+                        runOnMain {
+                            updateStatus(AdRuntimeStatus.SHOWING, AdFormatType.REWARDED, placementTag, testMode = effectiveTestMode)
+                            onAnalytics(AdNetworkType.META, AdFormatType.REWARDED, placementTag, AdAnalyticsEventType.IMPRESSION, clean, "", "")
+                            onDiagnostic(AdDiagnosticStage.SHOWING, AdFormatType.REWARDED, placementTag, clean, "", "Impression logged")
+                        }
+                    }
+
+                    override fun onRewardedInterstitialCompleted() {
+                        runOnMain {
+                            if (earnedGuard.compareAndSet(false, true)) {
+                                onDiagnostic(AdDiagnosticStage.REWARD, AdFormatType.REWARDED, placementTag, clean, "", "Rewarded interstitial completed")
+                                activeRewardedInterstitialCallbacks?.let { cb ->
+                                    onAnalytics(AdNetworkType.META, AdFormatType.REWARDED, placementTag, AdAnalyticsEventType.COMPLETE, clean, "", "")
+                                    cb.onEarned(clean)
+                                }
+                            }
+                        }
+                    }
+
+                    override fun onRewardedInterstitialClosed() {
+                        runOnMain {
+                            rewardedInterstitialReady = false
+                            coordinator.onAdDismissed(slotKey, AdLoadCoordinator.META_FULLSCREEN_MIN_RELOAD_MS)
+                            val cb = activeRewardedInterstitialCallbacks
+                            activeRewardedInterstitialCallbacks = null
+                            ad.destroy()
+                            if (rewardedInterstitialAd === ad) rewardedInterstitialAd = null
+                            _rewardedState.value = AdLoadState.Idle
+                            updateStatus(AdRuntimeStatus.READY, AdFormatType.REWARDED, placementTag, testMode = effectiveTestMode)
+                            onDiagnostic(AdDiagnosticStage.DISMISSED, AdFormatType.REWARDED, placementTag, clean, "", "Rewarded interstitial closed (earned=${earnedGuard.get()})")
+                            if (!earnedGuard.get()) {
+                                cb?.onDismissedWithoutReward?.invoke()
+                            }
+                        }
+                    }
+                }
+                rewardedInterstitialAd = ad
+                val loadCfgBuilder = ad.buildLoadAdConfig().withAdListener(listener)
+                if (cleanUserId.isNotEmpty() && boundClaimId.isNotEmpty()) {
+                    loadCfgBuilder.withRewardData(RewardData(cleanUserId, boundClaimId))
+                }
+                ad.loadAd(loadCfgBuilder.build())
+            } catch (e: Exception) {
+                val msg = e.localizedMessage ?: "Meta rewarded interstitial load error"
+                coordinator.onLoadFailed(slotKey, "EXC", msg)
+                _rewardedState.value = AdLoadState.Failed(msg)
+                updateStatus(AdRuntimeStatus.FAILED, AdFormatType.REWARDED, placementTag, "EXC", msg, effectiveTestMode)
+                onAnalytics(AdNetworkType.META, AdFormatType.REWARDED, placementTag, AdAnalyticsEventType.FAILURE, clean, "EXC", msg)
+                failPendingRewardedInterstitial(msg)
+            }
+        }
+    }
+
+    fun showRewardedInterstitialAd(
+        activity: Activity,
+        userId: String,
+        placementId: String,
+        placementTag: String,
+        testMode: Boolean,
+        onEarnedReward: (resolvedUnitId: String, claimId: String) -> Unit,
+        onDismissedWithoutReward: () -> Unit,
+        onFailedToShow: (String) -> Unit
+    ) {
+        runOnMain {
+            val clean = placementId.trim()
+            val effectiveTestMode = BuildConfig.DEBUG || testMode
+            if (clean.isEmpty()) {
+                onFailedToShow("Meta Rewarded Interstitial Placement ID is not configured.")
+                return@runOnMain
+            }
+            if (activity.isFinishing || activity.isDestroyed) {
+                onFailedToShow("Screen closing before ad could open.")
+                return@runOnMain
+            }
+            val current = rewardedInterstitialAd
+            val cleanUserId = userId.trim()
+            val isBoundForUser = cleanUserId.isEmpty() ||
+                (loadedRewardedInterstitialUserId == cleanUserId && loadedRewardedInterstitialClaimId.isNotEmpty())
+            if (isRewardedInterstitialReady(clean) && current != null && isBoundForUser) {
+                cancelPendingShow()
+                presentRewardedInterstitialInternal(
+                    ad = current,
+                    pending = PendingShow(
+                        activityRef = WeakReference(activity),
+                        userId = userId,
+                        placementId = clean,
+                        placementTag = placementTag,
+                        testMode = effectiveTestMode,
+                        onEarnedReward = onEarnedReward,
+                        onDismissedWithoutReward = onDismissedWithoutReward,
+                        onFailedToShow = onFailedToShow
+                    )
+                )
+                return@runOnMain
+            }
+
+            pendingRewardedInterstitialTimeout?.let { mainHandler.removeCallbacks(it) }
+            pendingRewardedInterstitialShow = PendingShow(
+                activityRef = WeakReference(activity),
+                userId = userId,
+                placementId = clean,
+                placementTag = placementTag,
+                testMode = effectiveTestMode,
+                onEarnedReward = onEarnedReward,
+                onDismissedWithoutReward = onDismissedWithoutReward,
+                onFailedToShow = onFailedToShow
+            )
+            val timeout = Runnable {
+                val p = pendingRewardedInterstitialShow ?: return@Runnable
+                pendingRewardedInterstitialShow = null
+                pendingRewardedInterstitialTimeout = null
+                p.onFailedToShow("Meta Rewarded Interstitial Ad timed out.")
+            }
+            pendingRewardedInterstitialTimeout = timeout
+            mainHandler.postDelayed(timeout, 10_000L)
+
+            onDiagnostic(AdDiagnosticStage.SHOW_REQUEST, AdFormatType.REWARDED, placementTag, clean, "", "Waiting for Meta rewarded interstitial")
+            val slotKey = AdLoadCoordinator.slotKey(AdNetworkType.META, AdFormatType.REWARDED, "ri:$clean")
+            if (coordinator.isLoading(slotKey) && loadedRewardedInterstitialPlacement == clean) {
+                return@runOnMain
+            }
+            loadRewardedInterstitialAd(
+                placementId = clean,
+                testMode = effectiveTestMode,
+                placementTag = placementTag,
+                forceReload = false,
+                manualRetry = true,
+                userId = cleanUserId
+            )
+        }
+    }
+
+    private fun presentRewardedInterstitialInternal(ad: RewardedInterstitialAd, pending: PendingShow) {
+        val act = pending.activityRef.get()
+        if (act == null || act.isFinishing || act.isDestroyed || !ad.isAdLoaded || ad.isAdInvalidated) {
+            pending.onFailedToShow("Meta Rewarded Interstitial Ad is not ready.")
+            return
+        }
+        val slotKey = AdLoadCoordinator.slotKey(AdNetworkType.META, AdFormatType.REWARDED, "ri:${pending.placementId}")
+        rewardedInterstitialReady = false
+        coordinator.onAdShown(slotKey)
+        updateStatus(AdRuntimeStatus.SHOWING, AdFormatType.REWARDED, pending.placementTag, testMode = pending.testMode)
+
+        val dateKey = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+        val claimId = loadedRewardedInterstitialClaimId.takeIf { it.isNotBlank() && loadedRewardedInterstitialUserId == pending.userId.trim() }
+            ?: "ad_meta_ri_${pending.userId}_${dateKey}_${UUID.randomUUID().toString().replace("-", "").take(10)}"
+        activeRewardedInterstitialCallbacks = ActiveRewardedCallbacks(
+            onEarned = { unitId -> pending.onEarnedReward(unitId, claimId) },
+            onDismissedWithoutReward = pending.onDismissedWithoutReward
+        )
+        try {
+            ad.show()
+        } catch (e: Exception) {
+            activeRewardedInterstitialCallbacks = null
+            coordinator.onAdDismissed(slotKey, AdLoadCoordinator.META_FULLSCREEN_MIN_RELOAD_MS)
+            updateStatus(AdRuntimeStatus.FAILED, AdFormatType.REWARDED, pending.placementTag, "SHOW_EXC", e.localizedMessage.orEmpty(), pending.testMode)
+            pending.onFailedToShow(e.localizedMessage ?: "Meta rewarded interstitial show failed.")
+        }
+    }
+
+    private fun failPendingRewardedInterstitial(message: String) {
+        val p = pendingRewardedInterstitialShow ?: return
+        pendingRewardedInterstitialTimeout?.let { mainHandler.removeCallbacks(it) }
+        pendingRewardedInterstitialTimeout = null
+        pendingRewardedInterstitialShow = null
         p.onFailedToShow(message)
     }
 

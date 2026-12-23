@@ -197,9 +197,10 @@ class AdminRepository(
     fun observeAdMobSettings(): Flow<AdMobSettingsPayload> =
         db.collection("app_settings").document("admob").snapshots().map { snap ->
             val setting = snap.toObject(AppSetting::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-            if (setting != null && setting.payloadJson.isNotBlank()) {
+            val decoded = if (setting != null && setting.payloadJson.isNotBlank()) {
                 try { json.decodeFromString<AdMobSettingsPayload>(setting.payloadJson) } catch (_: Exception) { AdMobSettingsPayload() }
             } else AdMobSettingsPayload()
+            decoded.withProductionAdDefaults()
         }
 
     fun observeAdMobAppIdConfig(): Flow<AdMobAppIdConfigPayload> =
@@ -1390,10 +1391,16 @@ class AdminRepository(
             bannerNetwork = effectiveBannerNet,
             interstitialNetwork = effectiveInterstitialNet,
             rewardedNetwork = effectiveRewardNet,
+            metaAppId = settings.metaAppId.trim(),
+            metaPlacementBanner = settings.metaPlacementBanner.trim(),
+            metaPlacementMediumRectangle = settings.metaPlacementMediumRectangle.trim(),
+            metaPlacementInterstitial = settings.metaPlacementInterstitial.trim(),
+            metaPlacementRewarded = settings.metaPlacementRewarded.trim(),
+            metaPlacementRewardedInterstitial = settings.metaPlacementRewardedInterstitial.trim(),
             metaPlacementNative = settings.metaPlacementNative.trim(),
             metaPlacementNativeBanner = settings.metaPlacementNativeBanner.trim(),
             admobNativeUnitId = settings.admobNativeUnitId.trim()
-        )
+        ).withProductionAdDefaults()
         return saveSetting("admob", json.encodeToString(normalized), "Updated Ads networks & placement configuration")
     }
 

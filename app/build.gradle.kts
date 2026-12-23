@@ -60,6 +60,7 @@ fun resolveBackendBaseUrl(): String {
 
 fun resolveAdMobAppId(): String {
   val testAppId = "ca-app-pub-3940256099942544~3347511713"
+  val productionAppId = "ca-app-pub-9135467957897987~1907996467"
   val appIdPattern = Regex("^ca-app-pub-\\d{16}~\\d{10}$")
 
   val isReleasePackageTask = gradle.startParameter.taskNames.any { task ->
@@ -102,8 +103,11 @@ fun resolveAdMobAppId(): String {
   }
 
   if (isReleasePackageTask) {
+    if (configured == null) {
+      logger.lifecycle("ADMOB_APP_ID not overridden; using configured production AdMob App ID for release manifest placeholder.")
+      return productionAppId
+    }
     val reason = when {
-      configured == null -> "ADMOB_APP_ID is missing or empty."
       configured.contains('/') -> "ADMOB_APP_ID contains '/' (looks like an Ad Unit ID instead of an App ID with '~')."
       else -> "ADMOB_APP_ID ('$configured') does not match required format ca-app-pub-16digits~10digits."
     }

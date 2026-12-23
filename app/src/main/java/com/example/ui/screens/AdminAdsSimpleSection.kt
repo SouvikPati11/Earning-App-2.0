@@ -60,6 +60,7 @@ import com.example.data.model.AdNetworkType
 import com.example.data.model.AdPlacementConfig
 import com.example.data.model.AdPlacementKeys
 import com.example.data.model.GlobalAdMode
+import com.example.data.model.ProductionAdDefaults
 import com.example.domain.AdResolutionDiagnosticCode
 import com.example.domain.AdsWaterfallPolicy
 import com.example.ui.components.Arena3dCard
@@ -133,22 +134,24 @@ internal fun AdminAdsNetworksAndPlacementsContent(
     var appOpenCooldownSec by remember(adMobSettings) { mutableStateOf(adMobSettings.appOpenCooldownSeconds.toString()) }
     var appOpenDailyLimit by remember(adMobSettings) { mutableStateOf(adMobSettings.appOpenDailyLimit.toString()) }
 
-    var unityGameId by remember(adMobSettings) { mutableStateOf(adMobSettings.unityGameId.ifBlank { "800500675" }) }
-    var unityBannerId by remember(adMobSettings) { mutableStateOf(adMobSettings.unityBannerPlacement.ifBlank { "BP_Banner_Android" }) }
-    var unityInterstitialId by remember(adMobSettings) { mutableStateOf(adMobSettings.unityInterstitialPlacement.ifBlank { "BP_Interstitial_Android" }) }
-    var unityRewardedId by remember(adMobSettings) { mutableStateOf(adMobSettings.unityRewardedPlacement.ifBlank { "BP_Rewarded_Android" }) }
+    var unityGameId by remember(adMobSettings) { mutableStateOf(adMobSettings.unityGameId.ifBlank { ProductionAdDefaults.UNITY_GAME_ID }) }
+    var unityBannerId by remember(adMobSettings) { mutableStateOf(adMobSettings.unityBannerPlacement.ifBlank { ProductionAdDefaults.UNITY_BANNER_PLACEMENT }) }
+    var unityInterstitialId by remember(adMobSettings) { mutableStateOf(adMobSettings.unityInterstitialPlacement.ifBlank { ProductionAdDefaults.UNITY_INTERSTITIAL_PLACEMENT }) }
+    var unityRewardedId by remember(adMobSettings) { mutableStateOf(adMobSettings.unityRewardedPlacement.ifBlank { ProductionAdDefaults.UNITY_REWARDED_PLACEMENT }) }
 
-    var rewardedUnit by remember(adMobSettings) { mutableStateOf(adMobSettings.rewardedUnitId) }
-    var bannerUnit by remember(adMobSettings) { mutableStateOf(adMobSettings.bannerUnitId) }
-    var interstitialUnit by remember(adMobSettings) { mutableStateOf(adMobSettings.interstitialUnitId) }
-    var admobNativeUnit by remember(adMobSettings) { mutableStateOf(adMobSettings.admobNativeUnitId) }
-    var appOpenUnit by remember(adMobSettings) { mutableStateOf(adMobSettings.admobAppOpenUnitId) }
+    var rewardedUnit by remember(adMobSettings) { mutableStateOf(adMobSettings.rewardedUnitId.ifBlank { ProductionAdDefaults.ADMOB_REWARDED_UNIT_ID }) }
+    var bannerUnit by remember(adMobSettings) { mutableStateOf(adMobSettings.bannerUnitId.ifBlank { ProductionAdDefaults.ADMOB_BANNER_UNIT_ID }) }
+    var interstitialUnit by remember(adMobSettings) { mutableStateOf(adMobSettings.interstitialUnitId.ifBlank { ProductionAdDefaults.ADMOB_INTERSTITIAL_UNIT_ID }) }
+    var admobNativeUnit by remember(adMobSettings) { mutableStateOf(adMobSettings.admobNativeUnitId.ifBlank { ProductionAdDefaults.ADMOB_NATIVE_UNIT_ID }) }
+    var appOpenUnit by remember(adMobSettings) { mutableStateOf(adMobSettings.admobAppOpenUnitId.ifBlank { ProductionAdDefaults.ADMOB_APP_OPEN_UNIT_ID }) }
 
-    var metaBannerId by remember(adMobSettings) { mutableStateOf(adMobSettings.metaPlacementBanner) }
-    var metaInterstitialId by remember(adMobSettings) { mutableStateOf(adMobSettings.metaPlacementInterstitial) }
+    var metaBannerId by remember(adMobSettings) { mutableStateOf(adMobSettings.metaPlacementBanner.ifBlank { ProductionAdDefaults.META_BANNER_PLACEMENT_ID }) }
+    var metaMediumRectId by remember(adMobSettings) { mutableStateOf(adMobSettings.metaPlacementMediumRectangle.ifBlank { ProductionAdDefaults.META_MEDIUM_RECTANGLE_PLACEMENT_ID }) }
+    var metaInterstitialId by remember(adMobSettings) { mutableStateOf(adMobSettings.metaPlacementInterstitial.ifBlank { ProductionAdDefaults.META_INTERSTITIAL_PLACEMENT_ID }) }
     var metaRewardedId by remember(adMobSettings) { mutableStateOf(adMobSettings.metaPlacementRewarded) }
-    var metaNativeId by remember(adMobSettings) { mutableStateOf(adMobSettings.metaPlacementNative) }
-    var metaNativeBannerId by remember(adMobSettings) { mutableStateOf(adMobSettings.metaPlacementNativeBanner) }
+    var metaRewardedInterstitialId by remember(adMobSettings) { mutableStateOf(adMobSettings.metaPlacementRewardedInterstitial.ifBlank { ProductionAdDefaults.META_REWARDED_INTERSTITIAL_PLACEMENT_ID }) }
+    var metaNativeId by remember(adMobSettings) { mutableStateOf(adMobSettings.metaPlacementNative.ifBlank { ProductionAdDefaults.META_NATIVE_PLACEMENT_ID }) }
+    var metaNativeBannerId by remember(adMobSettings) { mutableStateOf(adMobSettings.metaPlacementNativeBanner.ifBlank { ProductionAdDefaults.META_NATIVE_BANNER_PLACEMENT_ID }) }
 
     var adRewardBcp by remember(adMobSettings) { mutableStateOf(adMobSettings.rewardBcpPerAd.toString()) }
     var adLimit by remember(adMobSettings) { mutableStateOf(adMobSettings.dailyAdLimit.toString()) }
@@ -190,7 +193,8 @@ internal fun AdminAdsNetworksAndPlacementsContent(
         priorityOrder, fallbackEnabled, unityGameId, unityBannerId,
         unityInterstitialId, unityRewardedId, rewardedUnit, bannerUnit,
         interstitialUnit, admobNativeUnit, appOpenUnit,
-        metaBannerId, metaInterstitialId, metaRewardedId, metaNativeId, metaNativeBannerId,
+        metaBannerId, metaMediumRectId, metaInterstitialId, metaRewardedId,
+        metaRewardedInterstitialId, metaNativeId, metaNativeBannerId,
         placementMap
     ) {
         adMobSettings.copy(
@@ -201,18 +205,21 @@ internal fun AdminAdsNetworksAndPlacementsContent(
             metaTestMode = false,
             priorityOrder = priorityOrder.map { it.name },
             fallbackEnabled = fallbackEnabled,
-            unityGameId = unityGameId.trim().ifBlank { "800500675" },
-            unityBannerPlacement = unityBannerId.trim().ifBlank { "BP_Banner_Android" },
-            unityInterstitialPlacement = unityInterstitialId.trim().ifBlank { "BP_Interstitial_Android" },
-            unityRewardedPlacement = unityRewardedId.trim().ifBlank { "BP_Rewarded_Android" },
+            unityGameId = unityGameId.trim().ifBlank { ProductionAdDefaults.UNITY_GAME_ID },
+            unityBannerPlacement = unityBannerId.trim().ifBlank { ProductionAdDefaults.UNITY_BANNER_PLACEMENT },
+            unityInterstitialPlacement = unityInterstitialId.trim().ifBlank { ProductionAdDefaults.UNITY_INTERSTITIAL_PLACEMENT },
+            unityRewardedPlacement = unityRewardedId.trim().ifBlank { ProductionAdDefaults.UNITY_REWARDED_PLACEMENT },
             rewardedUnitId = rewardedUnit.trim(),
             bannerUnitId = bannerUnit.trim(),
             interstitialUnitId = interstitialUnit.trim(),
             admobNativeUnitId = admobNativeUnit.trim(),
             admobAppOpenUnitId = appOpenUnit.trim(),
+            metaAppId = adMobSettings.metaAppId.ifBlank { ProductionAdDefaults.META_APP_ID },
             metaPlacementBanner = metaBannerId.trim(),
+            metaPlacementMediumRectangle = metaMediumRectId.trim(),
             metaPlacementInterstitial = metaInterstitialId.trim(),
             metaPlacementRewarded = metaRewardedId.trim(),
+            metaPlacementRewardedInterstitial = metaRewardedInterstitialId.trim(),
             metaPlacementNative = metaNativeId.trim(),
             metaPlacementNativeBanner = metaNativeBannerId.trim(),
             placementConfigs = placementMap.mapValues { (_, cfg) ->
@@ -481,10 +488,12 @@ internal fun AdminAdsNetworksAndPlacementsContent(
                 Arena3dTextField(value = appOpenUnit, onValueChange = { appOpenUnit = it }, label = "App Open Unit ID")
 
                 Spacer(Modifier.height(4.dp))
-                Text("Meta Defaults", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-                Arena3dTextField(value = metaBannerId, onValueChange = { metaBannerId = it }, label = "Banner / 300×250 Placement ID")
+                Text("Meta Defaults (App ID: ${ProductionAdDefaults.META_APP_ID})", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                Arena3dTextField(value = metaBannerId, onValueChange = { metaBannerId = it }, label = "Banner (320×50) Placement ID")
+                Arena3dTextField(value = metaMediumRectId, onValueChange = { metaMediumRectId = it }, label = "Medium Rectangle (300×250) Placement ID")
                 Arena3dTextField(value = metaInterstitialId, onValueChange = { metaInterstitialId = it }, label = "Interstitial Placement ID")
-                Arena3dTextField(value = metaRewardedId, onValueChange = { metaRewardedId = it }, label = "Rewarded Placement ID")
+                Arena3dTextField(value = metaRewardedInterstitialId, onValueChange = { metaRewardedInterstitialId = it }, label = "Rewarded Interstitial Placement ID")
+                Arena3dTextField(value = metaRewardedId, onValueChange = { metaRewardedId = it }, label = "Rewarded Video Placement ID (optional)")
                 Arena3dTextField(value = metaNativeId, onValueChange = { metaNativeId = it }, label = "Native Placement ID")
                 Arena3dTextField(value = metaNativeBannerId, onValueChange = { metaNativeBannerId = it }, label = "Native Banner Placement ID")
             }

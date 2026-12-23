@@ -756,6 +756,33 @@ data class AdClaimRecord(
     @ServerTimestamp val createdAt: Timestamp? = null
 )
 
+/**
+ * Exact production ad configuration supplied for Google AdMob, Meta Audience Network, and Unity Ads.
+ * Debug builds still enforce Google test ad units via [com.example.core.AdIdSafetyPolicy] to prevent invalid traffic.
+ */
+object ProductionAdDefaults {
+    const val ADMOB_APP_ID = "ca-app-pub-9135467957897987~1907996467"
+    const val ADMOB_BANNER_UNIT_ID = "ca-app-pub-9135467957897987/8205452055"
+    const val ADMOB_INTERSTITIAL_UNIT_ID = "ca-app-pub-9135467957897987/2998879916"
+    const val ADMOB_REWARDED_UNIT_ID = "ca-app-pub-9135467957897987/8171315545"
+    const val ADMOB_NATIVE_UNIT_ID = "ca-app-pub-9135467957897987/4074635358"
+    const val ADMOB_APP_OPEN_UNIT_ID = "ca-app-pub-9135467957897987/3883063663"
+
+    const val META_APP_ID = "2128358804481716"
+    const val META_BANNER_PLACEMENT_ID = "2128358804481716_2128362911147972"
+    const val META_MEDIUM_RECTANGLE_PLACEMENT_ID = "2128358804481716_2130208210963442"
+    const val META_INTERSTITIAL_PLACEMENT_ID = "2128358804481716_2128363187814611"
+    /** Meta Rewarded Interstitial placement — MUST use RewardedInterstitialAd, NEVER RewardedVideoAd. */
+    const val META_REWARDED_INTERSTITIAL_PLACEMENT_ID = "2128358804481716_2130207727630157"
+    const val META_NATIVE_PLACEMENT_ID = "2128358804481716_2130208467630083"
+    const val META_NATIVE_BANNER_PLACEMENT_ID = "2128358804481716_2130208820963381"
+
+    const val UNITY_GAME_ID = "800500675"
+    const val UNITY_BANNER_PLACEMENT = "BP_Banner_Android"
+    const val UNITY_INTERSTITIAL_PLACEMENT = "BP_Interstitial_Android"
+    const val UNITY_REWARDED_PLACEMENT = "BP_Rewarded_Android"
+}
+
 @Serializable
 data class AdMobSettingsPayload(
     val adsEnabled: Boolean = true,
@@ -765,7 +792,7 @@ data class AdMobSettingsPayload(
     val metaEnabled: Boolean = false,
     val admobTestMode: Boolean = false,
     val unityTestMode: Boolean = false,
-    val metaTestMode: Boolean = true,
+    val metaTestMode: Boolean = false,
     val rewardedEnabled: Boolean = true,
     val bannerEnabled: Boolean = true,
     val homeBannerEnabled: Boolean = true,
@@ -784,27 +811,67 @@ data class AdMobSettingsPayload(
     val bannerNetwork: String = AdNetworkType.ADMOB.name,
     val interstitialNetwork: String = AdNetworkType.ADMOB.name,
     val rewardedNetwork: String = AdNetworkType.ADMOB.name,
-    val unityGameId: String = "800500675",
-    val unityBannerPlacement: String = "BP_Banner_Android",
-    val unityInterstitialPlacement: String = "BP_Interstitial_Android",
-    val unityRewardedPlacement: String = "BP_Rewarded_Android",
-    val rewardedUnitId: String = "",
-    val bannerUnitId: String = "",
-    val interstitialUnitId: String = "",
-    val admobAppOpenUnitId: String = "",
-    val metaPlacementBanner: String = "",
-    val metaPlacementInterstitial: String = "",
+    val unityGameId: String = ProductionAdDefaults.UNITY_GAME_ID,
+    val unityBannerPlacement: String = ProductionAdDefaults.UNITY_BANNER_PLACEMENT,
+    val unityInterstitialPlacement: String = ProductionAdDefaults.UNITY_INTERSTITIAL_PLACEMENT,
+    val unityRewardedPlacement: String = ProductionAdDefaults.UNITY_REWARDED_PLACEMENT,
+    val rewardedUnitId: String = ProductionAdDefaults.ADMOB_REWARDED_UNIT_ID,
+    val bannerUnitId: String = ProductionAdDefaults.ADMOB_BANNER_UNIT_ID,
+    val interstitialUnitId: String = ProductionAdDefaults.ADMOB_INTERSTITIAL_UNIT_ID,
+    val admobAppOpenUnitId: String = ProductionAdDefaults.ADMOB_APP_OPEN_UNIT_ID,
+    val metaAppId: String = ProductionAdDefaults.META_APP_ID,
+    val metaPlacementBanner: String = ProductionAdDefaults.META_BANNER_PLACEMENT_ID,
+    val metaPlacementMediumRectangle: String = ProductionAdDefaults.META_MEDIUM_RECTANGLE_PLACEMENT_ID,
+    val metaPlacementInterstitial: String = ProductionAdDefaults.META_INTERSTITIAL_PLACEMENT_ID,
+    /** Reserved strictly for standard Meta RewardedVideoAd placements (none supplied). */
     val metaPlacementRewarded: String = "",
+    /** Meta Rewarded Interstitial placement (requires RewardedInterstitialAd API). */
+    val metaPlacementRewardedInterstitial: String = ProductionAdDefaults.META_REWARDED_INTERSTITIAL_PLACEMENT_ID,
     val rewardBcpPerAd: Long = 20L,
     val dailyAdLimit: Long = 5L,
     val perUserTotalAdLimit: Long = 0L,
     val ssvEnabled: Boolean = false,
     val ssvNote: String = "",
     val placementConfigs: Map<String, AdPlacementConfig> = emptyMap(),
-    val metaPlacementNative: String = "",
-    val metaPlacementNativeBanner: String = "",
-    val admobNativeUnitId: String = ""
+    val metaPlacementNative: String = ProductionAdDefaults.META_NATIVE_PLACEMENT_ID,
+    val metaPlacementNativeBanner: String = ProductionAdDefaults.META_NATIVE_BANNER_PLACEMENT_ID,
+    val admobNativeUnitId: String = ProductionAdDefaults.ADMOB_NATIVE_UNIT_ID
 ) {
+    /**
+     * Fills blank legacy Firestore unit/placement fields from [ProductionAdDefaults] and prevents the
+     * Meta Rewarded Interstitial placement ID from ever leaking into standard RewardedVideoAd.
+     */
+    fun withProductionAdDefaults(): AdMobSettingsPayload {
+        val rawMetaRew = metaPlacementRewarded.trim()
+        val rawMetaRewInt = metaPlacementRewardedInterstitial.trim()
+        val misplacedRewardedInterstitial = rawMetaRew == ProductionAdDefaults.META_REWARDED_INTERSTITIAL_PLACEMENT_ID
+        val safeMetaRewarded = if (misplacedRewardedInterstitial) "" else rawMetaRew
+        val safeMetaRewardedInterstitial = when {
+            rawMetaRewInt.isNotBlank() -> rawMetaRewInt
+            misplacedRewardedInterstitial -> rawMetaRew
+            else -> ProductionAdDefaults.META_REWARDED_INTERSTITIAL_PLACEMENT_ID
+        }
+        return copy(
+            unityGameId = unityGameId.trim().ifBlank { ProductionAdDefaults.UNITY_GAME_ID },
+            unityBannerPlacement = unityBannerPlacement.trim().ifBlank { ProductionAdDefaults.UNITY_BANNER_PLACEMENT },
+            unityInterstitialPlacement = unityInterstitialPlacement.trim().ifBlank { ProductionAdDefaults.UNITY_INTERSTITIAL_PLACEMENT },
+            unityRewardedPlacement = unityRewardedPlacement.trim().ifBlank { ProductionAdDefaults.UNITY_REWARDED_PLACEMENT },
+            rewardedUnitId = rewardedUnitId.trim().ifBlank { ProductionAdDefaults.ADMOB_REWARDED_UNIT_ID },
+            bannerUnitId = bannerUnitId.trim().ifBlank { ProductionAdDefaults.ADMOB_BANNER_UNIT_ID },
+            interstitialUnitId = interstitialUnitId.trim().ifBlank { ProductionAdDefaults.ADMOB_INTERSTITIAL_UNIT_ID },
+            admobNativeUnitId = admobNativeUnitId.trim().ifBlank { ProductionAdDefaults.ADMOB_NATIVE_UNIT_ID },
+            admobAppOpenUnitId = admobAppOpenUnitId.trim().ifBlank { ProductionAdDefaults.ADMOB_APP_OPEN_UNIT_ID },
+            metaAppId = metaAppId.trim().ifBlank { ProductionAdDefaults.META_APP_ID },
+            metaPlacementBanner = metaPlacementBanner.trim().ifBlank { ProductionAdDefaults.META_BANNER_PLACEMENT_ID },
+            metaPlacementMediumRectangle = metaPlacementMediumRectangle.trim().ifBlank { ProductionAdDefaults.META_MEDIUM_RECTANGLE_PLACEMENT_ID },
+            metaPlacementInterstitial = metaPlacementInterstitial.trim().ifBlank { ProductionAdDefaults.META_INTERSTITIAL_PLACEMENT_ID },
+            metaPlacementRewarded = safeMetaRewarded,
+            metaPlacementRewardedInterstitial = safeMetaRewardedInterstitial,
+            metaPlacementNative = metaPlacementNative.trim().ifBlank { ProductionAdDefaults.META_NATIVE_PLACEMENT_ID },
+            metaPlacementNativeBanner = metaPlacementNativeBanner.trim().ifBlank { ProductionAdDefaults.META_NATIVE_BANNER_PLACEMENT_ID }
+        )
+    }
+
     fun effectiveAdMode(): GlobalAdMode {
         if (activeAdMode.isNotBlank()) {
             GlobalAdMode.entries.firstOrNull { it.name == activeAdMode }?.let { return it }

@@ -265,13 +265,15 @@ fun AuthenticatedAppScaffold(
         }
     }
 
-    LaunchedEffect(unityS2sVerifiedOnServer) {
+    LaunchedEffect(unityS2sVerifiedOnServer, metaSsvVerifiedOnServer) {
         activeAdsManager.setUnityS2sVerifiedOnServer(unityS2sVerifiedOnServer)
+        activeAdsManager.setMetaSsvVerifiedOnServer(metaSsvVerifiedOnServer)
     }
 
-    LaunchedEffect(adMobSettings, userProfile?.removeAdsUnlocked, unityS2sVerifiedOnServer, currentUserId) {
+    LaunchedEffect(adMobSettings, userProfile?.removeAdsUnlocked, unityS2sVerifiedOnServer, metaSsvVerifiedOnServer, currentUserId) {
         val removeAds = userProfile?.removeAdsUnlocked == true
         activeAdsManager.setUnityS2sVerifiedOnServer(unityS2sVerifiedOnServer)
+        activeAdsManager.setMetaSsvVerifiedOnServer(metaSsvVerifiedOnServer)
         activeAdsManager.preloadConfiguredAds(adMobSettings, userRemoveAdsUnlocked = removeAds, userId = currentUserId)
         appOpenAdManager?.preloadIfEligible(adMobSettings)
     }

@@ -1611,7 +1611,8 @@ object AdsWaterfallPolicy {
             AdFormatType.NATIVE, AdFormatType.NATIVE_BANNER, AdFormatType.APP_OPEN -> ""
         }
         AdNetworkType.META -> when (format) {
-            AdFormatType.BANNER, AdFormatType.MEDIUM_RECTANGLE -> settings.metaPlacementBanner.trim()
+            AdFormatType.BANNER -> settings.metaPlacementBanner.trim()
+            AdFormatType.MEDIUM_RECTANGLE -> settings.metaPlacementMediumRectangle.trim()
             AdFormatType.NATIVE -> settings.metaPlacementNative.trim()
             AdFormatType.NATIVE_BANNER -> settings.metaPlacementNativeBanner.trim()
             AdFormatType.INTERSTITIAL -> settings.metaPlacementInterstitial.trim()
