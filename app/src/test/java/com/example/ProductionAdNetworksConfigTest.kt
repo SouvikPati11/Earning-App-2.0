@@ -10,6 +10,8 @@ import com.example.data.model.AdPlacementKeys
 import com.example.data.model.ProductionAdDefaults
 import com.example.domain.AdResolutionDiagnosticCode
 import com.example.domain.AdsWaterfallPolicy
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -227,5 +229,64 @@ class ProductionAdNetworksConfigTest {
                 forceTestMode = false
             )
         )
+    }
+
+    @Test
+    fun `metaSsvVerified gates Meta TASKS status label and verification check`() {
+        assertFalse(
+            AdsWaterfallPolicy.isNetworkServerVerifiedForTasks(
+                network = AdNetworkType.META,
+                unityS2sVerified = false,
+                metaSsvVerified = false
+            )
+        )
+        assertTrue(
+            AdsWaterfallPolicy.isNetworkServerVerifiedForTasks(
+                network = AdNetworkType.META,
+                unityS2sVerified = false,
+                metaSsvVerified = true
+            )
+        )
+
+        val settings = AdMobSettingsPayload(metaEnabled = true, fallbackEnabled = false)
+        val metaTasksPlacement = AdPlacementConfig(
+            key = AdPlacementKeys.TASKS,
+            displayName = "Tasks",
+            category = "REWARD",
+            enabled = true,
+            network = AdNetworkType.META.name,
+            format = AdFormatType.REWARDED_INTERSTITIAL.name
+        )
+
+        assertEquals(
+            "Needs SSV",
+            AdsWaterfallPolicy.resolveUnitStatusLabel(
+                placement = metaTasksPlacement,
+                settings = settings,
+                verifiedOnly = true,
+                metaSsvVerified = false,
+                forceTestMode = false
+            )
+        )
+        assertEquals(
+            "Default ID",
+            AdsWaterfallPolicy.resolveUnitStatusLabel(
+                placement = metaTasksPlacement,
+                settings = settings,
+                verifiedOnly = true,
+                metaSsvVerified = true,
+                forceTestMode = false
+            )
+        )
+    }
+
+    @Test
+    fun `adSettingsJson encodes admobEnabled explicitly regardless of default value`() {
+        val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+        val enabledJson = json.encodeToString(AdMobSettingsPayload(admobEnabled = true))
+        val disabledJson = json.encodeToString(AdMobSettingsPayload(admobEnabled = false))
+
+        assertTrue("Expected admobEnabled:true to be encoded", enabledJson.contains("\"admobEnabled\":true"))
+        assertTrue("Expected admobEnabled:false to be encoded", disabledJson.contains("\"admobEnabled\":false"))
     }
 }

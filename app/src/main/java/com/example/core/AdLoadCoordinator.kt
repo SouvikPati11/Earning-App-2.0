@@ -31,6 +31,7 @@ data class AdNetworkStatusSnapshot(
     val errorMessage: String = "",
     val lastFormat: AdFormatType? = null,
     val lastPlacement: String = "",
+    val lastUnitIdMasked: String = "",
     val testMode: Boolean = false,
     val nextRetryAtMillis: Long = 0L,
     val updatedAtMillis: Long = 0L
@@ -71,7 +72,12 @@ data class AdNetworkStatusSnapshot(
                 AdRuntimeStatus.FAILED
             )
         ) {
-            parts += "Slot: $lastPlacement"
+            val slotText = if (lastUnitIdMasked.isNotBlank()) {
+                "Slot: $lastPlacement ($lastUnitIdMasked)"
+            } else {
+                "Slot: $lastPlacement"
+            }
+            parts += slotText
         }
         return parts.takeIf { it.isNotEmpty() }?.joinToString(" • ")
     }
@@ -319,7 +325,11 @@ class AdLoadCoordinator(
         fun isUnityNoFill(errorName: String, errorMessage: String): Boolean {
             val upperName = errorName.uppercase(Locale.US)
             val lowerMsg = errorMessage.lowercase(Locale.US)
-            return upperName.contains("NO_FILL") || lowerMsg.contains("no fill")
+            return upperName.contains("NO_FILL") ||
+                upperName.contains("NOFILL") ||
+                lowerMsg.contains("no fill") ||
+                lowerMsg.contains("no ad fill") ||
+                lowerMsg.contains("no_fill")
         }
     }
 }

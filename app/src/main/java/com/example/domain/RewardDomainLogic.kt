@@ -1656,11 +1656,12 @@ object AdsWaterfallPolicy {
 
     fun isNetworkServerVerifiedForTasks(
         network: AdNetworkType,
-        unityS2sVerified: Boolean = false
+        unityS2sVerified: Boolean = false,
+        metaSsvVerified: Boolean = false
     ): Boolean = when (network) {
         AdNetworkType.ADMOB -> true
         AdNetworkType.UNITY -> unityS2sVerified
-        AdNetworkType.META -> false
+        AdNetworkType.META -> metaSsvVerified
     }
 
     fun resolveUnitStatusLabel(
@@ -1669,6 +1670,7 @@ object AdsWaterfallPolicy {
         isCashRewardPlacement: Boolean = placement.category == "REWARD",
         verifiedOnly: Boolean = placement.key == AdPlacementKeys.TASKS,
         unityS2sVerified: Boolean = false,
+        metaSsvVerified: Boolean = false,
         forceTestMode: Boolean = false
     ): String {
         val network = placement.networkEnum()
@@ -1676,7 +1678,10 @@ object AdsWaterfallPolicy {
         if (!settings.adsEnabled || !placement.enabled) return "Disabled"
         if (!isFormatSupportedByNetwork(network, format)) return "Unsupported"
         if (!settings.isNetworkEnabled(network) || !placement.isNetworkEnabledForPlacement(network)) return "Network OFF"
-        if ((format == AdFormatType.REWARDED || format == AdFormatType.REWARDED_INTERSTITIAL) && verifiedOnly && !isNetworkServerVerifiedForTasks(network, unityS2sVerified)) {
+        if ((format == AdFormatType.REWARDED || format == AdFormatType.REWARDED_INTERSTITIAL) &&
+            verifiedOnly &&
+            !isNetworkServerVerifiedForTasks(network, unityS2sVerified, metaSsvVerified)
+        ) {
             return "Needs SSV"
         }
         val unit = placement.adUnitId.trim()
@@ -1701,7 +1706,8 @@ object AdsWaterfallPolicy {
         verifiedOnly: Boolean = false,
         userRemoveAdsUnlocked: Boolean = false,
         forceTestMode: Boolean = false,
-        unityS2sVerified: Boolean = false
+        unityS2sVerified: Boolean = false,
+        metaSsvVerified: Boolean = false
     ): AdPlacementResolution {
         val normalizedKey = AdMobSettingsPayload.normalizePlacementKey(placementKey)
         val placement = settings.placementConfigFor(normalizedKey)
@@ -1775,7 +1781,10 @@ object AdsWaterfallPolicy {
                 reasons[network] = AdResolutionDiagnosticCode.INVALID_CONFIGURATION
                 return@forEach
             }
-            if ((format == AdFormatType.REWARDED || format == AdFormatType.REWARDED_INTERSTITIAL) && verifiedOnly && !isNetworkServerVerifiedForTasks(network, unityS2sVerified)) {
+            if ((format == AdFormatType.REWARDED || format == AdFormatType.REWARDED_INTERSTITIAL) &&
+                verifiedOnly &&
+                !isNetworkServerVerifiedForTasks(network, unityS2sVerified, metaSsvVerified)
+            ) {
                 reasons[network] = AdResolutionDiagnosticCode.SERVER_VERIFICATION_REQUIRED
                 return@forEach
             }

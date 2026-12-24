@@ -138,7 +138,34 @@ class AdLoadCoordinatorTest {
         assertFalse(AdLoadCoordinator.isMetaNoFill(1002))
         assertTrue(AdLoadCoordinator.isUnityNoFill("NO_FILL", ""))
         assertTrue(AdLoadCoordinator.isUnityNoFill("UNKNOWN", "No fill available"))
+        assertTrue(
+            AdLoadCoordinator.isUnityNoFill(
+                "NATIVE_ERROR",
+                "Unity Ads SDK ad load failed: No ad fill available for the requested placement."
+            )
+        )
+        assertFalse(AdLoadCoordinator.isUnityNoFill("INVALID_ARGUMENT", "bad placement"))
         assertFalse(AdLoadCoordinator.isUnityNoFill("INTERNAL_ERROR", "timeout"))
+
+        val metaNoFill = AdNetworkStatusSnapshot(
+            network = AdNetworkType.META,
+            status = AdRuntimeStatus.NO_FILL,
+            errorCode = "1001",
+            errorMessage = "No fill",
+            lastPlacement = "earn",
+            lastUnitIdMasked = "...147972"
+        )
+        assertTrue(metaNoFill.diagnosticLine()!!.contains("Slot: earn (...147972)"))
+
+        val unityNoFill = AdNetworkStatusSnapshot(
+            network = AdNetworkType.UNITY,
+            status = AdRuntimeStatus.NO_FILL,
+            errorCode = "NATIVE_ERROR",
+            errorMessage = "Unity Ads SDK ad load failed: No ad fill available for the requested placement.",
+            lastPlacement = "earn",
+            lastUnitIdMasked = "BP_Banner_Android"
+        )
+        assertTrue(unityNoFill.diagnosticLine()!!.contains("Slot: earn (BP_Banner_Android)"))
 
         var now = 0L
         val coordinator = AdLoadCoordinator(clockMs = { now })

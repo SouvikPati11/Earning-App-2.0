@@ -166,12 +166,14 @@ class AdMobManager(
         errorCode: String = "",
         errorMessage: String = "",
         testMode: Boolean = BuildConfig.DEBUG || (_sdkStatus.value.testMode),
-        nextRetryAtMillis: Long = 0L
+        nextRetryAtMillis: Long = 0L,
+        lastUnitIdMasked: String = _sdkStatus.value.lastUnitIdMasked
     ) {
         _sdkStatus.value = _sdkStatus.value.copy(
             status = status,
             lastFormat = format,
             lastPlacement = placement,
+            lastUnitIdMasked = lastUnitIdMasked,
             errorCode = errorCode,
             errorMessage = errorMessage,
             testMode = testMode,
@@ -206,12 +208,20 @@ class AdMobManager(
             sdkInitInProgress = false
             deferredAfterSdkInit.clear()
             val err = message.ifBlank { "AdMob initialization failed" }
+            _rewardedState.value = AdLoadState.Failed(err)
             updateStatus(
                 status = AdRuntimeStatus.FAILED,
                 errorCode = code,
                 errorMessage = err
             )
             emitDiagnostic(AdDiagnosticStage.FAILED, null, "sdk", errorCode = code, message = err)
+            val pending = pendingShow
+            if (pending != null) {
+                pendingShowTimeout?.let { mainHandler.removeCallbacks(it) }
+                pendingShowTimeout = null
+                pendingShow = null
+                pending.onFailedToShow(err)
+            }
         }
     }
 
@@ -225,7 +235,8 @@ class AdMobManager(
         status: AdRuntimeStatus,
         errorCode: String = "",
         errorMessage: String = "",
-        testMode: Boolean = BuildConfig.DEBUG
+        testMode: Boolean = BuildConfig.DEBUG,
+        lastUnitIdMasked: String = _sdkStatus.value.lastUnitIdMasked
     ) {
         runOnMain {
             updateStatus(
@@ -234,7 +245,8 @@ class AdMobManager(
                 placement = placement,
                 errorCode = errorCode,
                 errorMessage = errorMessage,
-                testMode = BuildConfig.DEBUG || testMode
+                testMode = BuildConfig.DEBUG || testMode,
+                lastUnitIdMasked = lastUnitIdMasked
             )
         }
     }
@@ -380,7 +392,13 @@ class AdMobManager(
                 loadedRewardedIsTestMode = effectiveTestIds
                 val queuedGen = ++rewardedLoadGeneration
                 _rewardedState.value = AdLoadState.Loading
-                updateStatus(AdRuntimeStatus.INITIALIZING, AdFormatType.REWARDED, placementTag, testMode = effectiveTestIds)
+                updateStatus(
+                    AdRuntimeStatus.INITIALIZING,
+                    AdFormatType.REWARDED,
+                    placementTag,
+                    testMode = effectiveTestIds,
+                    lastUnitIdMasked = AdIdSafetyPolicy.maskUnitId(unitId)
+                )
                 deferredAfterSdkInit.add {
                     if (queuedGen == rewardedLoadGeneration && loadedRewardedUnitId == unitId) {
                         loadRewardedAd(configuredUnitId, forceReload = true, useTestIds = useTestIds, placementTag = placementTag, manualRetry = manualRetry)
@@ -396,9 +414,10 @@ class AdMobManager(
             loadedRewardedIsTestMode = effectiveTestIds
             rewardedLoadStartedAtMs = System.currentTimeMillis()
             val gen = ++rewardedLoadGeneration
+            val maskedUnit = AdIdSafetyPolicy.maskUnitId(unitId)
             coordinator.onLoadStarted(slotKey)
             _rewardedState.value = AdLoadState.Loading
-            updateStatus(AdRuntimeStatus.LOADING, AdFormatType.REWARDED, placementTag, testMode = effectiveTestIds)
+            updateStatus(AdRuntimeStatus.LOADING, AdFormatType.REWARDED, placementTag, testMode = effectiveTestIds, lastUnitIdMasked = maskedUnit)
             onAnalytics(AdNetworkType.ADMOB, AdFormatType.REWARDED, placementTag, AdAnalyticsEventType.REQUEST, unitId, "", "")
             emitDiagnostic(AdDiagnosticStage.REQUEST, AdFormatType.REWARDED, placementTag, unitId, message = "Requesting AdMob rewarded (test=$effectiveTestIds)")
 
@@ -417,7 +436,7 @@ class AdMobManager(
                                 coordinator.onLoadSucceeded(slotKey)
                                 rewardedAd = ad
                                 _rewardedState.value = AdLoadState.Ready
-                                updateStatus(AdRuntimeStatus.LOADED, AdFormatType.REWARDED, placementTag, testMode = effectiveTestIds)
+                                updateStatus(AdRuntimeStatus.LOADED, AdFormatType.REWARDED, placementTag, testMode = effectiveTestIds, lastUnitIdMasked = maskedUnit)
                                 onAnalytics(AdNetworkType.ADMOB, AdFormatType.REWARDED, placementTag, AdAnalyticsEventType.LOAD, unitId, "", "")
                                 emitDiagnostic(AdDiagnosticStage.LOADED, AdFormatType.REWARDED, placementTag, unitId, message = "Loaded")
                                 Log.d(TAG, "Rewarded ad loaded ($unitId, testMode=$effectiveTestIds)")
@@ -449,7 +468,8 @@ class AdMobManager(
                                     errorCode = error.code.toString(),
                                     errorMessage = detail,
                                     testMode = effectiveTestIds,
-                                    nextRetryAtMillis = coordinator.nextAllowedLoadAtMs(slotKey)
+                                    nextRetryAtMillis = coordinator.nextAllowedLoadAtMs(slotKey),
+                                    lastUnitIdMasked = maskedUnit
                                 )
                                 onAnalytics(AdNetworkType.ADMOB, AdFormatType.REWARDED, placementTag, AdAnalyticsEventType.FAILURE, unitId, error.code.toString(), detail)
                                 emitDiagnostic(
@@ -728,13 +748,26 @@ class AdMobManager(
                 return@runOnMain
             }
 
+            if (sdkInitInProgress) {
+                loadedInterstitialUnitId = unitId
+                loadedInterstitialIsTestMode = effectiveTestIds
+                val queuedGen = ++interstitialLoadGeneration
+                deferredAfterSdkInit.add {
+                    if (queuedGen == interstitialLoadGeneration && loadedInterstitialUnitId == unitId) {
+                        loadInterstitialAd(configuredUnitId, useTestIds = useTestIds, placementTag = placementTag)
+                    }
+                }
+                return@runOnMain
+            }
+
             if (!sameUnit) interstitialAd = null
             loadedInterstitialUnitId = unitId
             loadedInterstitialIsTestMode = effectiveTestIds
             interstitialLoading = true
             val gen = ++interstitialLoadGeneration
+            val maskedUnit = AdIdSafetyPolicy.maskUnitId(unitId)
             coordinator.onLoadStarted(slotKey)
-            updateStatus(AdRuntimeStatus.LOADING, AdFormatType.INTERSTITIAL, placementTag, testMode = effectiveTestIds)
+            updateStatus(AdRuntimeStatus.LOADING, AdFormatType.INTERSTITIAL, placementTag, testMode = effectiveTestIds, lastUnitIdMasked = maskedUnit)
             onAnalytics(AdNetworkType.ADMOB, AdFormatType.INTERSTITIAL, placementTag, AdAnalyticsEventType.REQUEST, unitId, "", "")
             try {
                 InterstitialAd.load(
@@ -751,7 +784,7 @@ class AdMobManager(
                                 interstitialLoading = false
                                 interstitialAd = ad
                                 coordinator.onLoadSucceeded(slotKey)
-                                updateStatus(AdRuntimeStatus.LOADED, AdFormatType.INTERSTITIAL, placementTag, testMode = effectiveTestIds)
+                                updateStatus(AdRuntimeStatus.LOADED, AdFormatType.INTERSTITIAL, placementTag, testMode = effectiveTestIds, lastUnitIdMasked = maskedUnit)
                                 onAnalytics(AdNetworkType.ADMOB, AdFormatType.INTERSTITIAL, placementTag, AdAnalyticsEventType.LOAD, unitId, "", "")
                             }
                         }
@@ -774,7 +807,8 @@ class AdMobManager(
                                     errorCode = error.code.toString(),
                                     errorMessage = detail,
                                     testMode = effectiveTestIds,
-                                    nextRetryAtMillis = coordinator.nextAllowedLoadAtMs(slotKey)
+                                    nextRetryAtMillis = coordinator.nextAllowedLoadAtMs(slotKey),
+                                    lastUnitIdMasked = maskedUnit
                                 )
                                 onAnalytics(AdNetworkType.ADMOB, AdFormatType.INTERSTITIAL, placementTag, AdAnalyticsEventType.FAILURE, unitId, error.code.toString(), detail)
                                 Log.d(TAG, "Interstitial load failed (${error.code}): $detail")

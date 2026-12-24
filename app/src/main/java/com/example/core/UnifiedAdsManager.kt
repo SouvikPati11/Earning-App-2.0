@@ -266,7 +266,8 @@ class UnifiedAdsManager(
         errorCode: String = "",
         errorMessage: String = "",
         testMode: Boolean = initializedUnityTestMode ?: networkTestModeMap[AdNetworkType.UNITY] ?: BuildConfig.DEBUG,
-        nextRetryAtMillis: Long = 0L
+        nextRetryAtMillis: Long = 0L,
+        lastUnitIdMasked: String = _networkStatus.value[AdNetworkType.UNITY]?.lastUnitIdMasked.orEmpty()
     ) {
         val current = _networkStatus.value[AdNetworkType.UNITY] ?: AdNetworkStatusSnapshot(AdNetworkType.UNITY)
         updateNetworkSnapshot(
@@ -274,6 +275,7 @@ class UnifiedAdsManager(
                 status = status,
                 lastFormat = format,
                 lastPlacement = placement,
+                lastUnitIdMasked = lastUnitIdMasked,
                 errorCode = errorCode,
                 errorMessage = errorMessage,
                 testMode = testMode,
@@ -626,7 +628,8 @@ class UnifiedAdsManager(
             isCashRewardPlacement = true,
             userRemoveAdsUnlocked = false,
             forceTestMode = BuildConfig.DEBUG,
-            unityS2sVerified = unityS2sVerifiedOnServer
+            unityS2sVerified = unityS2sVerifiedOnServer,
+            metaSsvVerified = metaSsvVerifiedOnServer
         )
         val eligibleRewarded = watchResolution.candidates.map { it.network }.distinct()
         activeRewardedCandidates = eligibleRewarded
@@ -748,7 +751,8 @@ class UnifiedAdsManager(
             verifiedOnly = placementTag == "task_claim",
             userRemoveAdsUnlocked = false,
             forceTestMode = BuildConfig.DEBUG,
-            unityS2sVerified = unityS2sVerifiedOnServer
+            unityS2sVerified = unityS2sVerifiedOnServer,
+            metaSsvVerified = metaSsvVerifiedOnServer
         )
         val candidates = resolution.candidates
         if (candidates.isEmpty()) {
@@ -923,7 +927,7 @@ class UnifiedAdsManager(
         lastUnityRewardedPlacement = placement
         _unityRewardedReady.value = false
         coordinator.onLoadStarted(slotKey)
-        updateUnityStatus(AdRuntimeStatus.LOADING, AdFormatType.REWARDED, placementTag)
+        updateUnityStatus(AdRuntimeStatus.LOADING, AdFormatType.REWARDED, placementTag, lastUnitIdMasked = placement)
         _unityRewardedState.value = AdLoadState.Loading
         recordAnalytics(AdNetworkType.UNITY, AdFormatType.REWARDED, placementTag, AdAnalyticsEventType.REQUEST, placement)
         recordDiagnostic(AdNetworkType.UNITY, AdDiagnosticStage.REQUEST, AdFormatType.REWARDED, placementTag, placement, message = "Requesting Unity rewarded (test=${initializedUnityTestMode ?: BuildConfig.DEBUG})")
@@ -935,7 +939,7 @@ class UnifiedAdsManager(
                         if (lastUnityRewardedPlacement != placement) return@runOnMain
                         coordinator.onLoadSucceeded(slotKey)
                         _unityRewardedReady.value = true
-                        updateUnityStatus(AdRuntimeStatus.LOADED, AdFormatType.REWARDED, placementTag)
+                        updateUnityStatus(AdRuntimeStatus.LOADED, AdFormatType.REWARDED, placementTag, lastUnitIdMasked = placement)
                         recordAnalytics(AdNetworkType.UNITY, AdFormatType.REWARDED, placementTag, AdAnalyticsEventType.LOAD, placement)
                         recordDiagnostic(AdNetworkType.UNITY, AdDiagnosticStage.LOADED, AdFormatType.REWARDED, placementTag, placement, message = "Loaded")
                         _unityRewardedState.value = AdLoadState.Ready
@@ -961,7 +965,8 @@ class UnifiedAdsManager(
                             placement = placementTag,
                             errorCode = code,
                             errorMessage = detail,
-                            nextRetryAtMillis = coordinator.nextAllowedLoadAtMs(slotKey)
+                            nextRetryAtMillis = coordinator.nextAllowedLoadAtMs(slotKey),
+                            lastUnitIdMasked = placement
                         )
                         recordAnalytics(
                             AdNetworkType.UNITY,
@@ -1010,7 +1015,7 @@ class UnifiedAdsManager(
         lastUnityInterstitialPlacement = placement
         _unityInterstitialReady.value = false
         coordinator.onLoadStarted(slotKey)
-        updateUnityStatus(AdRuntimeStatus.LOADING, AdFormatType.INTERSTITIAL, placementTag)
+        updateUnityStatus(AdRuntimeStatus.LOADING, AdFormatType.INTERSTITIAL, placementTag, lastUnitIdMasked = placement)
         recordAnalytics(AdNetworkType.UNITY, AdFormatType.INTERSTITIAL, placementTag, AdAnalyticsEventType.REQUEST, placement)
         UnityAds.load(
             placement,
@@ -1020,7 +1025,7 @@ class UnifiedAdsManager(
                         if (lastUnityInterstitialPlacement == placement) {
                             coordinator.onLoadSucceeded(slotKey)
                             _unityInterstitialReady.value = true
-                            updateUnityStatus(AdRuntimeStatus.LOADED, AdFormatType.INTERSTITIAL, placementTag)
+                            updateUnityStatus(AdRuntimeStatus.LOADED, AdFormatType.INTERSTITIAL, placementTag, lastUnitIdMasked = placement)
                             recordAnalytics(AdNetworkType.UNITY, AdFormatType.INTERSTITIAL, placementTag, AdAnalyticsEventType.LOAD, placement)
                         }
                     }
@@ -1044,7 +1049,8 @@ class UnifiedAdsManager(
                                 placement = placementTag,
                                 errorCode = code,
                                 errorMessage = detail,
-                                nextRetryAtMillis = coordinator.nextAllowedLoadAtMs(slotKey)
+                                nextRetryAtMillis = coordinator.nextAllowedLoadAtMs(slotKey),
+                                lastUnitIdMasked = placement
                             )
                             recordAnalytics(
                                 AdNetworkType.UNITY,
@@ -1090,7 +1096,8 @@ class UnifiedAdsManager(
             verifiedOnly = requireVerifiedSsv,
             userRemoveAdsUnlocked = false,
             forceTestMode = BuildConfig.DEBUG,
-            unityS2sVerified = unityS2sVerifiedOnServer
+            unityS2sVerified = unityS2sVerifiedOnServer,
+            metaSsvVerified = metaSsvVerifiedOnServer
         )
         val candidates = resolution.candidates
         candidates.forEach { networkTestModeMap[it.network] = BuildConfig.DEBUG }
@@ -2181,8 +2188,9 @@ fun ArenaBannerAdSlot(
                         )
                         advanceOrCollapse()
                     } else {
+                        val maskedAdMobUnit = AdIdSafetyPolicy.maskUnitId(admobUnit)
                         unifiedAdsManager.coordinator.onLoadStarted(slotKey)
-                        unifiedAdsManager.adMobManager.reportSlotStatus(AdFormatType.BANNER, placementTag, AdRuntimeStatus.LOADING, testMode = admobTest)
+                        unifiedAdsManager.adMobManager.reportSlotStatus(AdFormatType.BANNER, placementTag, AdRuntimeStatus.LOADING, testMode = admobTest, lastUnitIdMasked = maskedAdMobUnit)
                         unifiedAdsManager.recordAnalytics(
                             AdNetworkType.ADMOB, AdFormatType.BANNER, placementTag, AdAnalyticsEventType.REQUEST, admobUnit
                         )
@@ -2194,7 +2202,7 @@ fun ArenaBannerAdSlot(
                                 override fun onAdLoaded() {
                                     if (disposed) return
                                     unifiedAdsManager.coordinator.onLoadSucceeded(slotKey)
-                                    unifiedAdsManager.adMobManager.reportSlotStatus(AdFormatType.BANNER, placementTag, AdRuntimeStatus.LOADED, testMode = admobTest)
+                                    unifiedAdsManager.adMobManager.reportSlotStatus(AdFormatType.BANNER, placementTag, AdRuntimeStatus.LOADED, testMode = admobTest, lastUnitIdMasked = maskedAdMobUnit)
                                     bannerLoaded = true
                                     bannerFailed = false
                                     unifiedAdsManager.recordAnalytics(
@@ -2205,7 +2213,7 @@ fun ArenaBannerAdSlot(
 
                                 override fun onAdImpression() {
                                     if (disposed) return
-                                    unifiedAdsManager.adMobManager.reportSlotStatus(AdFormatType.BANNER, placementTag, AdRuntimeStatus.SHOWING, testMode = admobTest)
+                                    unifiedAdsManager.adMobManager.reportSlotStatus(AdFormatType.BANNER, placementTag, AdRuntimeStatus.SHOWING, testMode = admobTest, lastUnitIdMasked = maskedAdMobUnit)
                                     unifiedAdsManager.recordAnalytics(
                                         AdNetworkType.ADMOB, AdFormatType.BANNER, placementTag, AdAnalyticsEventType.IMPRESSION, admobUnit
                                     )
@@ -2218,7 +2226,8 @@ fun ArenaBannerAdSlot(
                                     unifiedAdsManager.adMobManager.reportSlotStatus(
                                         AdFormatType.BANNER, placementTag,
                                         if (isNoFill) AdRuntimeStatus.NO_FILL else AdRuntimeStatus.FAILED,
-                                        error.code.toString(), error.message, admobTest
+                                        error.code.toString(), error.message, admobTest,
+                                        lastUnitIdMasked = maskedAdMobUnit
                                     )
                                     unifiedAdsManager.recordAnalytics(
                                         AdNetworkType.ADMOB, AdFormatType.BANNER, placementTag, AdAnalyticsEventType.FAILURE,
@@ -2286,7 +2295,7 @@ fun ArenaBannerAdSlot(
                                 activity.runOnUiThread {
                                     if (disposed) return@runOnUiThread
                                     unifiedAdsManager.coordinator.onLoadStarted(slotKey)
-                                    unifiedAdsManager.updateUnityStatus(AdRuntimeStatus.LOADING, AdFormatType.BANNER, placementTag, testMode = unityTest)
+                                    unifiedAdsManager.updateUnityStatus(AdRuntimeStatus.LOADING, AdFormatType.BANNER, placementTag, testMode = unityTest, lastUnitIdMasked = unityPlacement)
                                     unifiedAdsManager.recordAnalytics(
                                         AdNetworkType.UNITY, AdFormatType.BANNER, placementTag, AdAnalyticsEventType.REQUEST, unityPlacement
                                     )
@@ -2297,7 +2306,7 @@ fun ArenaBannerAdSlot(
                                                 activity.runOnUiThread {
                                                     if (!disposed) {
                                                         unifiedAdsManager.coordinator.onLoadSucceeded(slotKey)
-                                                        unifiedAdsManager.updateUnityStatus(AdRuntimeStatus.LOADED, AdFormatType.BANNER, placementTag, testMode = unityTest)
+                                                        unifiedAdsManager.updateUnityStatus(AdRuntimeStatus.LOADED, AdFormatType.BANNER, placementTag, testMode = unityTest, lastUnitIdMasked = unityPlacement)
                                                         bannerLoaded = true
                                                         bannerFailed = false
                                                         unifiedAdsManager.recordAnalytics(
@@ -2309,7 +2318,7 @@ fun ArenaBannerAdSlot(
                                             }
                                             override fun onBannerShown(view: BannerView) {
                                                 activity.runOnUiThread {
-                                                    unifiedAdsManager.updateUnityStatus(AdRuntimeStatus.SHOWING, AdFormatType.BANNER, placementTag, testMode = unityTest)
+                                                    unifiedAdsManager.updateUnityStatus(AdRuntimeStatus.SHOWING, AdFormatType.BANNER, placementTag, testMode = unityTest, lastUnitIdMasked = unityPlacement)
                                                     unifiedAdsManager.recordAnalytics(
                                                         AdNetworkType.UNITY, AdFormatType.BANNER, placementTag, AdAnalyticsEventType.IMPRESSION, unityPlacement
                                                     )
@@ -2330,7 +2339,8 @@ fun ArenaBannerAdSlot(
                                                             errorCode = code,
                                                             errorMessage = msg,
                                                             testMode = unityTest,
-                                                            nextRetryAtMillis = unifiedAdsManager.coordinator.nextAllowedLoadAtMs(slotKey)
+                                                            nextRetryAtMillis = unifiedAdsManager.coordinator.nextAllowedLoadAtMs(slotKey),
+                                                            lastUnitIdMasked = unityPlacement
                                                         )
                                                         unifiedAdsManager.recordAnalytics(
                                                             AdNetworkType.UNITY, AdFormatType.BANNER, placementTag, AdAnalyticsEventType.FAILURE,

@@ -132,6 +132,8 @@ internal fun AdminAdsNetworksAndPlacementsContent(
     onSaveAdMobAppId: (String) -> Unit
 ) {
     var admobEnabled by remember(adMobSettings) { mutableStateOf(adMobSettings.admobEnabled) }
+    var unityEnabled by remember(adMobSettings) { mutableStateOf(adMobSettings.unityEnabled) }
+    var metaEnabled by remember(adMobSettings) { mutableStateOf(adMobSettings.metaEnabled) }
     var priorityOrder by remember(adMobSettings) { mutableStateOf(adMobSettings.resolvedPriorityOrder()) }
     var fallbackEnabled by remember(adMobSettings) { mutableStateOf(adMobSettings.fallbackEnabled) }
     var maxRetryAttempts by remember(adMobSettings) { mutableStateOf(adMobSettings.maxRetryAttempts.toString()) }
@@ -196,7 +198,7 @@ internal fun AdminAdsNetworksAndPlacementsContent(
     }
 
     val draftSettings = remember(
-        admobEnabled, priorityOrder, fallbackEnabled, unityGameId, unityBannerId,
+        admobEnabled, unityEnabled, metaEnabled, priorityOrder, fallbackEnabled, unityGameId, unityBannerId,
         unityInterstitialId, unityRewardedId, rewardedUnit, bannerUnit,
         interstitialUnit, admobNativeUnit, appOpenUnit,
         metaBannerId, metaMediumRectId, metaInterstitialId, metaRewardedId,
@@ -206,6 +208,8 @@ internal fun AdminAdsNetworksAndPlacementsContent(
         adMobSettings.copy(
             adsEnabled = true,
             admobEnabled = admobEnabled,
+            unityEnabled = unityEnabled,
+            metaEnabled = metaEnabled,
             unityTestMode = false,
             admobTestMode = false,
             metaTestMode = false,
@@ -297,21 +301,28 @@ internal fun AdminAdsNetworksAndPlacementsContent(
                 accent = MaterialTheme.colorScheme.primary,
                 enabled = admobEnabled,
                 onEnabledChange = { admobEnabled = it },
-                switchTestTag = "admin_network_switch_admob"
+                switchTestTag = "admin_network_switch_admob",
+                helperNote = if (!admobEnabled) "AdMob is OFF — turn ON and tap Save Ads Settings to serve verified rewards." else null
             )
             NetworkStatusCard(
                 network = AdNetworkType.UNITY,
                 roleBadge = if (unityS2sVerified) "S2S Ready" else "Banner / Game",
-                health = networkHealth[AdNetworkType.UNITY] ?: "Idle",
-                snapshot = networkStatus[AdNetworkType.UNITY],
-                accent = EmeraldPrimary
+                health = if (unityEnabled) (networkHealth[AdNetworkType.UNITY] ?: "Idle") else "Disabled",
+                snapshot = if (unityEnabled) networkStatus[AdNetworkType.UNITY] else null,
+                accent = EmeraldPrimary,
+                enabled = unityEnabled,
+                onEnabledChange = { unityEnabled = it },
+                switchTestTag = "admin_network_switch_unity"
             )
             NetworkStatusCard(
                 network = AdNetworkType.META,
                 roleBadge = if (metaSsvVerified) "SSV Ready" else "Passive Only",
-                health = networkHealth[AdNetworkType.META] ?: "Idle",
-                snapshot = networkStatus[AdNetworkType.META],
-                accent = IndigoAccent
+                health = if (metaEnabled) (networkHealth[AdNetworkType.META] ?: "Idle") else "Disabled",
+                snapshot = if (metaEnabled) networkStatus[AdNetworkType.META] else null,
+                accent = IndigoAccent,
+                enabled = metaEnabled,
+                onEnabledChange = { metaEnabled = it },
+                switchTestTag = "admin_network_switch_meta"
             )
         }
     }
@@ -369,6 +380,8 @@ internal fun AdminAdsNetworksAndPlacementsContent(
                         settings = draftSettings,
                         expanded = expanded,
                         unityS2sVerified = unityS2sVerified,
+                        metaSsvVerified = metaSsvVerified,
+                        liveStatus = networkStatus[cfg.networkEnum()],
                         onToggleExpand = {
                             expandedPlacementKey = if (expanded) null else key
                         },
@@ -644,6 +657,8 @@ internal fun AdminAdsNetworksAndPlacementsContent(
                 draftSettings.withGlobalAdMode(GlobalAdMode.ADMOB_REAL).copy(
                     adsEnabled = true,
                     admobEnabled = admobEnabled,
+                    unityEnabled = unityEnabled,
+                    metaEnabled = metaEnabled,
                     admobTestMode = false,
                     unityTestMode = false,
                     metaTestMode = false,
@@ -679,7 +694,8 @@ private fun NetworkStatusCard(
     accent: Color,
     enabled: Boolean? = null,
     onEnabledChange: ((Boolean) -> Unit)? = null,
-    switchTestTag: String? = null
+    switchTestTag: String? = null,
+    helperNote: String? = null
 ) {
     val effectiveStatus = when {
         enabled == false -> AdRuntimeStatus.DISABLED
@@ -759,6 +775,15 @@ private fun NetworkStatusCard(
                     overflow = TextOverflow.Ellipsis
                 )
             }
+            if (!helperNote.isNullOrBlank()) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = helperNote,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = GoldAccent,
+                    fontWeight = FontWeight.Medium
+                )
+            }
         }
     }
 }
@@ -769,6 +794,8 @@ private fun PlacementConfigRow(
     settings: AdMobSettingsPayload,
     expanded: Boolean,
     unityS2sVerified: Boolean = false,
+    metaSsvVerified: Boolean = false,
+    liveStatus: AdNetworkStatusSnapshot? = null,
     onToggleExpand: () -> Unit,
     onUpdate: (AdPlacementConfig) -> Unit
 ) {
@@ -776,21 +803,29 @@ private fun PlacementConfigRow(
     val selectedFormat = config.formatEnum()
     val isCashReward = config.category == "REWARD"
     val requiresSsv = config.key == AdPlacementKeys.TASKS
+    val needsNetworkSsv = isCashReward && (
+        (selectedNetwork == AdNetworkType.META && !metaSsvVerified) ||
+            (selectedNetwork == AdNetworkType.UNITY && !unityS2sVerified)
+        )
+    val rewardBlockedByAdMobOff = isCashReward && !settings.admobEnabled &&
+        (selectedNetwork == AdNetworkType.ADMOB || needsNetworkSsv)
     val statusLabel = AdsWaterfallPolicy.resolveUnitStatusLabel(
         placement = config,
         settings = settings,
         isCashRewardPlacement = isCashReward,
         verifiedOnly = requiresSsv,
         unityS2sVerified = unityS2sVerified,
+        metaSsvVerified = metaSsvVerified,
         forceTestMode = BuildConfig.DEBUG
     )
-    val resolution = remember(config, settings, isCashReward, requiresSsv, unityS2sVerified) {
+    val resolution = remember(config, settings, isCashReward, requiresSsv, unityS2sVerified, metaSsvVerified) {
         AdsWaterfallPolicy.resolvePlacementWithDiagnostics(
             placementKey = config.key,
             settings = settings,
             isCashRewardPlacement = isCashReward,
             verifiedOnly = requiresSsv,
             unityS2sVerified = unityS2sVerified,
+            metaSsvVerified = metaSsvVerified,
             forceTestMode = BuildConfig.DEBUG
         )
     }
@@ -799,6 +834,14 @@ private fun PlacementConfigRow(
         "Test Mode", "Needs SSV" -> GoldAccent
         "Network OFF", "Disabled" -> MaterialTheme.colorScheme.onSurfaceVariant
         else -> CoralDanger
+    }
+    val networkLiveError = if (settings.isNetworkEnabled(selectedNetwork) &&
+        liveStatus != null &&
+        (liveStatus.status == AdRuntimeStatus.FAILED || liveStatus.status == AdRuntimeStatus.NO_FILL)
+    ) {
+        liveStatus
+    } else {
+        null
     }
 
     Surface(
@@ -856,10 +899,21 @@ private fun PlacementConfigRow(
                 }
                 Spacer(Modifier.width(6.dp))
                 if (isCashReward) {
+                    val (badgeText, badgeColor) = when {
+                        rewardBlockedByAdMobOff -> "ADMOB OFF" to CoralDanger
+                        !settings.isNetworkEnabled(selectedNetwork) -> "NET OFF" to MaterialTheme.colorScheme.onSurfaceVariant
+                        statusLabel == "Unsupported" -> "UNSUPPORTED" to CoralDanger
+                        statusLabel == "Missing ID" -> "MISSING ID" to CoralDanger
+                        statusLabel == "Test ID in Prod" -> "TEST ID" to CoralDanger
+                        needsNetworkSsv -> "NEEDS SSV" to GoldAccent
+                        networkLiveError?.status == AdRuntimeStatus.FAILED -> "SDK ERROR" to CoralDanger
+                        networkLiveError?.status == AdRuntimeStatus.NO_FILL -> "NO FILL" to GoldAccent
+                        else -> "READY" to EmeraldPrimary
+                    }
                     StatusPill(
-                        text = "ACTIVE",
-                        containerColor = EmeraldPrimary.copy(alpha = 0.14f),
-                        contentColor = EmeraldPrimary
+                        text = badgeText,
+                        containerColor = badgeColor.copy(alpha = 0.14f),
+                        contentColor = badgeColor
                     )
                 } else {
                     Switch(
@@ -868,6 +922,17 @@ private fun PlacementConfigRow(
                         modifier = Modifier.testTag("admin_placement_switch_${config.key}")
                     )
                 }
+            }
+            val diagLine = networkLiveError?.diagnosticLine()
+            if (!diagLine.isNullOrBlank() && config.enabled) {
+                Text(
+                    text = diagLine,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (networkLiveError.status == AdRuntimeStatus.FAILED) CoralDanger else GoldAccent,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 2.dp, bottom = 2.dp)
+                )
             }
 
             AnimatedVisibility(visible = expanded) {

@@ -88,6 +88,7 @@ class AdminRepository(
     private val auth: FirebaseAuth
 ) {
     private val json = Json { ignoreUnknownKeys = true }
+    private val adSettingsJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val pushScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private fun requireAdminActor(): Pair<String, String> {
@@ -1401,7 +1402,7 @@ class AdminRepository(
             metaPlacementNativeBanner = settings.metaPlacementNativeBanner.trim(),
             admobNativeUnitId = settings.admobNativeUnitId.trim()
         ).withProductionAdDefaults()
-        return saveSetting("admob", json.encodeToString(normalized), "Updated Ads networks & placement configuration")
+        return saveSetting("admob", adSettingsJson.encodeToString(normalized), "Updated Ads networks & placement configuration")
     }
 
     suspend fun saveAdMobAppIdConfig(rawAppId: String): Result<Unit> {

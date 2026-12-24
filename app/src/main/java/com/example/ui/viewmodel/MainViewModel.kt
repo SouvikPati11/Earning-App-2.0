@@ -359,7 +359,7 @@ class MainViewModel(
         db.collection("app_settings").document("admob").snapshots()
             .map { snap ->
                 val setting = snap.toObject(AppSetting::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                if (setting != null && setting.payloadJson.isNotBlank()) {
+                val decoded = if (setting != null && setting.payloadJson.isNotBlank()) {
                     try {
                         json.decodeFromString<AdMobSettingsPayload>(setting.payloadJson)
                     } catch (e: Exception) {
@@ -367,6 +367,7 @@ class MainViewModel(
                         AdMobSettingsPayload()
                     }
                 } else AdMobSettingsPayload()
+                decoded.withProductionAdDefaults()
             }
             .catch { unwrapFirestoreError(it); emit(AdMobSettingsPayload()) }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_MS), AdMobSettingsPayload())

@@ -238,9 +238,10 @@ fun ArenaCompactAdSlot(
                                 } else {
                                     AdSize.getCurrentOrientationAnchoredAdaptiveBannerAdSize(context, widthDp)
                                 }
+                                val maskedAdMobUnit = AdIdSafetyPolicy.maskUnitId(unitId)
                                 unifiedAdsManager.coordinator.onLoadStarted(slotKey)
                                 unifiedAdsManager.adMobManager.reportSlotStatus(
-                                    candidate.format, normalizedKey, AdRuntimeStatus.LOADING, testMode = candidate.useTestMode
+                                    candidate.format, normalizedKey, AdRuntimeStatus.LOADING, testMode = candidate.useTestMode, lastUnitIdMasked = maskedAdMobUnit
                                 )
                                 unifiedAdsManager.recordAnalytics(
                                     AdNetworkType.ADMOB, candidate.format, placementKey,
@@ -254,7 +255,7 @@ fun ArenaCompactAdSlot(
                                             if (disposed) return
                                             unifiedAdsManager.coordinator.onLoadSucceeded(slotKey)
                                             unifiedAdsManager.adMobManager.reportSlotStatus(
-                                                candidate.format, normalizedKey, AdRuntimeStatus.LOADED, testMode = candidate.useTestMode
+                                                candidate.format, normalizedKey, AdRuntimeStatus.LOADED, testMode = candidate.useTestMode, lastUnitIdMasked = maskedAdMobUnit
                                             )
                                             adLoaded = true
                                             adFailed = false
@@ -267,7 +268,7 @@ fun ArenaCompactAdSlot(
                                         override fun onAdImpression() {
                                             if (disposed) return
                                             unifiedAdsManager.adMobManager.reportSlotStatus(
-                                                candidate.format, normalizedKey, AdRuntimeStatus.SHOWING, testMode = candidate.useTestMode
+                                                candidate.format, normalizedKey, AdRuntimeStatus.SHOWING, testMode = candidate.useTestMode, lastUnitIdMasked = maskedAdMobUnit
                                             )
                                             unifiedAdsManager.recordAnalytics(
                                                 AdNetworkType.ADMOB, candidate.format, placementKey,
@@ -282,7 +283,8 @@ fun ArenaCompactAdSlot(
                                             unifiedAdsManager.adMobManager.reportSlotStatus(
                                                 candidate.format, normalizedKey,
                                                 if (isNoFill) AdRuntimeStatus.NO_FILL else AdRuntimeStatus.FAILED,
-                                                error.code.toString(), error.message, candidate.useTestMode
+                                                error.code.toString(), error.message, candidate.useTestMode,
+                                                lastUnitIdMasked = maskedAdMobUnit
                                             )
                                             unifiedAdsManager.recordAnalytics(
                                                 AdNetworkType.ADMOB, candidate.format, placementKey,
@@ -350,7 +352,7 @@ fun ArenaCompactAdSlot(
                                         activity.runOnUiThread {
                                             if (disposed) return@runOnUiThread
                                             unifiedAdsManager.coordinator.onLoadStarted(slotKey)
-                                            unifiedAdsManager.updateUnityStatus(AdRuntimeStatus.LOADING, candidate.format, normalizedKey, testMode = candidate.useTestMode)
+                                            unifiedAdsManager.updateUnityStatus(AdRuntimeStatus.LOADING, candidate.format, normalizedKey, testMode = candidate.useTestMode, lastUnitIdMasked = unityPlacement)
                                             unifiedAdsManager.recordAnalytics(
                                                 AdNetworkType.UNITY, candidate.format, placementKey,
                                                 AdAnalyticsEventType.REQUEST, unityPlacement
@@ -361,7 +363,7 @@ fun ArenaCompactAdSlot(
                                                         activity.runOnUiThread {
                                                             if (!disposed) {
                                                                 unifiedAdsManager.coordinator.onLoadSucceeded(slotKey)
-                                                                unifiedAdsManager.updateUnityStatus(AdRuntimeStatus.LOADED, candidate.format, normalizedKey, testMode = candidate.useTestMode)
+                                                                unifiedAdsManager.updateUnityStatus(AdRuntimeStatus.LOADED, candidate.format, normalizedKey, testMode = candidate.useTestMode, lastUnitIdMasked = unityPlacement)
                                                                 adLoaded = true
                                                                 adFailed = false
                                                                 unifiedAdsManager.recordAnalytics(
@@ -374,7 +376,7 @@ fun ArenaCompactAdSlot(
 
                                                     override fun onBannerShown(view: BannerView) {
                                                         activity.runOnUiThread {
-                                                            unifiedAdsManager.updateUnityStatus(AdRuntimeStatus.SHOWING, candidate.format, normalizedKey, testMode = candidate.useTestMode)
+                                                            unifiedAdsManager.updateUnityStatus(AdRuntimeStatus.SHOWING, candidate.format, normalizedKey, testMode = candidate.useTestMode, lastUnitIdMasked = unityPlacement)
                                                             unifiedAdsManager.recordAnalytics(
                                                                 AdNetworkType.UNITY, candidate.format, placementKey,
                                                                 AdAnalyticsEventType.IMPRESSION, unityPlacement
@@ -398,7 +400,8 @@ fun ArenaCompactAdSlot(
                                                                     errorCode = code,
                                                                     errorMessage = msg,
                                                                     testMode = candidate.useTestMode,
-                                                                    nextRetryAtMillis = unifiedAdsManager.coordinator.nextAllowedLoadAtMs(slotKey)
+                                                                    nextRetryAtMillis = unifiedAdsManager.coordinator.nextAllowedLoadAtMs(slotKey),
+                                                                    lastUnitIdMasked = unityPlacement
                                                                 )
                                                                 unifiedAdsManager.recordAnalytics(
                                                                     AdNetworkType.UNITY, candidate.format, placementKey,

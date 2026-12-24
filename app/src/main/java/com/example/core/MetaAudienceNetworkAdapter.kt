@@ -143,12 +143,14 @@ class MetaAudienceNetworkAdapter(
         errorCode: String = "",
         errorMessage: String = "",
         testMode: Boolean = lastAppliedTestMode ?: BuildConfig.DEBUG,
-        nextRetryAtMillis: Long = 0L
+        nextRetryAtMillis: Long = 0L,
+        lastUnitIdMasked: String = _sdkStatus.value.lastUnitIdMasked
     ) {
         _sdkStatus.value = _sdkStatus.value.copy(
             status = status,
             lastFormat = format,
             lastPlacement = placement,
+            lastUnitIdMasked = lastUnitIdMasked,
             errorCode = errorCode,
             errorMessage = errorMessage,
             testMode = testMode,
@@ -276,6 +278,21 @@ class MetaAudienceNetworkAdapter(
         }
     }
 
+    private fun validatePlacementFormat(cleanId: String, expectedFormat: AdFormatType): String? {
+        val actualFormat = when (cleanId) {
+            ProductionAdDefaults.META_BANNER_PLACEMENT_ID -> AdFormatType.BANNER
+            ProductionAdDefaults.META_MEDIUM_RECTANGLE_PLACEMENT_ID -> AdFormatType.MEDIUM_RECTANGLE
+            ProductionAdDefaults.META_INTERSTITIAL_PLACEMENT_ID -> AdFormatType.INTERSTITIAL
+            ProductionAdDefaults.META_REWARDED_INTERSTITIAL_PLACEMENT_ID -> AdFormatType.REWARDED_INTERSTITIAL
+            ProductionAdDefaults.META_NATIVE_PLACEMENT_ID -> AdFormatType.NATIVE
+            ProductionAdDefaults.META_NATIVE_BANNER_PLACEMENT_ID -> AdFormatType.NATIVE_BANNER
+            else -> return null
+        }
+        return if (actualFormat != expectedFormat) {
+            "Meta placement ${AdIdSafetyPolicy.maskUnitId(cleanId)} is ${actualFormat.label} and cannot be loaded as ${expectedFormat.label}."
+        } else null
+    }
+
     fun isRewardedReady(placementId: String): Boolean {
         val clean = placementId.trim()
         return clean.isNotEmpty() && loadedRewardedPlacement == clean && rewardedReady &&
@@ -301,31 +318,30 @@ class MetaAudienceNetworkAdapter(
                 failPending(msg)
                 return@runOnMain
             }
-            if (clean == ProductionAdDefaults.META_REWARDED_INTERSTITIAL_PLACEMENT_ID) {
-                val msg = "Meta placement $clean is Rewarded Interstitial and must use RewardedInterstitialAd, not RewardedVideoAd."
-                _rewardedState.value = AdLoadState.Failed(msg)
-                updateStatus(AdRuntimeStatus.FAILED, AdFormatType.REWARDED, placementTag, "FORMAT_MISMATCH", msg, effectiveTestMode)
-                onDiagnostic(AdDiagnosticStage.FAILED, AdFormatType.REWARDED, placementTag, clean, "FORMAT_MISMATCH", msg)
-                failPending(msg)
+            val formatError = validatePlacementFormat(clean, AdFormatType.REWARDED)
+            if (formatError != null) {
+                _rewardedState.value = AdLoadState.Failed(formatError)
+                updateStatus(AdRuntimeStatus.FAILED, AdFormatType.REWARDED, placementTag, "FORMAT_MISMATCH", formatError, effectiveTestMode, lastUnitIdMasked = AdIdSafetyPolicy.maskUnitId(clean))
+                onDiagnostic(AdDiagnosticStage.FAILED, AdFormatType.REWARDED, placementTag, clean, "FORMAT_MISMATCH", formatError)
+                failPending(formatError)
                 return@runOnMain
             }
             if (!context.isNetworkAvailable()) {
                 val msg = "No internet connection available for ads."
                 _rewardedState.value = AdLoadState.Failed(msg)
-                updateStatus(AdRuntimeStatus.FAILED, AdFormatType.REWARDED, placementTag, "NO_NET", msg, effectiveTestMode)
+                updateStatus(AdRuntimeStatus.FAILED, AdFormatType.REWARDED, placementTag, "NO_NET", msg, effectiveTestMode, lastUnitIdMasked = AdIdSafetyPolicy.maskUnitId(clean))
                 onAnalytics(AdNetworkType.META, AdFormatType.REWARDED, placementTag, AdAnalyticsEventType.FAILURE, clean, "NO_NET", msg)
                 onDiagnostic(AdDiagnosticStage.FAILED, AdFormatType.REWARDED, placementTag, clean, "NO_NET", msg)
                 failPending(msg)
                 return@runOnMain
             }
-            ensureInitialized(effectiveTestMode)
 
             val cleanUserId = userId.trim()
             val userMatches = cleanUserId.isEmpty() ||
                 (loadedRewardedUserId == cleanUserId && loadedRewardedClaimId.isNotEmpty())
             if (isRewardedReady(clean) && userMatches) {
                 _rewardedState.value = AdLoadState.Ready
-                updateStatus(AdRuntimeStatus.LOADED, AdFormatType.REWARDED, placementTag, testMode = effectiveTestMode)
+                updateStatus(AdRuntimeStatus.LOADED, AdFormatType.REWARDED, placementTag, testMode = effectiveTestMode, lastUnitIdMasked = AdIdSafetyPolicy.maskUnitId(clean))
                 return@runOnMain
             }
 
@@ -391,9 +407,10 @@ class MetaAudienceNetworkAdapter(
             }
             loadedRewardedUserId = cleanUserId
             loadedRewardedClaimId = boundClaimId
+            val maskedId = AdIdSafetyPolicy.maskUnitId(clean)
             coordinator.onLoadStarted(slotKey)
             _rewardedState.value = AdLoadState.Loading
-            updateStatus(AdRuntimeStatus.LOADING, AdFormatType.REWARDED, placementTag, testMode = effectiveTestMode)
+            updateStatus(AdRuntimeStatus.LOADING, AdFormatType.REWARDED, placementTag, testMode = effectiveTestMode, lastUnitIdMasked = maskedId)
             onAnalytics(AdNetworkType.META, AdFormatType.REWARDED, placementTag, AdAnalyticsEventType.REQUEST, clean, "", "")
             onDiagnostic(AdDiagnosticStage.REQUEST, AdFormatType.REWARDED, placementTag, clean, "", "Requesting Meta rewarded (test=$effectiveTestMode)")
 
@@ -514,12 +531,32 @@ class MetaAudienceNetworkAdapter(
                 if (cleanUserId.isNotEmpty() && boundClaimId.isNotEmpty()) {
                     loadCfgBuilder.withRewardData(RewardData(cleanUserId, boundClaimId))
                 }
-                ad.loadAd(loadCfgBuilder.build())
+                val loadConfig = loadCfgBuilder.build()
+                ensureInitialized(effectiveTestMode) { ok ->
+                    if (ok && rewardedAd === ad && !ad.isAdInvalidated) {
+                        try {
+                            ad.loadAd(loadConfig)
+                        } catch (e: Exception) {
+                            val msg = e.localizedMessage ?: "Meta rewarded load error"
+                            coordinator.onLoadFailed(slotKey, "EXC", msg)
+                            _rewardedState.value = AdLoadState.Failed(msg)
+                            updateStatus(AdRuntimeStatus.FAILED, AdFormatType.REWARDED, placementTag, "EXC", msg, effectiveTestMode, lastUnitIdMasked = maskedId)
+                            onAnalytics(AdNetworkType.META, AdFormatType.REWARDED, placementTag, AdAnalyticsEventType.FAILURE, clean, "EXC", msg)
+                            failPending(msg)
+                        }
+                    } else if (!ok && rewardedAd === ad) {
+                        val msg = "Meta SDK initialization failed"
+                        coordinator.onLoadFailed(slotKey, "INIT_FAIL", msg)
+                        _rewardedState.value = AdLoadState.Failed(msg)
+                        updateStatus(AdRuntimeStatus.FAILED, AdFormatType.REWARDED, placementTag, "INIT_FAIL", msg, effectiveTestMode, lastUnitIdMasked = maskedId)
+                        failPending(msg)
+                    }
+                }
             } catch (e: Exception) {
                 val msg = e.localizedMessage ?: "Meta rewarded load error"
                 coordinator.onLoadFailed(slotKey, "EXC", msg)
                 _rewardedState.value = AdLoadState.Failed(msg)
-                updateStatus(AdRuntimeStatus.FAILED, AdFormatType.REWARDED, placementTag, "EXC", msg, effectiveTestMode)
+                updateStatus(AdRuntimeStatus.FAILED, AdFormatType.REWARDED, placementTag, "EXC", msg, effectiveTestMode, lastUnitIdMasked = maskedId)
                 onAnalytics(AdNetworkType.META, AdFormatType.REWARDED, placementTag, AdAnalyticsEventType.FAILURE, clean, "EXC", msg)
                 failPending(msg)
             }
@@ -666,32 +703,39 @@ class MetaAudienceNetworkAdapter(
             if (clean.isEmpty()) {
                 val msg = "Meta Rewarded Interstitial Placement ID is not configured."
                 _rewardedState.value = AdLoadState.Failed(msg)
-                updateStatus(AdRuntimeStatus.FAILED, AdFormatType.REWARDED, placementTag, "NO_ID", msg, effectiveTestMode)
-                onDiagnostic(AdDiagnosticStage.FAILED, AdFormatType.REWARDED, placementTag, "", "NO_ID", msg)
+                updateStatus(AdRuntimeStatus.FAILED, AdFormatType.REWARDED_INTERSTITIAL, placementTag, "NO_ID", msg, effectiveTestMode, lastUnitIdMasked = "")
+                onDiagnostic(AdDiagnosticStage.FAILED, AdFormatType.REWARDED_INTERSTITIAL, placementTag, "", "NO_ID", msg)
                 failPendingRewardedInterstitial(msg)
+                return@runOnMain
+            }
+            val formatError = validatePlacementFormat(clean, AdFormatType.REWARDED_INTERSTITIAL)
+            if (formatError != null) {
+                _rewardedState.value = AdLoadState.Failed(formatError)
+                updateStatus(AdRuntimeStatus.FAILED, AdFormatType.REWARDED_INTERSTITIAL, placementTag, "FORMAT_MISMATCH", formatError, effectiveTestMode, lastUnitIdMasked = AdIdSafetyPolicy.maskUnitId(clean))
+                onDiagnostic(AdDiagnosticStage.FAILED, AdFormatType.REWARDED_INTERSTITIAL, placementTag, clean, "FORMAT_MISMATCH", formatError)
+                failPendingRewardedInterstitial(formatError)
                 return@runOnMain
             }
             if (!context.isNetworkAvailable()) {
                 val msg = "No internet connection available for ads."
                 _rewardedState.value = AdLoadState.Failed(msg)
-                updateStatus(AdRuntimeStatus.FAILED, AdFormatType.REWARDED, placementTag, "NO_NET", msg, effectiveTestMode)
-                onAnalytics(AdNetworkType.META, AdFormatType.REWARDED, placementTag, AdAnalyticsEventType.FAILURE, clean, "NO_NET", msg)
-                onDiagnostic(AdDiagnosticStage.FAILED, AdFormatType.REWARDED, placementTag, clean, "NO_NET", msg)
+                updateStatus(AdRuntimeStatus.FAILED, AdFormatType.REWARDED_INTERSTITIAL, placementTag, "NO_NET", msg, effectiveTestMode, lastUnitIdMasked = AdIdSafetyPolicy.maskUnitId(clean))
+                onAnalytics(AdNetworkType.META, AdFormatType.REWARDED_INTERSTITIAL, placementTag, AdAnalyticsEventType.FAILURE, clean, "NO_NET", msg)
+                onDiagnostic(AdDiagnosticStage.FAILED, AdFormatType.REWARDED_INTERSTITIAL, placementTag, clean, "NO_NET", msg)
                 failPendingRewardedInterstitial(msg)
                 return@runOnMain
             }
-            ensureInitialized(effectiveTestMode)
 
             val cleanUserId = userId.trim()
             val userMatches = cleanUserId.isEmpty() ||
                 (loadedRewardedInterstitialUserId == cleanUserId && loadedRewardedInterstitialClaimId.isNotEmpty())
             if (isRewardedInterstitialReady(clean) && userMatches) {
                 _rewardedState.value = AdLoadState.Ready
-                updateStatus(AdRuntimeStatus.LOADED, AdFormatType.REWARDED, placementTag, testMode = effectiveTestMode)
+                updateStatus(AdRuntimeStatus.LOADED, AdFormatType.REWARDED_INTERSTITIAL, placementTag, testMode = effectiveTestMode, lastUnitIdMasked = AdIdSafetyPolicy.maskUnitId(clean))
                 return@runOnMain
             }
 
-            val slotKey = AdLoadCoordinator.slotKey(AdNetworkType.META, AdFormatType.REWARDED, "ri:$clean")
+            val slotKey = AdLoadCoordinator.slotKey(AdNetworkType.META, AdFormatType.REWARDED_INTERSTITIAL, clean)
             val gate = coordinator.canStartLoad(
                 key = slotKey,
                 minReloadIntervalMs = AdLoadCoordinator.META_FULLSCREEN_MIN_RELOAD_MS,
@@ -701,7 +745,7 @@ class MetaAudienceNetworkAdapter(
             )
             when (gate) {
                 LoadGateDecision.BlockedInFlight -> {
-                    onDiagnostic(AdDiagnosticStage.COOLDOWN, AdFormatType.REWARDED, placementTag, clean, "IN_FLIGHT", "Already loading rewarded interstitial")
+                    onDiagnostic(AdDiagnosticStage.COOLDOWN, AdFormatType.REWARDED_INTERSTITIAL, placementTag, clean, "IN_FLIGHT", "Already loading rewarded interstitial")
                     return@runOnMain
                 }
                 is LoadGateDecision.BlockedBackoff -> {
@@ -709,25 +753,29 @@ class MetaAudienceNetworkAdapter(
                     _rewardedState.value = AdLoadState.Failed(msg)
                     updateStatus(
                         status = if (gate.isRateLimited) AdRuntimeStatus.FAILED else _sdkStatus.value.status,
-                        format = AdFormatType.REWARDED,
+                        format = AdFormatType.REWARDED_INTERSTITIAL,
                         placement = placementTag,
                         errorCode = if (gate.isRateLimited) "1002" else _sdkStatus.value.errorCode,
                         errorMessage = msg,
                         testMode = effectiveTestMode,
-                        nextRetryAtMillis = coordinator.nextAllowedLoadAtMs(slotKey)
+                        nextRetryAtMillis = coordinator.nextAllowedLoadAtMs(slotKey),
+                        lastUnitIdMasked = AdIdSafetyPolicy.maskUnitId(clean)
                     )
+                    onDiagnostic(AdDiagnosticStage.COOLDOWN, AdFormatType.REWARDED_INTERSTITIAL, placementTag, clean, if (gate.isRateLimited) "1002" else "BACKOFF", msg)
                     failPendingRewardedInterstitial(msg)
                     return@runOnMain
                 }
                 is LoadGateDecision.BlockedCooldown -> {
                     val msg = AdRewardedStateResolver.formatWaitMessage(gate, "Meta")
                     _rewardedState.value = AdLoadState.Failed(msg)
+                    onDiagnostic(AdDiagnosticStage.COOLDOWN, AdFormatType.REWARDED_INTERSTITIAL, placementTag, clean, "COOLDOWN", msg)
                     failPendingRewardedInterstitial(msg)
                     return@runOnMain
                 }
                 is LoadGateDecision.BlockedMaxRetries -> {
                     val msg = AdRewardedStateResolver.formatWaitMessage(gate, "Meta")
                     _rewardedState.value = AdLoadState.Failed(msg)
+                    onDiagnostic(AdDiagnosticStage.COOLDOWN, AdFormatType.REWARDED_INTERSTITIAL, placementTag, clean, "MAX_RETRY", msg)
                     failPendingRewardedInterstitial(msg)
                     return@runOnMain
                 }
@@ -748,9 +796,9 @@ class MetaAudienceNetworkAdapter(
             loadedRewardedInterstitialClaimId = boundClaimId
             coordinator.onLoadStarted(slotKey)
             _rewardedState.value = AdLoadState.Loading
-            updateStatus(AdRuntimeStatus.LOADING, AdFormatType.REWARDED, placementTag, testMode = effectiveTestMode)
-            onAnalytics(AdNetworkType.META, AdFormatType.REWARDED, placementTag, AdAnalyticsEventType.REQUEST, clean, "", "")
-            onDiagnostic(AdDiagnosticStage.REQUEST, AdFormatType.REWARDED, placementTag, clean, "", "Requesting Meta rewarded interstitial (test=$effectiveTestMode)")
+            updateStatus(AdRuntimeStatus.LOADING, AdFormatType.REWARDED_INTERSTITIAL, placementTag, testMode = effectiveTestMode, lastUnitIdMasked = AdIdSafetyPolicy.maskUnitId(clean))
+            onAnalytics(AdNetworkType.META, AdFormatType.REWARDED_INTERSTITIAL, placementTag, AdAnalyticsEventType.REQUEST, clean, "", "")
+            onDiagnostic(AdDiagnosticStage.REQUEST, AdFormatType.REWARDED_INTERSTITIAL, placementTag, clean, "", "Requesting Meta rewarded interstitial (test=$effectiveTestMode)")
 
             try {
                 val ad = RewardedInterstitialAd(appContext, clean)
@@ -777,17 +825,18 @@ class MetaAudienceNetworkAdapter(
                             _rewardedState.value = AdLoadState.Failed(displayMsg)
                             updateStatus(
                                 status = status,
-                                format = AdFormatType.REWARDED,
+                                format = AdFormatType.REWARDED_INTERSTITIAL,
                                 placement = placementTag,
                                 errorCode = code,
                                 errorMessage = displayMsg,
                                 testMode = effectiveTestMode,
-                                nextRetryAtMillis = coordinator.nextAllowedLoadAtMs(slotKey)
+                                nextRetryAtMillis = coordinator.nextAllowedLoadAtMs(slotKey),
+                                lastUnitIdMasked = AdIdSafetyPolicy.maskUnitId(clean)
                             )
-                            onAnalytics(AdNetworkType.META, AdFormatType.REWARDED, placementTag, AdAnalyticsEventType.FAILURE, clean, code, rawMsg)
+                            onAnalytics(AdNetworkType.META, AdFormatType.REWARDED_INTERSTITIAL, placementTag, AdAnalyticsEventType.FAILURE, clean, code, rawMsg)
                             onDiagnostic(
                                 if (isNoFill) AdDiagnosticStage.NO_FILL else AdDiagnosticStage.FAILED,
-                                AdFormatType.REWARDED,
+                                AdFormatType.REWARDED_INTERSTITIAL,
                                 placementTag,
                                 clean,
                                 code,
@@ -803,9 +852,9 @@ class MetaAudienceNetworkAdapter(
                             coordinator.onLoadSucceeded(slotKey)
                             rewardedInterstitialReady = true
                             _rewardedState.value = AdLoadState.Ready
-                            updateStatus(AdRuntimeStatus.LOADED, AdFormatType.REWARDED, placementTag, testMode = effectiveTestMode)
-                            onAnalytics(AdNetworkType.META, AdFormatType.REWARDED, placementTag, AdAnalyticsEventType.LOAD, clean, "", "")
-                            onDiagnostic(AdDiagnosticStage.LOADED, AdFormatType.REWARDED, placementTag, clean, "", "Rewarded interstitial loaded")
+                            updateStatus(AdRuntimeStatus.LOADED, AdFormatType.REWARDED_INTERSTITIAL, placementTag, testMode = effectiveTestMode, lastUnitIdMasked = AdIdSafetyPolicy.maskUnitId(clean))
+                            onAnalytics(AdNetworkType.META, AdFormatType.REWARDED_INTERSTITIAL, placementTag, AdAnalyticsEventType.LOAD, clean, "", "")
+                            onDiagnostic(AdDiagnosticStage.LOADED, AdFormatType.REWARDED_INTERSTITIAL, placementTag, clean, "", "Rewarded interstitial loaded")
                             val pending = pendingRewardedInterstitialShow
                             if (pending != null && pending.placementId == clean) {
                                 pendingRewardedInterstitialTimeout?.let { mainHandler.removeCallbacks(it) }
@@ -820,7 +869,7 @@ class MetaAudienceNetworkAdapter(
                         AnalyticsManager.logAdEvent(
                             eventName = AnalyticsManager.EVENT_AD_CLICKED,
                             network = AdNetworkType.META.name,
-                            format = AdFormatType.REWARDED.name,
+                            format = AdFormatType.REWARDED_INTERSTITIAL.name,
                             placementKey = placementTag,
                             isTestMode = effectiveTestMode
                         )
@@ -828,18 +877,18 @@ class MetaAudienceNetworkAdapter(
 
                     override fun onLoggingImpression(adObj: Ad?) {
                         runOnMain {
-                            updateStatus(AdRuntimeStatus.SHOWING, AdFormatType.REWARDED, placementTag, testMode = effectiveTestMode)
-                            onAnalytics(AdNetworkType.META, AdFormatType.REWARDED, placementTag, AdAnalyticsEventType.IMPRESSION, clean, "", "")
-                            onDiagnostic(AdDiagnosticStage.SHOWING, AdFormatType.REWARDED, placementTag, clean, "", "Impression logged")
+                            updateStatus(AdRuntimeStatus.SHOWING, AdFormatType.REWARDED_INTERSTITIAL, placementTag, testMode = effectiveTestMode, lastUnitIdMasked = AdIdSafetyPolicy.maskUnitId(clean))
+                            onAnalytics(AdNetworkType.META, AdFormatType.REWARDED_INTERSTITIAL, placementTag, AdAnalyticsEventType.IMPRESSION, clean, "", "")
+                            onDiagnostic(AdDiagnosticStage.SHOWING, AdFormatType.REWARDED_INTERSTITIAL, placementTag, clean, "", "Impression logged")
                         }
                     }
 
                     override fun onRewardedInterstitialCompleted() {
                         runOnMain {
                             if (earnedGuard.compareAndSet(false, true)) {
-                                onDiagnostic(AdDiagnosticStage.REWARD, AdFormatType.REWARDED, placementTag, clean, "", "Rewarded interstitial completed")
+                                onDiagnostic(AdDiagnosticStage.REWARD, AdFormatType.REWARDED_INTERSTITIAL, placementTag, clean, "", "Rewarded interstitial completed")
                                 activeRewardedInterstitialCallbacks?.let { cb ->
-                                    onAnalytics(AdNetworkType.META, AdFormatType.REWARDED, placementTag, AdAnalyticsEventType.COMPLETE, clean, "", "")
+                                    onAnalytics(AdNetworkType.META, AdFormatType.REWARDED_INTERSTITIAL, placementTag, AdAnalyticsEventType.COMPLETE, clean, "", "")
                                     cb.onEarned(clean)
                                 }
                             }
@@ -855,8 +904,8 @@ class MetaAudienceNetworkAdapter(
                             ad.destroy()
                             if (rewardedInterstitialAd === ad) rewardedInterstitialAd = null
                             _rewardedState.value = AdLoadState.Idle
-                            updateStatus(AdRuntimeStatus.READY, AdFormatType.REWARDED, placementTag, testMode = effectiveTestMode)
-                            onDiagnostic(AdDiagnosticStage.DISMISSED, AdFormatType.REWARDED, placementTag, clean, "", "Rewarded interstitial closed (earned=${earnedGuard.get()})")
+                            updateStatus(AdRuntimeStatus.READY, AdFormatType.REWARDED_INTERSTITIAL, placementTag, testMode = effectiveTestMode, lastUnitIdMasked = AdIdSafetyPolicy.maskUnitId(clean))
+                            onDiagnostic(AdDiagnosticStage.DISMISSED, AdFormatType.REWARDED_INTERSTITIAL, placementTag, clean, "", "Rewarded interstitial closed (earned=${earnedGuard.get()})")
                             if (!earnedGuard.get()) {
                                 cb?.onDismissedWithoutReward?.invoke()
                             }
@@ -868,13 +917,33 @@ class MetaAudienceNetworkAdapter(
                 if (cleanUserId.isNotEmpty() && boundClaimId.isNotEmpty()) {
                     loadCfgBuilder.withRewardData(RewardData(cleanUserId, boundClaimId))
                 }
-                ad.loadAd(loadCfgBuilder.build())
+                val loadConfig = loadCfgBuilder.build()
+                ensureInitialized(effectiveTestMode) { ok ->
+                    if (ok && rewardedInterstitialAd === ad && !ad.isAdInvalidated) {
+                        try {
+                            ad.loadAd(loadConfig)
+                        } catch (e: Exception) {
+                            val msg = e.localizedMessage ?: "Meta rewarded interstitial load error"
+                            coordinator.onLoadFailed(slotKey, "EXC", msg)
+                            _rewardedState.value = AdLoadState.Failed(msg)
+                            updateStatus(AdRuntimeStatus.FAILED, AdFormatType.REWARDED_INTERSTITIAL, placementTag, "EXC", msg, effectiveTestMode, lastUnitIdMasked = AdIdSafetyPolicy.maskUnitId(clean))
+                            onAnalytics(AdNetworkType.META, AdFormatType.REWARDED_INTERSTITIAL, placementTag, AdAnalyticsEventType.FAILURE, clean, "EXC", msg)
+                            failPendingRewardedInterstitial(msg)
+                        }
+                    } else if (!ok && rewardedInterstitialAd === ad) {
+                        val msg = "Meta SDK initialization failed"
+                        coordinator.onLoadFailed(slotKey, "INIT_FAIL", msg)
+                        _rewardedState.value = AdLoadState.Failed(msg)
+                        updateStatus(AdRuntimeStatus.FAILED, AdFormatType.REWARDED_INTERSTITIAL, placementTag, "INIT_FAIL", msg, effectiveTestMode, lastUnitIdMasked = AdIdSafetyPolicy.maskUnitId(clean))
+                        failPendingRewardedInterstitial(msg)
+                    }
+                }
             } catch (e: Exception) {
                 val msg = e.localizedMessage ?: "Meta rewarded interstitial load error"
                 coordinator.onLoadFailed(slotKey, "EXC", msg)
                 _rewardedState.value = AdLoadState.Failed(msg)
-                updateStatus(AdRuntimeStatus.FAILED, AdFormatType.REWARDED, placementTag, "EXC", msg, effectiveTestMode)
-                onAnalytics(AdNetworkType.META, AdFormatType.REWARDED, placementTag, AdAnalyticsEventType.FAILURE, clean, "EXC", msg)
+                updateStatus(AdRuntimeStatus.FAILED, AdFormatType.REWARDED_INTERSTITIAL, placementTag, "EXC", msg, effectiveTestMode, lastUnitIdMasked = AdIdSafetyPolicy.maskUnitId(clean))
+                onAnalytics(AdNetworkType.META, AdFormatType.REWARDED_INTERSTITIAL, placementTag, AdAnalyticsEventType.FAILURE, clean, "EXC", msg)
                 failPendingRewardedInterstitial(msg)
             }
         }
@@ -943,8 +1012,8 @@ class MetaAudienceNetworkAdapter(
             pendingRewardedInterstitialTimeout = timeout
             mainHandler.postDelayed(timeout, 10_000L)
 
-            onDiagnostic(AdDiagnosticStage.SHOW_REQUEST, AdFormatType.REWARDED, placementTag, clean, "", "Waiting for Meta rewarded interstitial")
-            val slotKey = AdLoadCoordinator.slotKey(AdNetworkType.META, AdFormatType.REWARDED, "ri:$clean")
+            onDiagnostic(AdDiagnosticStage.SHOW_REQUEST, AdFormatType.REWARDED_INTERSTITIAL, placementTag, clean, "", "Waiting for Meta rewarded interstitial")
+            val slotKey = AdLoadCoordinator.slotKey(AdNetworkType.META, AdFormatType.REWARDED_INTERSTITIAL, clean)
             if (coordinator.isLoading(slotKey) && loadedRewardedInterstitialPlacement == clean) {
                 return@runOnMain
             }
@@ -965,10 +1034,11 @@ class MetaAudienceNetworkAdapter(
             pending.onFailedToShow("Meta Rewarded Interstitial Ad is not ready.")
             return
         }
-        val slotKey = AdLoadCoordinator.slotKey(AdNetworkType.META, AdFormatType.REWARDED, "ri:${pending.placementId}")
+        val slotKey = AdLoadCoordinator.slotKey(AdNetworkType.META, AdFormatType.REWARDED_INTERSTITIAL, pending.placementId)
+        val maskedId = AdIdSafetyPolicy.maskUnitId(pending.placementId)
         rewardedInterstitialReady = false
         coordinator.onAdShown(slotKey)
-        updateStatus(AdRuntimeStatus.SHOWING, AdFormatType.REWARDED, pending.placementTag, testMode = pending.testMode)
+        updateStatus(AdRuntimeStatus.SHOWING, AdFormatType.REWARDED_INTERSTITIAL, pending.placementTag, testMode = pending.testMode, lastUnitIdMasked = maskedId)
 
         val dateKey = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
         val claimId = loadedRewardedInterstitialClaimId.takeIf { it.isNotBlank() && loadedRewardedInterstitialUserId == pending.userId.trim() }
@@ -982,7 +1052,7 @@ class MetaAudienceNetworkAdapter(
         } catch (e: Exception) {
             activeRewardedInterstitialCallbacks = null
             coordinator.onAdDismissed(slotKey, AdLoadCoordinator.META_FULLSCREEN_MIN_RELOAD_MS)
-            updateStatus(AdRuntimeStatus.FAILED, AdFormatType.REWARDED, pending.placementTag, "SHOW_EXC", e.localizedMessage.orEmpty(), pending.testMode)
+            updateStatus(AdRuntimeStatus.FAILED, AdFormatType.REWARDED_INTERSTITIAL, pending.placementTag, "SHOW_EXC", e.localizedMessage.orEmpty(), pending.testMode, lastUnitIdMasked = maskedId)
             pending.onFailedToShow(e.localizedMessage ?: "Meta rewarded interstitial show failed.")
         }
     }
@@ -1006,7 +1076,13 @@ class MetaAudienceNetworkAdapter(
             val clean = placementId.trim()
             val effectiveTestMode = BuildConfig.DEBUG || testMode
             if (clean.isEmpty() || !context.isNetworkAvailable()) return@runOnMain
-            ensureInitialized(effectiveTestMode)
+            val maskedId = AdIdSafetyPolicy.maskUnitId(clean)
+            val formatError = validatePlacementFormat(clean, AdFormatType.INTERSTITIAL)
+            if (formatError != null) {
+                updateStatus(AdRuntimeStatus.FAILED, AdFormatType.INTERSTITIAL, placementTag, "FORMAT_MISMATCH", formatError, effectiveTestMode, lastUnitIdMasked = maskedId)
+                onDiagnostic(AdDiagnosticStage.FAILED, AdFormatType.INTERSTITIAL, placementTag, clean, "FORMAT_MISMATCH", formatError)
+                return@runOnMain
+            }
             if (isInterstitialReady(clean)) return@runOnMain
 
             val slotKey = AdLoadCoordinator.slotKey(AdNetworkType.META, AdFormatType.INTERSTITIAL, clean)
@@ -1027,7 +1103,7 @@ class MetaAudienceNetworkAdapter(
             interstitialReady = false
             loadedInterstitialPlacement = clean
             coordinator.onLoadStarted(slotKey)
-            updateStatus(AdRuntimeStatus.LOADING, AdFormatType.INTERSTITIAL, placementTag, testMode = effectiveTestMode)
+            updateStatus(AdRuntimeStatus.LOADING, AdFormatType.INTERSTITIAL, placementTag, testMode = effectiveTestMode, lastUnitIdMasked = maskedId)
             onAnalytics(AdNetworkType.META, AdFormatType.INTERSTITIAL, placementTag, AdAnalyticsEventType.REQUEST, clean, "", "")
 
             try {
@@ -1094,7 +1170,20 @@ class MetaAudienceNetworkAdapter(
                     }
                 }
                 interstitialAd = ad
-                ad.loadAd(ad.buildLoadAdConfig().withAdListener(listener).build())
+                val loadConfig = ad.buildLoadAdConfig().withAdListener(listener).build()
+                ensureInitialized(effectiveTestMode) { ok ->
+                    if (ok && interstitialAd === ad && !ad.isAdInvalidated) {
+                        try {
+                            ad.loadAd(loadConfig)
+                        } catch (e: Exception) {
+                            coordinator.onLoadFailed(slotKey, "EXC", e.message.orEmpty())
+                            updateStatus(AdRuntimeStatus.FAILED, AdFormatType.INTERSTITIAL, placementTag, "EXC", e.message.orEmpty(), effectiveTestMode, lastUnitIdMasked = maskedId)
+                        }
+                    } else if (!ok && interstitialAd === ad) {
+                        coordinator.onLoadFailed(slotKey, "INIT_FAIL", "Meta SDK initialization failed")
+                        updateStatus(AdRuntimeStatus.FAILED, AdFormatType.INTERSTITIAL, placementTag, "INIT_FAIL", "Meta SDK initialization failed", effectiveTestMode, lastUnitIdMasked = maskedId)
+                    }
+                }
             } catch (e: Exception) {
                 coordinator.onLoadFailed(slotKey, "EXC", e.message.orEmpty())
                 Log.d(TAG, "Meta interstitial load exception: ${e.message}")
@@ -1180,11 +1269,18 @@ class MetaAudienceNetworkAdapter(
                 return@runOnMain
             }
 
-            ensureInitialized(effectiveTestMode)
+            val maskedId = AdIdSafetyPolicy.maskUnitId(clean)
+            val formatError = validatePlacementFormat(clean, AdFormatType.INTERSTITIAL)
+            if (formatError != null) {
+                updateStatus(AdRuntimeStatus.FAILED, AdFormatType.INTERSTITIAL, placementTag, "FORMAT_MISMATCH", formatError, effectiveTestMode, lastUnitIdMasked = maskedId)
+                onDiagnostic(AdDiagnosticStage.FAILED, AdFormatType.INTERSTITIAL, placementTag, clean, "FORMAT_MISMATCH", formatError)
+                finish(false)
+                return@runOnMain
+            }
             val timeout = Runnable { finish(false) }
             mainHandler.postDelayed(timeout, timeoutMs)
             coordinator.onLoadStarted(slotKey)
-            updateStatus(AdRuntimeStatus.LOADING, AdFormatType.INTERSTITIAL, placementTag, testMode = effectiveTestMode)
+            updateStatus(AdRuntimeStatus.LOADING, AdFormatType.INTERSTITIAL, placementTag, testMode = effectiveTestMode, lastUnitIdMasked = maskedId)
             onAnalytics(AdNetworkType.META, AdFormatType.INTERSTITIAL, placementTag, AdAnalyticsEventType.REQUEST, clean, "", "")
             try {
                 val ad = InterstitialAd(appContext, clean)
@@ -1260,7 +1356,29 @@ class MetaAudienceNetworkAdapter(
                         }
                     }
                 }
-                ad.loadAd(ad.buildLoadAdConfig().withAdListener(listener).build())
+                val loadConfig = ad.buildLoadAdConfig().withAdListener(listener).build()
+                ensureInitialized(effectiveTestMode) { ok ->
+                    if (doneGuard.get()) {
+                        ad.destroy()
+                        return@ensureInitialized
+                    }
+                    if (ok && !ad.isAdInvalidated) {
+                        try {
+                            ad.loadAd(loadConfig)
+                        } catch (e: Exception) {
+                            mainHandler.removeCallbacks(timeout)
+                            coordinator.onLoadFailed(slotKey, "EXC", e.message.orEmpty())
+                            updateStatus(AdRuntimeStatus.FAILED, AdFormatType.INTERSTITIAL, placementTag, "EXC", e.message.orEmpty(), effectiveTestMode, lastUnitIdMasked = maskedId)
+                            onAnalytics(AdNetworkType.META, AdFormatType.INTERSTITIAL, placementTag, AdAnalyticsEventType.FAILURE, clean, "EXC", e.message.orEmpty())
+                            finish(false)
+                        }
+                    } else if (!ok) {
+                        mainHandler.removeCallbacks(timeout)
+                        coordinator.onLoadFailed(slotKey, "INIT_FAIL", "Meta SDK initialization failed")
+                        updateStatus(AdRuntimeStatus.FAILED, AdFormatType.INTERSTITIAL, placementTag, "INIT_FAIL", "Meta SDK initialization failed", effectiveTestMode, lastUnitIdMasked = maskedId)
+                        finish(false)
+                    }
+                }
             } catch (e: Exception) {
                 mainHandler.removeCallbacks(timeout)
                 coordinator.onLoadFailed(slotKey, "EXC", e.message.orEmpty())
@@ -1285,6 +1403,13 @@ class MetaAudienceNetworkAdapter(
             runOnMain { onFailed("Meta Banner Placement ID is not configured.") }
             return null
         }
+        val formatError = validatePlacementFormat(clean, formatType)
+        if (formatError != null) {
+            updateStatus(AdRuntimeStatus.FAILED, formatType, placementTag, "FORMAT_MISMATCH", formatError, effectiveTestMode, lastUnitIdMasked = AdIdSafetyPolicy.maskUnitId(clean))
+            onDiagnostic(AdDiagnosticStage.FAILED, formatType, placementTag, clean, "FORMAT_MISMATCH", formatError)
+            runOnMain { onFailed(formatError) }
+            return null
+        }
 
         val slotKey = AdLoadCoordinator.slotKey(AdNetworkType.META, formatType, "$placementTag:$clean")
         val gate = coordinator.canStartLoad(
@@ -1300,9 +1425,9 @@ class MetaAudienceNetworkAdapter(
             return null
         }
 
-        ensureInitialized(effectiveTestMode)
         coordinator.onLoadStarted(slotKey)
-        updateStatus(AdRuntimeStatus.LOADING, formatType, placementTag, testMode = effectiveTestMode)
+        val maskedId = AdIdSafetyPolicy.maskUnitId(clean)
+        updateStatus(AdRuntimeStatus.LOADING, formatType, placementTag, testMode = effectiveTestMode, lastUnitIdMasked = maskedId)
         onAnalytics(AdNetworkType.META, formatType, placementTag, AdAnalyticsEventType.REQUEST, clean, "", "")
 
         return try {
@@ -1329,7 +1454,8 @@ class MetaAudienceNetworkAdapter(
                                 errorCode = code,
                                 errorMessage = msg,
                                 testMode = effectiveTestMode,
-                                nextRetryAtMillis = coordinator.nextAllowedLoadAtMs(slotKey)
+                                nextRetryAtMillis = coordinator.nextAllowedLoadAtMs(slotKey),
+                                lastUnitIdMasked = maskedId
                             )
                             onAnalytics(AdNetworkType.META, formatType, placementTag, AdAnalyticsEventType.FAILURE, clean, code, msg)
                             onFailed(msg)
@@ -1339,7 +1465,7 @@ class MetaAudienceNetworkAdapter(
                     override fun onAdLoaded(ad: Ad?) {
                         runOnMain {
                             coordinator.onLoadSucceeded(slotKey)
-                            updateStatus(AdRuntimeStatus.LOADED, formatType, placementTag, testMode = effectiveTestMode)
+                            updateStatus(AdRuntimeStatus.LOADED, formatType, placementTag, testMode = effectiveTestMode, lastUnitIdMasked = maskedId)
                             onAnalytics(AdNetworkType.META, formatType, placementTag, AdAnalyticsEventType.LOAD, clean, "", "")
                             onLoaded()
                         }
@@ -1348,12 +1474,21 @@ class MetaAudienceNetworkAdapter(
                     override fun onAdClicked(ad: Ad?) {}
                     override fun onLoggingImpression(ad: Ad?) {
                         runOnMain {
-                            updateStatus(AdRuntimeStatus.SHOWING, formatType, placementTag, testMode = effectiveTestMode)
+                            updateStatus(AdRuntimeStatus.SHOWING, formatType, placementTag, testMode = effectiveTestMode, lastUnitIdMasked = maskedId)
                             onAnalytics(AdNetworkType.META, formatType, placementTag, AdAnalyticsEventType.IMPRESSION, clean, "", "")
                         }
                     }
                 }
-                adView.loadAd(adView.buildLoadAdConfig().withAdListener(listener).build())
+                val loadConfig = adView.buildLoadAdConfig().withAdListener(listener).build()
+                ensureInitialized(effectiveTestMode) { ok ->
+                    if (ok && !adView.isAdInvalidated) {
+                        adView.loadAd(loadConfig)
+                    } else if (!ok) {
+                        coordinator.onLoadFailed(slotKey, "INIT_FAIL", "Meta SDK init failed", baseBackoffMs = AdLoadCoordinator.META_BANNER_MIN_RELOAD_MS)
+                        updateStatus(AdRuntimeStatus.FAILED, formatType, placementTag, "INIT_FAIL", "Meta SDK init failed", effectiveTestMode, lastUnitIdMasked = maskedId)
+                        onFailed("Meta SDK init failed")
+                    }
+                }
             }
         } catch (e: Exception) {
             val msg = e.localizedMessage ?: "Meta banner error"
@@ -1379,6 +1514,13 @@ class MetaAudienceNetworkAdapter(
             runOnMain { onFailed("Meta Native Placement ID is not configured.") }
             return null
         }
+        val formatError = validatePlacementFormat(clean, AdFormatType.NATIVE)
+        if (formatError != null) {
+            updateStatus(AdRuntimeStatus.FAILED, AdFormatType.NATIVE, placementTag, "FORMAT_MISMATCH", formatError, effectiveTestMode, lastUnitIdMasked = AdIdSafetyPolicy.maskUnitId(clean))
+            onDiagnostic(AdDiagnosticStage.FAILED, AdFormatType.NATIVE, placementTag, clean, "FORMAT_MISMATCH", formatError)
+            runOnMain { onFailed(formatError) }
+            return null
+        }
 
         val slotKey = AdLoadCoordinator.slotKey(AdNetworkType.META, AdFormatType.NATIVE, "$placementTag:$clean")
         val gate = coordinator.canStartLoad(
@@ -1394,9 +1536,9 @@ class MetaAudienceNetworkAdapter(
             return null
         }
 
-        ensureInitialized(effectiveTestMode)
         coordinator.onLoadStarted(slotKey)
-        updateStatus(AdRuntimeStatus.LOADING, AdFormatType.NATIVE, placementTag, testMode = effectiveTestMode)
+        val maskedId = AdIdSafetyPolicy.maskUnitId(clean)
+        updateStatus(AdRuntimeStatus.LOADING, AdFormatType.NATIVE, placementTag, testMode = effectiveTestMode, lastUnitIdMasked = maskedId)
         onAnalytics(AdNetworkType.META, AdFormatType.NATIVE, placementTag, AdAnalyticsEventType.REQUEST, clean, "", "")
         return try {
             NativeAd(appContext, clean).also { nativeAd ->
@@ -1423,7 +1565,8 @@ class MetaAudienceNetworkAdapter(
                                 errorCode = code,
                                 errorMessage = msg,
                                 testMode = effectiveTestMode,
-                                nextRetryAtMillis = coordinator.nextAllowedLoadAtMs(slotKey)
+                                nextRetryAtMillis = coordinator.nextAllowedLoadAtMs(slotKey),
+                                lastUnitIdMasked = maskedId
                             )
                             onAnalytics(AdNetworkType.META, AdFormatType.NATIVE, placementTag, AdAnalyticsEventType.FAILURE, clean, code, msg)
                             onFailed(msg)
@@ -1434,7 +1577,7 @@ class MetaAudienceNetworkAdapter(
                         runOnMain {
                             if (ad != nativeAd) return@runOnMain
                             coordinator.onLoadSucceeded(slotKey)
-                            updateStatus(AdRuntimeStatus.LOADED, AdFormatType.NATIVE, placementTag, testMode = effectiveTestMode)
+                            updateStatus(AdRuntimeStatus.LOADED, AdFormatType.NATIVE, placementTag, testMode = effectiveTestMode, lastUnitIdMasked = maskedId)
                             onAnalytics(AdNetworkType.META, AdFormatType.NATIVE, placementTag, AdAnalyticsEventType.LOAD, clean, "", "")
                             onLoaded(nativeAd)
                         }
@@ -1443,12 +1586,21 @@ class MetaAudienceNetworkAdapter(
                     override fun onAdClicked(ad: Ad?) {}
                     override fun onLoggingImpression(ad: Ad?) {
                         runOnMain {
-                            updateStatus(AdRuntimeStatus.SHOWING, AdFormatType.NATIVE, placementTag, testMode = effectiveTestMode)
+                            updateStatus(AdRuntimeStatus.SHOWING, AdFormatType.NATIVE, placementTag, testMode = effectiveTestMode, lastUnitIdMasked = maskedId)
                             onAnalytics(AdNetworkType.META, AdFormatType.NATIVE, placementTag, AdAnalyticsEventType.IMPRESSION, clean, "", "")
                         }
                     }
                 }
-                nativeAd.loadAd(nativeAd.buildLoadAdConfig().withAdListener(listener).build())
+                val loadConfig = nativeAd.buildLoadAdConfig().withAdListener(listener).build()
+                ensureInitialized(effectiveTestMode) { ok ->
+                    if (ok && !nativeAd.isAdInvalidated) {
+                        nativeAd.loadAd(loadConfig)
+                    } else if (!ok) {
+                        coordinator.onLoadFailed(slotKey, "INIT_FAIL", "Meta SDK init failed", baseBackoffMs = AdLoadCoordinator.META_BANNER_MIN_RELOAD_MS)
+                        updateStatus(AdRuntimeStatus.FAILED, AdFormatType.NATIVE, placementTag, "INIT_FAIL", "Meta SDK init failed", effectiveTestMode, lastUnitIdMasked = maskedId)
+                        onFailed("Meta SDK init failed")
+                    }
+                }
             }
         } catch (e: Exception) {
             val msg = e.localizedMessage ?: "Meta native load error"
@@ -1475,6 +1627,13 @@ class MetaAudienceNetworkAdapter(
             runOnMain { onFailed("Meta Native Banner Placement ID is not configured.") }
             return null
         }
+        val formatError = validatePlacementFormat(clean, AdFormatType.NATIVE_BANNER)
+        if (formatError != null) {
+            updateStatus(AdRuntimeStatus.FAILED, AdFormatType.NATIVE_BANNER, placementTag, "FORMAT_MISMATCH", formatError, effectiveTestMode, lastUnitIdMasked = AdIdSafetyPolicy.maskUnitId(clean))
+            onDiagnostic(AdDiagnosticStage.FAILED, AdFormatType.NATIVE_BANNER, placementTag, clean, "FORMAT_MISMATCH", formatError)
+            runOnMain { onFailed(formatError) }
+            return null
+        }
 
         val slotKey = AdLoadCoordinator.slotKey(AdNetworkType.META, AdFormatType.NATIVE_BANNER, "$placementTag:$clean")
         val gate = coordinator.canStartLoad(
@@ -1490,9 +1649,9 @@ class MetaAudienceNetworkAdapter(
             return null
         }
 
-        ensureInitialized(effectiveTestMode)
         coordinator.onLoadStarted(slotKey)
-        updateStatus(AdRuntimeStatus.LOADING, AdFormatType.NATIVE_BANNER, placementTag, testMode = effectiveTestMode)
+        val maskedId = AdIdSafetyPolicy.maskUnitId(clean)
+        updateStatus(AdRuntimeStatus.LOADING, AdFormatType.NATIVE_BANNER, placementTag, testMode = effectiveTestMode, lastUnitIdMasked = maskedId)
         onAnalytics(AdNetworkType.META, AdFormatType.NATIVE_BANNER, placementTag, AdAnalyticsEventType.REQUEST, clean, "", "")
         return try {
             NativeBannerAd(appContext, clean).also { nativeBanner ->
@@ -1519,7 +1678,8 @@ class MetaAudienceNetworkAdapter(
                                 errorCode = code,
                                 errorMessage = msg,
                                 testMode = effectiveTestMode,
-                                nextRetryAtMillis = coordinator.nextAllowedLoadAtMs(slotKey)
+                                nextRetryAtMillis = coordinator.nextAllowedLoadAtMs(slotKey),
+                                lastUnitIdMasked = maskedId
                             )
                             onAnalytics(AdNetworkType.META, AdFormatType.NATIVE_BANNER, placementTag, AdAnalyticsEventType.FAILURE, clean, code, msg)
                             onFailed(msg)
@@ -1530,7 +1690,7 @@ class MetaAudienceNetworkAdapter(
                         runOnMain {
                             if (ad != nativeBanner) return@runOnMain
                             coordinator.onLoadSucceeded(slotKey)
-                            updateStatus(AdRuntimeStatus.LOADED, AdFormatType.NATIVE_BANNER, placementTag, testMode = effectiveTestMode)
+                            updateStatus(AdRuntimeStatus.LOADED, AdFormatType.NATIVE_BANNER, placementTag, testMode = effectiveTestMode, lastUnitIdMasked = maskedId)
                             onAnalytics(AdNetworkType.META, AdFormatType.NATIVE_BANNER, placementTag, AdAnalyticsEventType.LOAD, clean, "", "")
                             onLoaded(nativeBanner)
                         }
@@ -1539,12 +1699,21 @@ class MetaAudienceNetworkAdapter(
                     override fun onAdClicked(ad: Ad?) {}
                     override fun onLoggingImpression(ad: Ad?) {
                         runOnMain {
-                            updateStatus(AdRuntimeStatus.SHOWING, AdFormatType.NATIVE_BANNER, placementTag, testMode = effectiveTestMode)
+                            updateStatus(AdRuntimeStatus.SHOWING, AdFormatType.NATIVE_BANNER, placementTag, testMode = effectiveTestMode, lastUnitIdMasked = maskedId)
                             onAnalytics(AdNetworkType.META, AdFormatType.NATIVE_BANNER, placementTag, AdAnalyticsEventType.IMPRESSION, clean, "", "")
                         }
                     }
                 }
-                nativeBanner.loadAd(nativeBanner.buildLoadAdConfig().withAdListener(listener).build())
+                val loadConfig = nativeBanner.buildLoadAdConfig().withAdListener(listener).build()
+                ensureInitialized(effectiveTestMode) { ok ->
+                    if (ok && !nativeBanner.isAdInvalidated) {
+                        nativeBanner.loadAd(loadConfig)
+                    } else if (!ok) {
+                        coordinator.onLoadFailed(slotKey, "INIT_FAIL", "Meta SDK init failed", baseBackoffMs = AdLoadCoordinator.META_BANNER_MIN_RELOAD_MS)
+                        updateStatus(AdRuntimeStatus.FAILED, AdFormatType.NATIVE_BANNER, placementTag, "INIT_FAIL", "Meta SDK init failed", effectiveTestMode, lastUnitIdMasked = maskedId)
+                        onFailed("Meta SDK init failed")
+                    }
+                }
             }
         } catch (e: Exception) {
             val msg = e.localizedMessage ?: "Meta native banner load error"
