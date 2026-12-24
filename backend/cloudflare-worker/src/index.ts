@@ -952,7 +952,8 @@ async function commitAtomicCredit(
   description: string,
   idempotencyKey: string,
   extraWrites: Array<Record<string, unknown>> = [],
-  sessionWrite?: { path: string; fields: Record<string, unknown> }
+  sessionWrite?: { path: string; fields: Record<string, unknown> },
+  auditMeta?: { ssvVerified?: boolean; verificationMode?: "SSV" | "CLIENT_CALLBACK" }
 ): Promise<number> {
   const safeKey = sanitizeKey(idempotencyKey);
   const txId = `tx_${safeKey}`;
@@ -1031,6 +1032,16 @@ async function commitAtomicCredit(
           referenceId: { stringValue: safeKey },
           idempotencyKey: { stringValue: safeKey },
           balanceAfter: { integerValue: String(total) },
+          ...(auditMeta
+            ? {
+                ...(typeof auditMeta.ssvVerified === "boolean"
+                  ? { ssvVerified: { booleanValue: auditMeta.ssvVerified } }
+                  : {}),
+                ...(auditMeta.verificationMode
+                  ? { verificationMode: { stringValue: auditMeta.verificationMode } }
+                  : {}),
+              }
+            : {}),
           createdAt: { timestampValue: nowIso },
           updatedAt: { timestampValue: nowIso },
         },
@@ -2790,7 +2801,7 @@ async function handleDailyCheckin(
       return jsonResponse({ success: false, message: "Complete the rewarded ad before claiming daily check-in." }, 400);
     } else {
       extraWrites.push(buildSingleUseUserAdClaimWrite(env, user.uid, rawClaim, "daily_checkin", reward, nowIso));
-      adCompletionAccepted = !withdrawable && (adGate.network === "UNITY" || adGate.network === "META");
+      adCompletionAccepted = adGate.network === "UNITY" || adGate.network === "META";
     }
   }
 
@@ -2820,7 +2831,10 @@ async function handleDailyCheckin(
           : {}),
         createdAt: { timestampValue: nowIso },
       },
-    }
+    },
+    requireAd
+      ? { ssvVerified, verificationMode: ssvVerified ? "SSV" : "CLIENT_CALLBACK" }
+      : undefined
   );
   const diamondCredit = await creditDiamondsAfterBcpCommit(env, accessToken, {
     userId: user.uid,
@@ -2956,7 +2970,7 @@ async function handleScratchCard(
       return jsonResponse({ success: false, message: "Complete the rewarded ad before claiming scratch reward." }, 400);
     } else {
       extraWrites.push(buildSingleUseUserAdClaimWrite(env, user.uid, rawClaim, "scratch_card", reward, nowIso));
-      adCompletionAccepted = !withdrawable && (adGate.network === "UNITY" || adGate.network === "META");
+      adCompletionAccepted = adGate.network === "UNITY" || adGate.network === "META";
     }
 
     const cooldownSec = resolveCooldownSeconds(
@@ -3027,7 +3041,10 @@ async function handleScratchCard(
           : {}),
         createdAt: { timestampValue: nowIso },
       },
-    }
+    },
+    requireAd
+      ? { ssvVerified, verificationMode: ssvVerified ? "SSV" : "CLIENT_CALLBACK" }
+      : undefined
   );
   const diamondCredit = await creditDiamondsAfterBcpCommit(env, accessToken, {
     userId: user.uid,
@@ -3189,7 +3206,7 @@ async function handleSpinWheel(
       return jsonResponse({ success: false, message: "Complete the rewarded ad before spinning." }, 400);
     } else {
       extraWrites.push(buildSingleUseUserAdClaimWrite(env, user.uid, rawClaim, "spin_wheel", finalRewardBcp, nowIso));
-      adCompletionAccepted = !withdrawable && (adGate.network === "UNITY" || adGate.network === "META");
+      adCompletionAccepted = adGate.network === "UNITY" || adGate.network === "META";
     }
 
     const cooldownSec = resolveCooldownSeconds(
@@ -3263,7 +3280,10 @@ async function handleSpinWheel(
           : {}),
         createdAt: { timestampValue: nowIso },
       },
-    }
+    },
+    requireAd
+      ? { ssvVerified, verificationMode: ssvVerified ? "SSV" : "CLIENT_CALLBACK" }
+      : undefined
   );
   const diamondCredit = await creditDiamondsAfterBcpCommit(env, accessToken, {
     userId: user.uid,
@@ -3347,8 +3367,7 @@ async function handleAdMobReward(
     const rewardBcpSettled = readIntField(existingAdReward, "rewardBcp", 0);
     const settledSsv = readBoolField(existingAdReward, "ssvVerified", false);
     const settledNetwork = readStringField(existingAdReward, "adNetwork", "").toUpperCase();
-    const settledWithdrawable = readBoolField(existingAdReward, "withdrawableEligible", false);
-    const settledAcceptedCallback = !settledWithdrawable && (settledNetwork === "UNITY" || settledNetwork === "META");
+    const settledAcceptedCallback = settledNetwork === "UNITY" || settledNetwork === "META";
     let recovered = { rewardDiamonds: 0, newDiamondBalance: 0, recovered: false };
     if (settledSsv || settledAcceptedCallback) {
       recovered = await reconcileMissingDiamondCredit(env, accessToken, {
@@ -3531,7 +3550,8 @@ async function handleAdMobReward(
         idempotencyKey: { stringValue: key },
         createdAt: { timestampValue: nowIso },
       },
-    }
+    },
+    { ssvVerified, verificationMode: ssvVerified ? "SSV" : "CLIENT_CALLBACK" }
   );
   const diamondCredit = await creditDiamondsAfterBcpCommit(env, accessToken, {
     userId: user.uid,
@@ -3709,7 +3729,10 @@ async function handleMiniGameReward(
           : {}),
         createdAt: { timestampValue: nowIso },
       },
-    }
+    },
+    rewardedAdEnabled
+      ? { ssvVerified, verificationMode: ssvVerified ? "SSV" : "CLIENT_CALLBACK" }
+      : undefined
   );
   const diamondCredit = await creditDiamondsAfterBcpCommit(env, accessToken, {
     userId: user.uid,
@@ -3904,7 +3927,10 @@ async function handleQuizQuestionReward(
           : {}),
         createdAt: { timestampValue: nowIso },
       },
-    }
+    },
+    rewardedAdEnabled
+      ? { ssvVerified, verificationMode: ssvVerified ? "SSV" : "CLIENT_CALLBACK" }
+      : undefined
   );
   const diamondCredit = await creditDiamondsAfterBcpCommit(env, accessToken, {
     userId: user.uid,
@@ -4040,7 +4066,8 @@ async function handleWinnerAdBonus(
           idempotencyKey: { stringValue: key },
           createdAt: { timestampValue: nowIso },
         },
-      }
+      },
+      { ssvVerified: ssvVerifiedLocal, verificationMode: ssvVerifiedLocal ? "SSV" : "CLIENT_CALLBACK" }
     );
     const diamondCreditLocal = await creditDiamondsAfterBcpCommit(env, accessToken, {
       userId: user.uid,
@@ -4158,7 +4185,8 @@ async function handleWinnerAdBonus(
         idempotencyKey: { stringValue: key },
         createdAt: { timestampValue: nowIso },
       },
-    }
+    },
+    { ssvVerified: ssvVerifiedOnline, verificationMode: ssvVerifiedOnline ? "SSV" : "CLIENT_CALLBACK" }
   );
   const diamondCreditOnline = await creditDiamondsAfterBcpCommit(env, accessToken, {
     userId: user.uid,

@@ -946,7 +946,7 @@ private fun PlacementConfigRow(
                 )
             } else if (isClientCallbackMode && settings.isNetworkEnabled(selectedNetwork) && config.enabled) {
                 Text(
-                    text = "Client callback • Non-withdrawable (no S2S secret required)",
+                    text = "Client callback • Withdrawable BCP (no S2S secret required)",
                     style = MaterialTheme.typography.labelSmall,
                     color = IndigoAccent,
                     maxLines = 1,

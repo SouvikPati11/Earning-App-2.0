@@ -151,7 +151,10 @@ fun WalletWithdrawScreen(
     val filteredTx = when (txFilter) {
         "CREDITS" -> allTransactions.filter { it.type == "CREDIT" || it.type == "ADJUSTMENT" }
         "ADS" -> allTransactions.filter {
-            it.source == "ADMOB_REWARD" || it.source == "UNITY_AD_REWARD" || it.source == "WINNER_AD_BONUS"
+            it.source == "ADMOB_REWARD" ||
+                it.source == "UNITY_AD_REWARD" ||
+                it.source == "META_AD_REWARD" ||
+                it.source == "WINNER_AD_BONUS"
         }
         "CONTESTS" -> allTransactions.filter { it.source == "LUDO_MATCH" || it.type == "LUDO_ENTRY" || it.type == "LUDO_REWARD" }
         "WITHDRAWALS" -> allTransactions.filter { it.source == "WITHDRAWAL" }

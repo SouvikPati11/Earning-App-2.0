@@ -402,19 +402,17 @@ test("Server-side Spin Wheel & Scratch Card prize selection ignores disabled ent
   assert.equal(selectScratchPrize(null, 0.5, 12), 12);
 });
 
-test("Ad network reward policy gate rejects Unity/Meta for cash-convertible rewards and allows AdMob", () => {
+test("Ad network reward policy gate allows AdMob SSV and Unity/Meta CLIENT_CALLBACK for withdrawable rewards", () => {
   const admobCash = validateAdNetworkForRewardPolicy("ADMOB", true);
   assert.equal(admobCash.ok, true);
   if (admobCash.ok) {
     assert.equal(admobCash.requiresSsv, true);
   }
   const unityCash = validateAdNetworkForRewardPolicy("UNITY", true);
-  assert.equal(unityCash.ok, false);
-  if (!unityCash.ok) assert.equal(unityCash.status, 403);
+  assert.deepEqual(unityCash, { ok: true, network: "UNITY", requiresSsv: false });
 
   const metaCash = validateAdNetworkForRewardPolicy("META", true);
-  assert.equal(metaCash.ok, false);
-  if (!metaCash.ok) assert.equal(metaCash.status, 403);
+  assert.deepEqual(metaCash, { ok: true, network: "META", requiresSsv: false });
 
   const unityNonCash = validateAdNetworkForRewardPolicy("UNITY", false);
   assert.equal(unityNonCash.ok, true);
@@ -423,6 +421,30 @@ test("Ad network reward policy gate rejects Unity/Meta for cash-convertible rewa
   const invalidNet = validateAdNetworkForRewardPolicy("UNKNOWN_NET", false);
   assert.equal(invalidNet.ok, false);
   if (!invalidNet.ok) assert.equal(invalidNet.status, 400);
+
+  // Callback-mode BCP stored in nonCashableBalance is fully included in All-BCP withdrawable balance
+  const pureCallbackWd = allocateAllBcpWithdrawal(0, 500, 500);
+  assert.deepEqual(pureCallbackWd, {
+    ok: true,
+    allocation: {
+      fromEligible: 0,
+      fromNonCashable: 500,
+      newEligible: 0,
+      newNonCashable: 0,
+      newTotal: 0,
+    },
+  });
+  const mixedWd = allocateAllBcpWithdrawal(200, 300, 450);
+  assert.deepEqual(mixedWd, {
+    ok: true,
+    allocation: {
+      fromEligible: 200,
+      fromNonCashable: 250,
+      newEligible: 0,
+      newNonCashable: 50,
+      newTotal: 50,
+    },
+  });
 });
 
 test("Referral eligibility blocks paused program, self, duplicate, suspended, limit, and circular chains", () => {
@@ -843,8 +865,8 @@ test("Meta SSV token verification enforces exact secret match and fails closed w
   assert.equal(verifyMetaSsvToken("meta_tok_123", "").valid, false);
 });
 
-test("SSV availability flags upgrade Unity/Meta to SSV when configured while withdrawable rewards stay fail-closed", () => {
-  // Without secrets: non-withdrawable rewarded ads run in callback mode; withdrawable rewards stay blocked
+test("SSV availability flags upgrade Unity/Meta to SSV when configured while allowing CLIENT_CALLBACK withdrawals without secrets", () => {
+  // Without secrets: rewarded ads run in CLIENT_CALLBACK mode and remain eligible for withdrawal
   assert.deepEqual(requireVerifiedSsvForRewardedAd("UNITY"), {
     ok: true,
     network: "UNITY",
@@ -855,8 +877,16 @@ test("SSV availability flags upgrade Unity/Meta to SSV when configured while wit
     network: "META",
     requireSsv: false,
   });
-  assert.equal(validateAdNetworkForRewardPolicy("UNITY", true).ok, false);
-  assert.equal(validateAdNetworkForRewardPolicy("META", true).ok, false);
+  assert.deepEqual(validateAdNetworkForRewardPolicy("UNITY", true), {
+    ok: true,
+    network: "UNITY",
+    requiresSsv: false,
+  });
+  assert.deepEqual(validateAdNetworkForRewardPolicy("META", true), {
+    ok: true,
+    network: "META",
+    requiresSsv: false,
+  });
 
   // Unity enabled only
   const unityOnly = { unityS2sEnabled: true, metaSsvEnabled: false };
@@ -875,7 +905,11 @@ test("SSV availability flags upgrade Unity/Meta to SSV when configured while wit
     network: "UNITY",
     requiresSsv: true,
   });
-  assert.equal(validateAdNetworkForRewardPolicy("META", true, unityOnly).ok, false);
+  assert.deepEqual(validateAdNetworkForRewardPolicy("META", true, unityOnly), {
+    ok: true,
+    network: "META",
+    requiresSsv: false,
+  });
 
   // Meta enabled only
   const metaOnly = { unityS2sEnabled: false, metaSsvEnabled: true };
@@ -894,7 +928,11 @@ test("SSV availability flags upgrade Unity/Meta to SSV when configured while wit
     network: "META",
     requiresSsv: true,
   });
-  assert.equal(validateAdNetworkForRewardPolicy("UNITY", true, metaOnly).ok, false);
+  assert.deepEqual(validateAdNetworkForRewardPolicy("UNITY", true, metaOnly), {
+    ok: true,
+    network: "UNITY",
+    requiresSsv: false,
+  });
 });
 
 test("Unity S2S sid parser binds userId, claimKey, and optional task submissionId while rejecting malformed payloads", () => {

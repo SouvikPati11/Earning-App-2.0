@@ -779,9 +779,11 @@ export interface AdSsvAvailability {
 }
 
 /**
- * Policy gate for rewarded-ad claims: cash-convertible (withdrawable) rewards
- * MUST use a network with server-side verification configured (AdMob SSV always,
- * Unity S2S / Meta SSV only when their backend verification secrets are set).
+ * Policy gate for rewarded-ad claims: AdMob always uses SSV when withdrawable;
+ * Unity Ads and Meta Audience Network run in CLIENT_CALLBACK mode when their
+ * backend verification secrets are unset and automatically upgrade to SSV when configured.
+ * Note: Under the All-BCP Withdrawal Policy, both eligibleBalance and nonCashableBalance
+ * are included in the withdrawable totalBalance.
  */
 export function validateAdNetworkForRewardPolicy(
   adNetworkRaw: string,
@@ -796,14 +798,11 @@ export function validateAdNetworkForRewardPolicy(
     VERIFIED_TASK_AD_NETWORKS.has(net) ||
     (net === "UNITY" && Boolean(ssvAvailability?.unityS2sEnabled)) ||
     (net === "META" && Boolean(ssvAvailability?.metaSsvEnabled));
-  if (withdrawableEligible && !hasServerVerification) {
-    return {
-      ok: false,
-      status: 403,
-      message: `${net} does not have server-side reward verification enabled for cash-convertible rewards. Use AdMob verified ads.`,
-    };
-  }
-  return { ok: true, network: net, requiresSsv: withdrawableEligible };
+  return {
+    ok: true,
+    network: net,
+    requiresSsv: withdrawableEligible && hasServerVerification,
+  };
 }
 
 export function validateReferralEligibility(input: {
