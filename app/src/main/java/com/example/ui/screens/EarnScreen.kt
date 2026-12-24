@@ -225,7 +225,8 @@ fun EarnScreen(
     val rewardedPlacementKey = when (selectedTab) {
         EarnTab.SCRATCH -> AdPlacementKeys.SCRATCH_CARD
         EarnTab.SPIN -> AdPlacementKeys.SPIN_WHEEL
-        EarnTab.CHECKIN, EarnTab.WATCH_AD -> AdPlacementKeys.WATCH_AD
+        EarnTab.CHECKIN -> AdPlacementKeys.DAILY_REWARD
+        EarnTab.WATCH_AD -> AdPlacementKeys.WATCH_AD
     }
     LaunchedEffect(
         adMobSettings.adsEnabled,
@@ -240,11 +241,12 @@ fun EarnScreen(
         adMobSettings.metaEnabled,
         adMobSettings.metaTestMode,
         adMobSettings.metaPlacementRewarded,
+        adMobSettings.metaPlacementRewardedInterstitial,
         adMobSettings.fallbackEnabled,
         adMobSettings.placementConfigs[rewardedPlacementKey],
         rewardedPlacementKey
     ) {
-        if (adMobSettings.adsEnabled && adState !is AdLoadState.Ready && adState !is AdLoadState.Loading) {
+        if (adMobSettings.adsEnabled) {
             unifiedAdsManager.loadRewardedAd(adMobSettings, placementTag = rewardedPlacementKey)
         }
     }
@@ -361,9 +363,9 @@ fun EarnScreen(
                     config = cfg,
                     checkinConfig = checkinConfig,
                     checkins = checkins,
-                    onReloadAd = { unifiedAdsManager.loadRewardedAd(adMobSettings, forceReload = false, placementTag = AdPlacementKeys.WATCH_AD) },
+                    onReloadAd = { unifiedAdsManager.loadRewardedAd(adMobSettings, forceReload = false, placementTag = AdPlacementKeys.DAILY_REWARD) },
                     onClaimCheckin = {
-                        runWithOptionalAdGate(requireAd, AdPlacementKeys.WATCH_AD, true, {}) { claimId, net ->
+                        runWithOptionalAdGate(requireAd, AdPlacementKeys.DAILY_REWARD, true, {}) { claimId, net ->
                             ArenaFeedback.playTone(context, soundEnabled, ArenaFeedback.CueType.REWARD)
                             ArenaFeedback.vibrate(context, hapticsEnabled)
                             onClaimCheckin(claimId, net)

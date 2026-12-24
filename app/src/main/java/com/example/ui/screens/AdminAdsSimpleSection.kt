@@ -233,7 +233,7 @@ internal fun AdminAdsNetworksAndPlacementsContent(
             metaPlacementNative = metaNativeId.trim(),
             metaPlacementNativeBanner = metaNativeBannerId.trim(),
             placementConfigs = placementMap.mapValues { (_, cfg) ->
-                if (cfg.category == "REWARD") cfg.copy(enabled = true) else cfg
+                if (cfg.category == "REWARD" && cfg.key != AdPlacementKeys.APP_OPEN) cfg.copy(enabled = true) else cfg
             }
         )
     }
@@ -340,6 +340,7 @@ internal fun AdminAdsNetworksAndPlacementsContent(
                 AdPlacementKeys.WATCH_AD,
                 AdPlacementKeys.SCRATCH_CARD,
                 AdPlacementKeys.SPIN_WHEEL,
+                AdPlacementKeys.DAILY_REWARD,
                 AdPlacementKeys.TASKS,
                 AdPlacementKeys.APP_OPEN
             ),
@@ -649,12 +650,12 @@ internal fun AdminAdsNetworksAndPlacementsContent(
         enabled = !savingAdSettings,
         isLoading = savingAdSettings,
         onClick = {
-            val normalizedPriority = (listOf("ADMOB") + priorityOrder.map { it.name }).distinct()
+            val normalizedPriority = priorityOrder.map { it.name }.distinct()
             val normalizedPlacements = placementMap.mapValues { (_, cfg) ->
-                if (cfg.category == "REWARD") cfg.copy(enabled = true) else cfg
+                if (cfg.category == "REWARD" && cfg.key != AdPlacementKeys.APP_OPEN) cfg.copy(enabled = true) else cfg
             }
             onSaveAdMob(
-                draftSettings.withGlobalAdMode(GlobalAdMode.ADMOB_REAL).copy(
+                draftSettings.copy(
                     adsEnabled = true,
                     admobEnabled = admobEnabled,
                     unityEnabled = unityEnabled,
@@ -801,14 +802,16 @@ private fun PlacementConfigRow(
 ) {
     val selectedNetwork = config.networkEnum()
     val selectedFormat = config.formatEnum()
-    val isCashReward = config.category == "REWARD"
-    val requiresSsv = config.key == AdPlacementKeys.TASKS
-    val needsNetworkSsv = isCashReward && (
-        (selectedNetwork == AdNetworkType.META && !metaSsvVerified) ||
-            (selectedNetwork == AdNetworkType.UNITY && !unityS2sVerified)
+    val isCashReward = config.category == "REWARD" && config.key != AdPlacementKeys.APP_OPEN
+    val isTaskClaim = config.key == AdPlacementKeys.TASKS
+    val requiresSsv = isCashReward
+    val needsNetworkSsv = isCashReward &&
+        !AdsWaterfallPolicy.isNetworkServerVerifiedForReward(
+            network = selectedNetwork,
+            unityS2sVerified = unityS2sVerified,
+            metaSsvVerified = metaSsvVerified,
+            isTaskClaim = isTaskClaim
         )
-    val rewardBlockedByAdMobOff = isCashReward && !settings.admobEnabled &&
-        (selectedNetwork == AdNetworkType.ADMOB || needsNetworkSsv)
     val statusLabel = AdsWaterfallPolicy.resolveUnitStatusLabel(
         placement = config,
         settings = settings,
@@ -900,8 +903,8 @@ private fun PlacementConfigRow(
                 Spacer(Modifier.width(6.dp))
                 if (isCashReward) {
                     val (badgeText, badgeColor) = when {
-                        rewardBlockedByAdMobOff -> "ADMOB OFF" to CoralDanger
-                        !settings.isNetworkEnabled(selectedNetwork) -> "NET OFF" to MaterialTheme.colorScheme.onSurfaceVariant
+                        !settings.isNetworkEnabled(selectedNetwork) ||
+                            !config.isNetworkEnabledForPlacement(selectedNetwork) -> "NET OFF" to MaterialTheme.colorScheme.onSurfaceVariant
                         statusLabel == "Unsupported" -> "UNSUPPORTED" to CoralDanger
                         statusLabel == "Missing ID" -> "MISSING ID" to CoralDanger
                         statusLabel == "Test ID in Prod" -> "TEST ID" to CoralDanger
@@ -1072,12 +1075,23 @@ private fun PlacementConfigRow(
                         }
                     } else if (resolution.candidates.isNotEmpty()) {
                         val route = resolution.candidates.joinToString(" → ") { shortNetworkName(it.network) }
-                        Text(
-                            text = "Active route: $route",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = EmeraldPrimary,
-                            fontWeight = FontWeight.Medium
-                        )
+                        val primaryCandidate = resolution.candidates.first().network
+                        val selectedReason = resolution.networkReasons[selectedNetwork]
+                        if (primaryCandidate != selectedNetwork && selectedReason != null) {
+                            Text(
+                                text = "${shortNetworkName(selectedNetwork)} unavailable (${selectedReason.name}) • Backup route: $route",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = GoldAccent,
+                                fontWeight = FontWeight.Medium
+                            )
+                        } else {
+                            Text(
+                                text = "Active route: $route",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = EmeraldPrimary,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
                     }
                 }
             }

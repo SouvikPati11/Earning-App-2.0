@@ -1328,6 +1328,7 @@ class AdminRepository(
                 AdPlacementKeys.WATCH_AD,
                 AdPlacementKeys.SCRATCH_CARD,
                 AdPlacementKeys.SPIN_WHEEL,
+                AdPlacementKeys.DAILY_REWARD,
                 AdPlacementKeys.TASKS
             ).any { normalizedPlacements[it]?.enabled ?: settings.rewardedEnabled }
         } else settings.rewardedEnabled
@@ -1355,6 +1356,7 @@ class AdminRepository(
                 put("quiz", normalizedPlacements[AdPlacementKeys.QUIZ]?.enabled ?: (this["quiz"] ?: true))
                 put("spin", normalizedPlacements[AdPlacementKeys.SPIN_WHEEL]?.enabled ?: (this["spin"] ?: true))
                 put("scratch", normalizedPlacements[AdPlacementKeys.SCRATCH_CARD]?.enabled ?: (this["scratch"] ?: true))
+                put("daily_reward", normalizedPlacements[AdPlacementKeys.DAILY_REWARD]?.enabled ?: (this["daily_reward"] ?: true))
                 put("tasks", normalizedPlacements[AdPlacementKeys.TASKS]?.enabled ?: (this["tasks"] ?: true))
                 put("wallet", syncedWalletBanner)
             }
@@ -1380,7 +1382,7 @@ class AdminRepository(
             earnBannerEnabled = syncedEarnBanner || syncedCheckinBanner,
             screenPlacements = syncedScreenPlacements,
             placementConfigs = normalizedPlacements.mapValues { (_, cfg) ->
-                if (cfg.category == "REWARD") cfg.copy(enabled = true) else cfg
+                if (cfg.category == "REWARD" && cfg.key != AdPlacementKeys.APP_OPEN) cfg.copy(enabled = true) else cfg
             },
             priorityOrder = cleanPriority,
             maxRetryAttempts = settings.maxRetryAttempts.coerceIn(0, 5),

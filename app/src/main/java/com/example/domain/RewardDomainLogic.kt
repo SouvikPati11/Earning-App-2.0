@@ -1658,10 +1658,44 @@ object AdsWaterfallPolicy {
         network: AdNetworkType,
         unityS2sVerified: Boolean = false,
         metaSsvVerified: Boolean = false
+    ): Boolean = isNetworkServerVerifiedForReward(
+        network = network,
+        unityS2sVerified = unityS2sVerified,
+        metaSsvVerified = metaSsvVerified,
+        isTaskClaim = false
+    )
+
+    /**
+     * Exact server-side verification capability matching the Cloudflare Worker:
+     * - AdMob: Always ECDSA P-256 verified (/api/admob/ssv), including TASKS submission binding.
+     * - Unity: Verified when UNITY_S2S_SECRET is configured (/api/unity/ssv), including TASKS.
+     * - Meta: Verified for general rewarded claims when META_SSV_TOKEN is configured (/api/meta/ssv),
+     *   but NEVER for TASKS because handleMetaSsvCallback does not bind submissionId.
+     */
+    fun isNetworkServerVerifiedForReward(
+        network: AdNetworkType,
+        unityS2sVerified: Boolean = false,
+        metaSsvVerified: Boolean = false,
+        isTaskClaim: Boolean = false
     ): Boolean = when (network) {
         AdNetworkType.ADMOB -> true
         AdNetworkType.UNITY -> unityS2sVerified
-        AdNetworkType.META -> metaSsvVerified
+        AdNetworkType.META -> !isTaskClaim && metaSsvVerified
+    }
+
+    private fun resolveEffectiveFormatForNetwork(
+        network: AdNetworkType,
+        requestedFormat: AdFormatType,
+        placement: AdPlacementConfig
+    ): AdFormatType {
+        if (network == AdNetworkType.META &&
+            requestedFormat == AdFormatType.REWARDED &&
+            placement.networkEnum() == AdNetworkType.META &&
+            placement.formatEnum() == AdFormatType.REWARDED_INTERSTITIAL
+        ) {
+            return AdFormatType.REWARDED_INTERSTITIAL
+        }
+        return requestedFormat
     }
 
     fun resolveUnitStatusLabel(
@@ -1675,12 +1709,13 @@ object AdsWaterfallPolicy {
     ): String {
         val network = placement.networkEnum()
         val format = placement.formatEnum()
+        val isTaskClaim = AdMobSettingsPayload.normalizePlacementKey(placement.key) == AdPlacementKeys.TASKS
         if (!settings.adsEnabled || !placement.enabled) return "Disabled"
         if (!isFormatSupportedByNetwork(network, format)) return "Unsupported"
         if (!settings.isNetworkEnabled(network) || !placement.isNetworkEnabledForPlacement(network)) return "Network OFF"
         if ((format == AdFormatType.REWARDED || format == AdFormatType.REWARDED_INTERSTITIAL) &&
-            verifiedOnly &&
-            !isNetworkServerVerifiedForTasks(network, unityS2sVerified, metaSsvVerified)
+            (verifiedOnly || isTaskClaim) &&
+            !isNetworkServerVerifiedForReward(network, unityS2sVerified, metaSsvVerified, isTaskClaim = isTaskClaim)
         ) {
             return "Needs SSV"
         }
@@ -1769,6 +1804,7 @@ object AdsWaterfallPolicy {
             listOf(preferredNetwork)
         }
 
+        val isTaskClaim = normalizedKey == AdPlacementKeys.TASKS
         val candidates = mutableListOf<ResolvedAdCandidate>()
         val reasons = linkedMapOf<AdNetworkType, AdResolutionDiagnosticCode>()
 
@@ -1777,19 +1813,24 @@ object AdsWaterfallPolicy {
                 reasons[network] = AdResolutionDiagnosticCode.NETWORK_DISABLED
                 return@forEach
             }
-            if (!isFormatSupportedByNetwork(network, format)) {
+            val effectiveFormat = resolveEffectiveFormatForNetwork(
+                network = network,
+                requestedFormat = format,
+                placement = placement
+            )
+            if (!isFormatSupportedByNetwork(network, effectiveFormat)) {
                 reasons[network] = AdResolutionDiagnosticCode.INVALID_CONFIGURATION
                 return@forEach
             }
-            if ((format == AdFormatType.REWARDED || format == AdFormatType.REWARDED_INTERSTITIAL) &&
-                verifiedOnly &&
-                !isNetworkServerVerifiedForTasks(network, unityS2sVerified, metaSsvVerified)
+            if ((effectiveFormat == AdFormatType.REWARDED || effectiveFormat == AdFormatType.REWARDED_INTERSTITIAL) &&
+                (verifiedOnly || isTaskClaim) &&
+                !isNetworkServerVerifiedForReward(network, unityS2sVerified, metaSsvVerified, isTaskClaim = isTaskClaim)
             ) {
                 reasons[network] = AdResolutionDiagnosticCode.SERVER_VERIFICATION_REQUIRED
                 return@forEach
             }
             val effectiveTestMode = forceTestMode || settings.isNetworkTestMode(network)
-            val unitId = resolvePlacementUnitId(placement, network, format, settings)
+            val unitId = resolvePlacementUnitId(placement, network, effectiveFormat, settings)
             // When debug forces test mode on AdMob, allow candidate even if Admin left production unit blank
             if (network == AdNetworkType.ADMOB && !effectiveTestMode && isGoogleTestUnitId(unitId)) {
                 reasons[network] = AdResolutionDiagnosticCode.INVALID_CONFIGURATION
@@ -1802,7 +1843,7 @@ object AdsWaterfallPolicy {
             val configured = if (forceTestMode && network == AdNetworkType.ADMOB) {
                 true
             } else {
-                isUnitConfigured(network, format, settings, unitId)
+                isUnitConfigured(network, effectiveFormat, settings, unitId)
             }
             if (!configured) {
                 reasons[network] = AdResolutionDiagnosticCode.MISSING_AD_UNIT_ID
@@ -1810,7 +1851,7 @@ object AdsWaterfallPolicy {
             }
             candidates += ResolvedAdCandidate(
                 network = network,
-                format = format,
+                format = effectiveFormat,
                 unitId = unitId,
                 useTestMode = effectiveTestMode,
                 placementKey = normalizedKey
@@ -1868,7 +1909,11 @@ object AdsWaterfallPolicy {
             AdResolutionDiagnosticCode.INVALID_CONFIGURATION ->
                 "Invalid format or test Ad Unit ID configuration for ${placement.displayName} ($target)."
             AdResolutionDiagnosticCode.SERVER_VERIFICATION_REQUIRED ->
-                "Backend requires AdMob ECDSA SSV for this rewarded claim; Unity/Meta server verification is not enabled."
+                if (placement.key == AdPlacementKeys.TASKS) {
+                    "Task claims require server-verified AdMob SSV (or Unity S2S when configured). Meta SSV does not bind task submission IDs."
+                } else {
+                    "This rewarded claim requires server-side verification (AdMob SSV is active; Unity S2S / Meta SSV require backend secrets)."
+                }
             AdResolutionDiagnosticCode.NO_ELIGIBLE_NETWORK -> {
                 val breakdown = reasons.entries.joinToString(", ") { "${it.key.label}: ${it.value.name}" }
                 if (breakdown.isNotBlank()) "No eligible network ($breakdown)."

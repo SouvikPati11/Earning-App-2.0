@@ -35,6 +35,7 @@ object AdPlacementKeys {
     const val WATCH_AD = "watch_ad"
     const val SCRATCH_CARD = "scratch_card"
     const val SPIN_WHEEL = "spin_wheel"
+    const val DAILY_REWARD = "daily_reward"
     const val TASKS = "tasks"
     const val APP_OPEN = "app_open"
 
@@ -987,6 +988,7 @@ data class AdMobSettingsPayload(
             AdPlacementKeys.WATCH_AD,
             AdPlacementKeys.SCRATCH_CARD,
             AdPlacementKeys.SPIN_WHEEL,
+            AdPlacementKeys.DAILY_REWARD,
             AdPlacementKeys.TASKS,
             AdPlacementKeys.APP_OPEN,
             AdPlacementKeys.TIC_TAC_TOE,
@@ -1006,7 +1008,8 @@ data class AdMobSettingsPayload(
                 "watch_ad", "reward_video", "rewarded" -> AdPlacementKeys.WATCH_AD
                 "scratch", "scratch_card" -> AdPlacementKeys.SCRATCH_CARD
                 "spin", "spin_wheel" -> AdPlacementKeys.SPIN_WHEEL
-                "task", "tasks" -> AdPlacementKeys.TASKS
+                "daily_reward", "checkin_reward", "daily_checkin_reward" -> AdPlacementKeys.DAILY_REWARD
+                "task", "tasks", "task_claim" -> AdPlacementKeys.TASKS
                 "app_open", "appopen" -> AdPlacementKeys.APP_OPEN
                 "tic_tac_toe", "tictactoe" -> AdPlacementKeys.TIC_TAC_TOE
                 "ludo", "ludo_match" -> AdPlacementKeys.LUDO
@@ -1053,6 +1056,14 @@ data class AdMobSettingsPayload(
                     displayName = "Spin Wheel Ads",
                     category = "REWARD",
                     enabled = settings.rewardedEnabled && (settings.screenPlacements["spin"] ?: true),
+                    network = primaryRewarded,
+                    format = AdFormatType.REWARDED.name
+                ),
+                AdPlacementKeys.DAILY_REWARD to AdPlacementConfig(
+                    key = AdPlacementKeys.DAILY_REWARD,
+                    displayName = "Daily Reward Ads",
+                    category = "REWARD",
+                    enabled = settings.rewardedEnabled && (settings.screenPlacements["daily_reward"] ?: true),
                     network = primaryRewarded,
                     format = AdFormatType.REWARDED.name
                 ),

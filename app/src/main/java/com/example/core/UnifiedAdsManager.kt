@@ -518,54 +518,20 @@ class UnifiedAdsManager(
         isCashRewardPlacement: Boolean = false
     ): AdMobSettingsPayload {
         val normalizedDefaults = settings.withProductionAdDefaults()
-        val cashRewardKeys = setOf(
-            AdPlacementKeys.WATCH_AD,
-            AdPlacementKeys.SCRATCH_CARD,
-            AdPlacementKeys.SPIN_WHEEL,
-            AdPlacementKeys.TASKS,
-            AdPlacementKeys.QUIZ,
-            AdPlacementKeys.MINI_GAMES,
-            AdPlacementKeys.DAILY_CHECKIN
-        )
-        val normalizedTag = AdMobSettingsPayload.normalizePlacementKey(placementTag)
-        val enforceAdMobPrimary = !unityS2sVerifiedOnServer
-        val updatedPlacements = normalizedDefaults.placementConfigs.toMutableMap()
-        if (enforceAdMobPrimary) {
-            val keysToNormalize = buildSet {
-                addAll(cashRewardKeys)
-                if (isCashRewardPlacement && normalizedTag.isNotBlank()) add(normalizedTag)
-            }
-            keysToNormalize.forEach { key ->
-                val base = normalizedDefaults.placementConfigFor(key)
-                val keepAdMobUnit = base.network.equals(AdNetworkType.ADMOB.name, ignoreCase = true) &&
-                    (BuildConfig.DEBUG || !AdIdSafetyPolicy.isGoogleTestId(base.adUnitId))
-                updatedPlacements[key] = base.copy(
-                    enabled = true,
-                    network = AdNetworkType.ADMOB.name,
-                    adUnitId = if (keepAdMobUnit) base.adUnitId else "",
-                    enabledNetworks = listOf(AdNetworkType.ADMOB.name)
-                )
-            }
-        }
-        val basePriority = normalizedDefaults.priorityOrder
+        val normalizedPriority = normalizedDefaults.priorityOrder
             .map { it.trim().uppercase() }
-            .filter { it.isNotBlank() }
-        val normalizedPriority = if (enforceAdMobPrimary) {
-            (listOf(AdNetworkType.ADMOB.name) + basePriority).distinct()
-        } else {
-            basePriority.ifEmpty { listOf(AdNetworkType.ADMOB.name, AdNetworkType.UNITY.name, AdNetworkType.META.name) }
-        }
+            .filter { it in setOf(AdNetworkType.ADMOB.name, AdNetworkType.UNITY.name, AdNetworkType.META.name) }
+            .distinct()
+            .ifEmpty { listOf(AdNetworkType.ADMOB.name, AdNetworkType.UNITY.name, AdNetworkType.META.name) }
         return normalizedDefaults.copy(
-            adsEnabled = true,
-            activeAdMode = if (enforceAdMobPrimary) "ADMOB_REAL" else normalizedDefaults.activeAdMode,
+            adsEnabled = normalizedDefaults.adsEnabled,
             admobEnabled = normalizedDefaults.admobEnabled,
-            rewardedEnabled = true,
+            unityEnabled = normalizedDefaults.unityEnabled,
+            metaEnabled = normalizedDefaults.metaEnabled,
             admobTestMode = false,
             unityTestMode = false,
             metaTestMode = false,
-            rewardedNetwork = if (enforceAdMobPrimary) AdNetworkType.ADMOB.name else normalizedDefaults.rewardedNetwork,
-            priorityOrder = normalizedPriority,
-            placementConfigs = updatedPlacements
+            priorityOrder = normalizedPriority
         )
     }
 
@@ -613,25 +579,20 @@ class UnifiedAdsManager(
         val admobConfigChanged = lastAdMobPreloadKey.isNotEmpty() && lastAdMobPreloadKey != admobPreloadKey
         lastAdMobPreloadKey = admobPreloadKey
 
-        val order = effectiveSettings.resolvedPriorityOrder()
         val preferredWatchNet = effectiveSettings.placementConfigFor(AdPlacementKeys.WATCH_AD).networkEnum()
-        activeRewardedNetwork = when {
-            !unityS2sVerifiedOnServer && effectiveSettings.admobEnabled -> AdNetworkType.ADMOB
-            !effectiveSettings.fallbackEnabled -> preferredWatchNet
-            effectiveSettings.isNetworkEnabled(preferredWatchNet) -> preferredWatchNet
-            else -> order.firstOrNull { effectiveSettings.isNetworkEnabled(it) } ?: preferredWatchNet
-        }
         val watchResolution = AdsWaterfallPolicy.resolvePlacementWithDiagnostics(
             placementKey = AdPlacementKeys.WATCH_AD,
             settings = effectiveSettings,
             formatOverride = AdFormatType.REWARDED,
             isCashRewardPlacement = true,
+            verifiedOnly = true,
             userRemoveAdsUnlocked = false,
             forceTestMode = BuildConfig.DEBUG,
             unityS2sVerified = unityS2sVerifiedOnServer,
             metaSsvVerified = metaSsvVerifiedOnServer
         )
         val eligibleRewarded = watchResolution.candidates.map { it.network }.distinct()
+        activeRewardedNetwork = eligibleRewarded.firstOrNull() ?: preferredWatchNet
         activeRewardedCandidates = eligibleRewarded
         activeRewardedUnavailableMessage = if (eligibleRewarded.isEmpty()) {
             watchResolution.message.ifBlank {
@@ -748,7 +709,7 @@ class UnifiedAdsManager(
             settings = effectiveSettings,
             formatOverride = AdFormatType.REWARDED,
             isCashRewardPlacement = isCashRewardPlacement,
-            verifiedOnly = placementTag == "task_claim",
+            verifiedOnly = isCashRewardPlacement || placementTag == "task_claim",
             userRemoveAdsUnlocked = false,
             forceTestMode = BuildConfig.DEBUG,
             unityS2sVerified = unityS2sVerifiedOnServer,
@@ -1087,7 +1048,7 @@ class UnifiedAdsManager(
             onFailedToShow(msg)
             return
         }
-        val requireVerifiedSsv = verifiedOnly || placementTag == "task_claim"
+        val requireVerifiedSsv = verifiedOnly || isCashRewardPlacement || placementTag == "task_claim"
         val resolution = AdsWaterfallPolicy.resolvePlacementWithDiagnostics(
             placementKey = placementTag,
             settings = effectiveSettings,

@@ -232,19 +232,29 @@ class ProductionAdNetworksConfigTest {
     }
 
     @Test
-    fun `metaSsvVerified gates Meta TASKS status label and verification check`() {
+    fun `metaSsvVerified allows Meta on general rewarded placements while keeping TASKS blocked`() {
         assertFalse(
-            AdsWaterfallPolicy.isNetworkServerVerifiedForTasks(
+            AdsWaterfallPolicy.isNetworkServerVerifiedForReward(
                 network = AdNetworkType.META,
                 unityS2sVerified = false,
-                metaSsvVerified = false
+                metaSsvVerified = false,
+                isTaskClaim = false
             )
         )
         assertTrue(
-            AdsWaterfallPolicy.isNetworkServerVerifiedForTasks(
+            AdsWaterfallPolicy.isNetworkServerVerifiedForReward(
                 network = AdNetworkType.META,
                 unityS2sVerified = false,
-                metaSsvVerified = true
+                metaSsvVerified = true,
+                isTaskClaim = false
+            )
+        )
+        assertFalse(
+            AdsWaterfallPolicy.isNetworkServerVerifiedForReward(
+                network = AdNetworkType.META,
+                unityS2sVerified = false,
+                metaSsvVerified = true,
+                isTaskClaim = true
             )
         )
 
@@ -257,11 +267,23 @@ class ProductionAdNetworksConfigTest {
             network = AdNetworkType.META.name,
             format = AdFormatType.REWARDED_INTERSTITIAL.name
         )
-
+        // Worker handleMetaSsvCallback does not bind submissionId, so TASKS stays blocked even if META_SSV_TOKEN is set.
         assertEquals(
             "Needs SSV",
             AdsWaterfallPolicy.resolveUnitStatusLabel(
                 placement = metaTasksPlacement,
+                settings = settings,
+                verifiedOnly = true,
+                metaSsvVerified = true,
+                forceTestMode = false
+            )
+        )
+
+        val metaDailyPlacement = metaTasksPlacement.copy(key = AdPlacementKeys.DAILY_REWARD, displayName = "Daily Reward Ads")
+        assertEquals(
+            "Needs SSV",
+            AdsWaterfallPolicy.resolveUnitStatusLabel(
+                placement = metaDailyPlacement,
                 settings = settings,
                 verifiedOnly = true,
                 metaSsvVerified = false,
@@ -271,13 +293,111 @@ class ProductionAdNetworksConfigTest {
         assertEquals(
             "Default ID",
             AdsWaterfallPolicy.resolveUnitStatusLabel(
-                placement = metaTasksPlacement,
+                placement = metaDailyPlacement,
                 settings = settings,
                 verifiedOnly = true,
                 metaSsvVerified = true,
                 forceTestMode = false
             )
         )
+    }
+
+    @Test
+    fun `dynamic independent toggles and Meta Rewarded Interstitial routing work per rewarded placement`() {
+        assertEquals(AdPlacementKeys.DAILY_REWARD, AdMobSettingsPayload.normalizePlacementKey("daily_reward"))
+        assertEquals(AdPlacementKeys.DAILY_REWARD, AdMobSettingsPayload.normalizePlacementKey("checkin_reward"))
+        assertEquals(AdPlacementKeys.TASKS, AdMobSettingsPayload.normalizePlacementKey("task_claim"))
+        assertTrue(AdPlacementKeys.DAILY_REWARD in AdMobSettingsPayload.ORDERED_PLACEMENT_KEYS)
+        assertTrue(AdPlacementKeys.DAILY_CHECKIN in AdMobSettingsPayload.ORDERED_PLACEMENT_KEYS)
+
+        val settings = AdMobSettingsPayload(
+            admobEnabled = false,
+            unityEnabled = true,
+            metaEnabled = true,
+            fallbackEnabled = false,
+            placementConfigs = mapOf(
+                AdPlacementKeys.WATCH_AD to AdPlacementConfig(
+                    key = AdPlacementKeys.WATCH_AD,
+                    displayName = "Reward Video Ads",
+                    category = "REWARD",
+                    enabled = true,
+                    network = AdNetworkType.UNITY.name,
+                    format = AdFormatType.REWARDED.name
+                ),
+                AdPlacementKeys.SCRATCH_CARD to AdPlacementConfig(
+                    key = AdPlacementKeys.SCRATCH_CARD,
+                    displayName = "Scratch Card Ads",
+                    category = "REWARD",
+                    enabled = true,
+                    network = AdNetworkType.META.name,
+                    format = AdFormatType.REWARDED_INTERSTITIAL.name
+                ),
+                AdPlacementKeys.DAILY_REWARD to AdPlacementConfig(
+                    key = AdPlacementKeys.DAILY_REWARD,
+                    displayName = "Daily Reward Ads",
+                    category = "REWARD",
+                    enabled = true,
+                    network = AdNetworkType.META.name,
+                    format = AdFormatType.REWARDED_INTERSTITIAL.name
+                )
+            )
+        )
+
+        // Unity blocked when S2S is off, routed cleanly when S2S is on even with AdMob OFF.
+        val unityBlocked = AdsWaterfallPolicy.resolvePlacementWithDiagnostics(
+            placementKey = AdPlacementKeys.WATCH_AD,
+            settings = settings,
+            formatOverride = AdFormatType.REWARDED,
+            isCashRewardPlacement = true,
+            verifiedOnly = true,
+            unityS2sVerified = false,
+            metaSsvVerified = false
+        )
+        assertTrue(unityBlocked.candidates.isEmpty())
+        assertEquals(AdResolutionDiagnosticCode.SERVER_VERIFICATION_REQUIRED, unityBlocked.diagnosticCode)
+
+        val unityAllowed = AdsWaterfallPolicy.resolvePlacementWithDiagnostics(
+            placementKey = AdPlacementKeys.WATCH_AD,
+            settings = settings,
+            formatOverride = AdFormatType.REWARDED,
+            isCashRewardPlacement = true,
+            verifiedOnly = true,
+            unityS2sVerified = true,
+            metaSsvVerified = false
+        )
+        assertEquals(listOf(AdNetworkType.UNITY), unityAllowed.candidates.map { it.network })
+        assertEquals(AdFormatType.REWARDED, unityAllowed.candidates.first().format)
+        assertEquals(ProductionAdDefaults.UNITY_REWARDED_PLACEMENT, unityAllowed.candidates.first().unitId)
+
+        // Meta Rewarded Interstitial resolves to REWARDED_INTERSTITIAL format even under REWARDED override when Meta SSV is verified.
+        val metaAllowed = AdsWaterfallPolicy.resolvePlacementWithDiagnostics(
+            placementKey = AdPlacementKeys.SCRATCH_CARD,
+            settings = settings,
+            formatOverride = AdFormatType.REWARDED,
+            isCashRewardPlacement = true,
+            verifiedOnly = true,
+            unityS2sVerified = false,
+            metaSsvVerified = true
+        )
+        assertEquals(listOf(AdNetworkType.META), metaAllowed.candidates.map { it.network })
+        assertEquals(AdFormatType.REWARDED_INTERSTITIAL, metaAllowed.candidates.first().format)
+        assertEquals(
+            ProductionAdDefaults.META_REWARDED_INTERSTITIAL_PLACEMENT_ID,
+            metaAllowed.candidates.first().unitId
+        )
+
+        // Meta fallback blocked cleanly when metaSsvVerified is false.
+        val metaBlocked = AdsWaterfallPolicy.resolvePlacementWithDiagnostics(
+            placementKey = AdPlacementKeys.DAILY_REWARD,
+            settings = settings,
+            formatOverride = AdFormatType.REWARDED,
+            isCashRewardPlacement = true,
+            verifiedOnly = true,
+            unityS2sVerified = true,
+            metaSsvVerified = false
+        )
+        assertTrue(metaBlocked.candidates.isEmpty())
+        assertEquals(AdResolutionDiagnosticCode.SERVER_VERIFICATION_REQUIRED, metaBlocked.diagnosticCode)
     }
 
     @Test
