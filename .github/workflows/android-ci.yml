@@ -231,10 +231,79 @@ jobs:
           BACKEND_BASE_URL: ${{ steps.resolve_backend_url.outputs.backend_base_url }}
         run: ./gradlew :app:processDebugGoogleServices :app:compileDebugKotlin --no-daemon
 
+      - name: Cache Robolectric SDK Runtime Jar
+        uses: actions/cache@v4
+        with:
+          path: ~/.robolectric-cache
+          key: robolectric-sdk36-16-robolectric-13921718-i7-v1
+
+      - name: Pre-fetch & Verify Robolectric SDK Jar
+        run: |
+          set -euo pipefail
+          ROBO_VERSION="16-robolectric-13921718-i7"
+          ROBO_JAR="android-all-instrumented-${ROBO_VERSION}.jar"
+          EXPECTED_SHA512="0576318b89abb0a1c9a760a61bb68ccd2d509b33164b8265d6b1fb587a4b7629e1e805b6c7f8fbefab94fc03c8db8100b1d4856a32728803c242d2677aa7ec76"
+          CACHE_DIR="$HOME/.robolectric-cache"
+          DEST_JAR="$CACHE_DIR/$ROBO_JAR"
+          REL_PATH="org/robolectric/android-all-instrumented/${ROBO_VERSION}/${ROBO_JAR}"
+
+          mkdir -p "$CACHE_DIR"
+
+          verify_jar() {
+            local file="$1"
+            [ -s "$file" ] || return 1
+            local actual
+            actual="$(sha512sum "$file" | awk '{print $1}')"
+            [ "$actual" = "$EXPECTED_SHA512" ] || return 1
+            jar tf "$file" > /dev/null 2>&1
+          }
+
+          if verify_jar "$DEST_JAR"; then
+            echo "Using verified cached Robolectric SDK jar: $DEST_JAR"
+            exit 0
+          fi
+
+          rm -f "$DEST_JAR" "${DEST_JAR}.tmp"
+
+          URLS=(
+            "https://repo1.maven.org/maven2/${REL_PATH}"
+            "https://maven-central.storage-download.googleapis.com/maven2/${REL_PATH}"
+          )
+
+          DOWNLOADED=false
+          for URL in "${URLS[@]}"; do
+            echo "Downloading Robolectric SDK jar from: $URL"
+            if curl --fail --location --silent --show-error \
+              --retry 5 --retry-delay 5 --retry-all-errors \
+              --connect-timeout 20 --max-time 300 \
+              -o "${DEST_JAR}.tmp" "$URL"; then
+              if verify_jar "${DEST_JAR}.tmp"; then
+                mv "${DEST_JAR}.tmp" "$DEST_JAR"
+                DOWNLOADED=true
+                echo "Verified Robolectric SDK jar SHA-512 and archive integrity."
+                break
+              else
+                echo "WARNING: Downloaded artifact failed SHA-512/integrity check from $URL" >&2
+                rm -f "${DEST_JAR}.tmp"
+              fi
+            else
+              echo "WARNING: Download attempt failed from $URL" >&2
+              rm -f "${DEST_JAR}.tmp"
+            fi
+          done
+
+          if [ "$DOWNLOADED" != "true" ]; then
+            echo "ERROR: Failed to download and verify ${ROBO_JAR} from all Maven repositories." >&2
+            exit 1
+          fi
+
       - name: Run Unit & Robolectric Tests
         env:
           BACKEND_BASE_URL: ${{ steps.resolve_backend_url.outputs.backend_base_url }}
-        run: ./gradlew :app:testDebugUnitTest --no-daemon
+        run: |
+          ./gradlew :app:testDebugUnitTest --no-daemon \
+            -Drobolectric.offline=true \
+            -Drobolectric.dependency.dir="$HOME/.robolectric-cache"
 
       - name: Build Debug APK & AAB
         env:

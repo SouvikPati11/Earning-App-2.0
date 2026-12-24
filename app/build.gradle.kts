@@ -188,6 +188,19 @@ tasks.matching { it.name.contains("GoogleServices") }.configureEach {
   }
 }
 
+tasks.withType<Test>().configureEach {
+  listOf(
+    "robolectric.offline",
+    "robolectric.dependency.dir",
+    "robolectric.dependency.repo.url",
+    "robolectric.dependency.repo.id",
+  ).forEach { prop ->
+    System.getProperty(prop)?.takeIf { it.isNotBlank() }?.let { value ->
+      systemProperty(prop, value)
+    }
+  }
+}
+
 // Some unused dependencies are commented out below instead of being removed.
 // This makes it easy to add them back in the future if needed.
 dependencies {
