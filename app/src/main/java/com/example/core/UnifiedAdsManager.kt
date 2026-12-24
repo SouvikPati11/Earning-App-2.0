@@ -585,7 +585,7 @@ class UnifiedAdsManager(
             settings = effectiveSettings,
             formatOverride = AdFormatType.REWARDED,
             isCashRewardPlacement = true,
-            verifiedOnly = true,
+            verifiedOnly = false,
             userRemoveAdsUnlocked = false,
             forceTestMode = BuildConfig.DEBUG,
             unityS2sVerified = unityS2sVerifiedOnServer,
@@ -620,7 +620,7 @@ class UnifiedAdsManager(
                     testMode = unityTest,
                     onInitialized = {
                         // Unity Rewarded Ads preload normally via official Unity Ads SDK without requiring S2S callbacks.
-                        if (unityS2sVerifiedOnServer && effectiveSettings.rewardedEnabled && effectiveSettings.unityRewardedPlacement.isNotBlank()) {
+                        if (effectiveSettings.rewardedEnabled && effectiveSettings.unityRewardedPlacement.isNotBlank()) {
                             loadUnityRewarded(effectiveSettings.unityRewardedPlacement, forceReload = false)
                         }
                         if (effectiveSettings.interstitialEnabled && !userRemoveAdsUnlocked) {
@@ -663,7 +663,7 @@ class UnifiedAdsManager(
 
         if (effectiveSettings.metaEnabled) {
             metaAdapter.ensureInitialized(forceDebugTest)
-            if (effectiveSettings.rewardedEnabled && metaSsvVerifiedOnServer) {
+            if (effectiveSettings.rewardedEnabled) {
                 if (effectiveSettings.metaPlacementRewardedInterstitial.isNotBlank()) {
                     metaAdapter.loadRewardedInterstitialAd(
                         placementId = effectiveSettings.metaPlacementRewardedInterstitial,
@@ -709,7 +709,7 @@ class UnifiedAdsManager(
             settings = effectiveSettings,
             formatOverride = AdFormatType.REWARDED,
             isCashRewardPlacement = isCashRewardPlacement,
-            verifiedOnly = isCashRewardPlacement || placementTag == "task_claim",
+            verifiedOnly = AdMobSettingsPayload.normalizePlacementKey(placementTag) == AdPlacementKeys.TASKS,
             userRemoveAdsUnlocked = false,
             forceTestMode = BuildConfig.DEBUG,
             unityS2sVerified = unityS2sVerifiedOnServer,
@@ -1048,7 +1048,7 @@ class UnifiedAdsManager(
             onFailedToShow(msg)
             return
         }
-        val requireVerifiedSsv = verifiedOnly || isCashRewardPlacement || placementTag == "task_claim"
+        val requireVerifiedSsv = verifiedOnly || AdMobSettingsPayload.normalizePlacementKey(placementTag) == AdPlacementKeys.TASKS
         val resolution = AdsWaterfallPolicy.resolvePlacementWithDiagnostics(
             placementKey = placementTag,
             settings = effectiveSettings,

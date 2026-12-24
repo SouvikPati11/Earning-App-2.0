@@ -1301,16 +1301,20 @@ export function requireVerifiedSsvForRewardedAd(
   if (net === "ADMOB") {
     return { ok: true, network: "ADMOB", requireSsv: true };
   }
-  if (net === "UNITY" && ssvAvailability?.unityS2sEnabled) {
-    return { ok: true, network: "UNITY", requireSsv: true };
+  if (net === "UNITY") {
+    return ssvAvailability?.unityS2sEnabled
+      ? { ok: true, network: "UNITY", requireSsv: true }
+      : { ok: true, network: "UNITY", requireSsv: false };
   }
-  if (net === "META" && ssvAvailability?.metaSsvEnabled) {
-    return { ok: true, network: "META", requireSsv: true };
+  if (net === "META") {
+    return ssvAvailability?.metaSsvEnabled
+      ? { ok: true, network: "META", requireSsv: true }
+      : { ok: true, network: "META", requireSsv: false };
   }
   return {
     ok: false,
-    status: 403,
-    message: `${net} server-side reward verification is not enabled. Use AdMob verified ads.`,
+    status: 400,
+    message: `Unsupported ad network: ${net}`,
   };
 }
 
@@ -1465,9 +1469,10 @@ export function normalizeDiamondConfig(raw: Partial<DiamondConfig> | null | unde
 export function resolveDiamondRewardForPlacement(
   config: DiamondConfig,
   placementKey: string,
-  ssvVerified: boolean
+  ssvVerified: boolean,
+  allowUnverifiedAdCompletion = false
 ): number {
-  if (!ssvVerified) return 0;
+  if (!ssvVerified && !allowUnverifiedAdCompletion) return 0;
   const key = sanitizeKey(placementKey, 40).toLowerCase();
   if (!(DIAMOND_ELIGIBLE_PLACEMENTS as readonly string[]).includes(key)) return 0;
   const configured = Math.floor(Number(config.rewardByPlacement?.[key] ?? 0));

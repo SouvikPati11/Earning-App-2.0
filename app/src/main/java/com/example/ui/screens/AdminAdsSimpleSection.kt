@@ -260,16 +260,16 @@ internal fun AdminAdsNetworksAndPlacementsContent(
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             listOf(
-                Triple("AdMob SSV: ON", true, EmeraldPrimary),
+                Triple("AdMob: SSV", true, EmeraldPrimary),
                 Triple(
-                    if (unityS2sVerified) "Unity S2S: ON" else "Unity S2S: OFF",
+                    if (unityS2sVerified) "Unity: S2S" else "Unity: Callback",
                     unityS2sVerified,
-                    if (unityS2sVerified) EmeraldPrimary else GoldAccent
+                    if (unityS2sVerified) EmeraldPrimary else IndigoAccent
                 ),
                 Triple(
-                    if (metaSsvVerified) "Meta SSV: ON" else "Meta SSV: OFF",
+                    if (metaSsvVerified) "Meta: SSV" else "Meta: Callback",
                     metaSsvVerified,
-                    if (metaSsvVerified) EmeraldPrimary else GoldAccent
+                    if (metaSsvVerified) EmeraldPrimary else IndigoAccent
                 )
             ).forEach { (label, active, color) ->
                 Surface(
@@ -306,7 +306,7 @@ internal fun AdminAdsNetworksAndPlacementsContent(
             )
             NetworkStatusCard(
                 network = AdNetworkType.UNITY,
-                roleBadge = if (unityS2sVerified) "S2S Ready" else "Banner / Game",
+                roleBadge = if (unityS2sVerified) "S2S Verified" else "Callback Mode",
                 health = if (unityEnabled) (networkHealth[AdNetworkType.UNITY] ?: "Idle") else "Disabled",
                 snapshot = if (unityEnabled) networkStatus[AdNetworkType.UNITY] else null,
                 accent = EmeraldPrimary,
@@ -316,7 +316,7 @@ internal fun AdminAdsNetworksAndPlacementsContent(
             )
             NetworkStatusCard(
                 network = AdNetworkType.META,
-                roleBadge = if (metaSsvVerified) "SSV Ready" else "Passive Only",
+                roleBadge = if (metaSsvVerified) "SSV Verified" else "Callback Mode",
                 health = if (metaEnabled) (networkHealth[AdNetworkType.META] ?: "Idle") else "Disabled",
                 snapshot = if (metaEnabled) networkStatus[AdNetworkType.META] else null,
                 accent = IndigoAccent,
@@ -804,8 +804,15 @@ private fun PlacementConfigRow(
     val selectedFormat = config.formatEnum()
     val isCashReward = config.category == "REWARD" && config.key != AdPlacementKeys.APP_OPEN
     val isTaskClaim = config.key == AdPlacementKeys.TASKS
-    val requiresSsv = isCashReward
-    val needsNetworkSsv = isCashReward &&
+    val requiresSsv = isTaskClaim
+    val isClientCallbackMode = isCashReward && !isTaskClaim &&
+        !AdsWaterfallPolicy.isNetworkServerVerifiedForReward(
+            network = selectedNetwork,
+            unityS2sVerified = unityS2sVerified,
+            metaSsvVerified = metaSsvVerified,
+            isTaskClaim = false
+        )
+    val needsNetworkSsv = requiresSsv &&
         !AdsWaterfallPolicy.isNetworkServerVerifiedForReward(
             network = selectedNetwork,
             unityS2sVerified = unityS2sVerified,
@@ -911,6 +918,7 @@ private fun PlacementConfigRow(
                         needsNetworkSsv -> "NEEDS SSV" to GoldAccent
                         networkLiveError?.status == AdRuntimeStatus.FAILED -> "SDK ERROR" to CoralDanger
                         networkLiveError?.status == AdRuntimeStatus.NO_FILL -> "NO FILL" to GoldAccent
+                        isClientCallbackMode -> "CALLBACK" to IndigoAccent
                         else -> "READY" to EmeraldPrimary
                     }
                     StatusPill(
@@ -933,6 +941,15 @@ private fun PlacementConfigRow(
                     style = MaterialTheme.typography.labelSmall,
                     color = if (networkLiveError.status == AdRuntimeStatus.FAILED) CoralDanger else GoldAccent,
                     maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 2.dp, bottom = 2.dp)
+                )
+            } else if (isClientCallbackMode && settings.isNetworkEnabled(selectedNetwork) && config.enabled) {
+                Text(
+                    text = "Client callback • Non-withdrawable (no S2S secret required)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = IndigoAccent,
+                    maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(top = 2.dp, bottom = 2.dp)
                 )

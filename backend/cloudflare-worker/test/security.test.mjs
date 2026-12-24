@@ -775,14 +775,22 @@ test("Ludo room join eligibility and cancel refund rules handle all edge cases",
   if (!activeCancel.ok) assert.equal(activeCancel.status, 409);
 });
 
-test("Rewarded ad SSV gate and task submission binding enforce fail-closed defaults", () => {
+test("Rewarded ad SSV gate keeps AdMob SSV mandatory while allowing Unity/Meta callback mode without secrets", () => {
   assert.deepEqual(requireVerifiedSsvForRewardedAd("ADMOB"), {
     ok: true,
     network: "ADMOB",
     requireSsv: true,
   });
-  assert.equal(requireVerifiedSsvForRewardedAd("UNITY").ok, false);
-  assert.equal(requireVerifiedSsvForRewardedAd("META").ok, false);
+  assert.deepEqual(requireVerifiedSsvForRewardedAd("UNITY"), {
+    ok: true,
+    network: "UNITY",
+    requireSsv: false,
+  });
+  assert.deepEqual(requireVerifiedSsvForRewardedAd("META"), {
+    ok: true,
+    network: "META",
+    requireSsv: false,
+  });
   assert.deepEqual(requireVerifiedSsvForRewardedAd("UNITY", "true"), {
     ok: true,
     network: "UNITY",
@@ -835,10 +843,18 @@ test("Meta SSV token verification enforces exact secret match and fails closed w
   assert.equal(verifyMetaSsvToken("meta_tok_123", "").valid, false);
 });
 
-test("SSV availability flags enable Unity/Meta verification only when configured while keeping defaults fail-closed", () => {
-  // Fail-closed defaults
-  assert.equal(requireVerifiedSsvForRewardedAd("UNITY").ok, false);
-  assert.equal(requireVerifiedSsvForRewardedAd("META").ok, false);
+test("SSV availability flags upgrade Unity/Meta to SSV when configured while withdrawable rewards stay fail-closed", () => {
+  // Without secrets: non-withdrawable rewarded ads run in callback mode; withdrawable rewards stay blocked
+  assert.deepEqual(requireVerifiedSsvForRewardedAd("UNITY"), {
+    ok: true,
+    network: "UNITY",
+    requireSsv: false,
+  });
+  assert.deepEqual(requireVerifiedSsvForRewardedAd("META"), {
+    ok: true,
+    network: "META",
+    requireSsv: false,
+  });
   assert.equal(validateAdNetworkForRewardPolicy("UNITY", true).ok, false);
   assert.equal(validateAdNetworkForRewardPolicy("META", true).ok, false);
 
@@ -849,7 +865,11 @@ test("SSV availability flags enable Unity/Meta verification only when configured
     network: "UNITY",
     requireSsv: true,
   });
-  assert.equal(requireVerifiedSsvForRewardedAd("META", undefined, unityOnly).ok, false);
+  assert.deepEqual(requireVerifiedSsvForRewardedAd("META", undefined, unityOnly), {
+    ok: true,
+    network: "META",
+    requireSsv: false,
+  });
   assert.deepEqual(validateAdNetworkForRewardPolicy("UNITY", true, unityOnly), {
     ok: true,
     network: "UNITY",
@@ -864,7 +884,11 @@ test("SSV availability flags enable Unity/Meta verification only when configured
     network: "META",
     requireSsv: true,
   });
-  assert.equal(requireVerifiedSsvForRewardedAd("UNITY", undefined, metaOnly).ok, false);
+  assert.deepEqual(requireVerifiedSsvForRewardedAd("UNITY", undefined, metaOnly), {
+    ok: true,
+    network: "UNITY",
+    requireSsv: false,
+  });
   assert.deepEqual(validateAdNetworkForRewardPolicy("META", true, metaOnly), {
     ok: true,
     network: "META",
@@ -1169,7 +1193,11 @@ test("Diamond dual-reward resolution enforces all 8 eligible placements, SSV ver
 
   for (const placement of DIAMOND_ELIGIBLE_PLACEMENTS) {
     assert.ok(resolveDiamondRewardForPlacement(cfg, placement, true) > 0, `expected > 0 for ${placement}`);
-    assert.equal(resolveDiamondRewardForPlacement(cfg, placement, false), 0, `unverified must grant 0 for ${placement}`);
+    assert.equal(resolveDiamondRewardForPlacement(cfg, placement, false), 0, `unverified must grant 0 by default for ${placement}`);
+    assert.ok(
+      resolveDiamondRewardForPlacement(cfg, placement, false, true) > 0,
+      `accepted client callback completion should grant diamonds for ${placement}`
+    );
   }
 
   // Non-eligible placements (banners, interstitials, impressions, unknown) grant 0
