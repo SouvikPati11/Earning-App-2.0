@@ -111,6 +111,14 @@ test("Spoofed unverified admin email is rejected; verified bootstrap admin succe
     email: ADMIN_EMAIL,
     email_verified: false,
   }).firestore();
+  const otherVerifiedUser = testEnv.authenticatedContext("other_verified_uid", {
+    email: "souvikpatiofficial@gmail.com",
+    email_verified: true,
+  }).firestore();
+  const randomVerifiedUser = testEnv.authenticatedContext("random_verified_uid", {
+    email: "someoneelse@gmail.com",
+    email_verified: true,
+  }).firestore();
   const realAdmin = testEnv.authenticatedContext(ADMIN_UID, {
     email: ADMIN_EMAIL,
     email_verified: true,
@@ -121,6 +129,26 @@ test("Spoofed unverified admin email is rejected; verified bootstrap admin succe
     spoofAdmin.collection("admins").doc("spoof_uid").set({
       userId: "spoof_uid",
       email: ADMIN_EMAIL,
+      role: "SUPER_ADMIN",
+      active: true,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertFails(
+    otherVerifiedUser.collection("admins").doc("other_verified_uid").set({
+      userId: "other_verified_uid",
+      email: "souvikpatiofficial@gmail.com",
+      role: "SUPER_ADMIN",
+      active: true,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertFails(
+    randomVerifiedUser.collection("admins").doc("random_verified_uid").set({
+      userId: "random_verified_uid",
+      email: "someoneelse@gmail.com",
       role: "SUPER_ADMIN",
       active: true,
       createdAt: ts,
@@ -138,6 +166,12 @@ test("Spoofed unverified admin email is rejected; verified bootstrap admin succe
       createdAt: ts,
       updatedAt: ts,
     })
+  );
+  await assertFails(
+    otherVerifiedUser.collection("admins").doc(ADMIN_UID).delete()
+  );
+  await assertFails(
+    realAdmin.collection("admins").doc(ADMIN_UID).delete()
   );
 });
 

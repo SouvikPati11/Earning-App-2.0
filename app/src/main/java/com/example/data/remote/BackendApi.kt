@@ -89,9 +89,12 @@ data class CreateTaskWithDiamondPayload(
     val title: String,
     val description: String,
     val instructions: String,
-    val category: String = "Social",
+    val category: String = "Education",
     val rewardBcp: Long = 20L,
+    val requiredParticipants: Long = 1L,
+    val diamondCostPerParticipant: Long = 0L,
     val externalUrl: String = "",
+    val isYoutubeTask: Boolean = false,
     val requiresScreenshot: Boolean = false,
     val requiresText: Boolean = true,
     val requiresReference: Boolean = false,
@@ -111,9 +114,173 @@ data class CreateTaskWithDiamondResponse(
     val refunded: Boolean = false,
     val taskId: String = "",
     val diamondFeePaid: Long = 0L,
+    val diamondBudgetLocked: Long = 0L,
+    val moderationStatus: String = "",
     val newDiamondBalance: Long = 0L,
     val serverTimeMillis: Long = 0L,
     val message: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class ConvertBcpToDiamondRequest(
+    val amountBcp: Long,
+    val idempotencyKey: String,
+    val direction: String = "BCP_TO_DIAMOND"
+)
+
+@JsonClass(generateAdapter = true)
+data class ConvertBcpToDiamondResponse(
+    val success: Boolean = false,
+    val alreadyProcessed: Boolean = false,
+    val amountBcpDebited: Long = 0L,
+    val diamondsCredited: Long = 0L,
+    val rate: Double = 0.0,
+    val newBcpBalance: Long = 0L,
+    val newDiamondBalance: Long = 0L,
+    val message: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class ModerateTaskRequest(
+    val taskId: String,
+    val action: String, // APPROVE or REJECT
+    val rejectionReason: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class CloseTaskRequest(
+    val taskId: String,
+    val reason: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class AdminTaskActionResponse(
+    val success: Boolean = false,
+    val taskId: String = "",
+    val action: String = "",
+    val refundedDiamonds: Long = 0L,
+    val message: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class ChampionProgressDto(
+    val id: String = "",
+    val name: String = "",
+    val description: String = "",
+    val imageUrl: String = "",
+    val requiredTaskBcp: Long = 0L,
+    val requiredDiamonds: Long = 0L,
+    val bonusBcp: Long = 0L,
+    val startAtMillis: Long = 0L,
+    val endAtMillis: Long = 0L,
+    val active: Boolean = false,
+    val claimFrequency: String = "ONCE",
+    val eligibilityRuleNote: String = "",
+    val periodKey: String = "once",
+    val alreadyClaimed: Boolean = false,
+    val eligible: Boolean = false,
+    val reasons: List<String> = emptyList(),
+    val eligibleTaskBcpEarned: Long = 0L,
+    val heldDiamonds: Long = 0L
+)
+
+@JsonClass(generateAdapter = true)
+data class ChampionsProgressResponse(
+    val success: Boolean = false,
+    val serverTimeMillis: Long = 0L,
+    val eligibleTaskBcpEarned: Long = 0L,
+    val heldDiamonds: Long = 0L,
+    val champions: List<ChampionProgressDto> = emptyList()
+)
+
+@JsonClass(generateAdapter = true)
+data class ChampionClaimRequest(
+    val championId: String
+)
+
+@JsonClass(generateAdapter = true)
+data class ChampionClaimResponse(
+    val success: Boolean = false,
+    val championId: String = "",
+    val bonusBcp: Long = 0L,
+    val diamondsSpent: Long = 0L,
+    val newBcpBalance: Long = 0L,
+    val newDiamondBalance: Long = 0L,
+    val message: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class SaveChampionRequest(
+    val id: String = "",
+    val name: String,
+    val description: String = "",
+    val imageUrl: String = "",
+    val requiredTaskBcp: Long = 0L,
+    val requiredDiamonds: Long = 0L,
+    val bonusBcp: Long,
+    val startAtMillis: Long = 0L,
+    val endAtMillis: Long = 0L,
+    val active: Boolean = true,
+    val claimFrequency: String = "ONCE",
+    val eligibilityRuleNote: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class ToggleChampionRequest(
+    val id: String,
+    val active: Boolean
+)
+
+@JsonClass(generateAdapter = true)
+data class DeleteChampionRequest(
+    val id: String
+)
+
+@JsonClass(generateAdapter = true)
+data class FixedWithdrawalAmountDto(
+    val id: String = "",
+    val amountBcp: Long = 0L,
+    val enabled: Boolean = true,
+    val label: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class WithdrawalEligibilityRulesDto(
+    val enabled: Boolean = false,
+    val requiredTaskBcp: Long = 0L,
+    val requiredDiamondsEarned: Long = 0L,
+    val periodMode: String = "DAILY",
+    val manualAdminApprovalRequired: Boolean = true,
+    val allowLegacyBalanceOnly: Boolean = true
+)
+
+@JsonClass(generateAdapter = true)
+data class WithdrawalEligibilityResponse(
+    val success: Boolean = false,
+    val utcDateKey: String = "",
+    val serverTimeMillis: Long = 0L,
+    val systemStatus: String = "ACTIVE",
+    val requireFixedAmountSelection: Boolean = false,
+    val fixedWithdrawalAmounts: List<FixedWithdrawalAmountDto> = emptyList(),
+    val dailyTotalWithdrawalBudgetBcp: Long = 0L,
+    val platformUsedBudgetBcp: Long = 0L,
+    val platformRemainingBudgetBcp: Long = -1L,
+    val userDailyLimitCount: Int = 1,
+    val userDailyUsedCount: Int = 0,
+    val userDailyRemainingCount: Int = -1,
+    val eligibilityRules: WithdrawalEligibilityRulesDto? = null,
+    val taskBcpEarnedInPeriod: Long = 0L,
+    val diamondsEarnedInPeriod: Long = 0L,
+    val eligible: Boolean = true,
+    val lockReasons: List<String> = emptyList()
+)
+
+@JsonClass(generateAdapter = true)
+data class AdminAuditLogRequest(
+    val action: String,
+    val targetType: String,
+    val targetId: String = "",
+    val reason: String = ""
 )
 
 @JsonClass(generateAdapter = true)
@@ -269,6 +436,36 @@ interface CloudflareBackendApi {
 
     @POST("api/tasks/create-with-diamond")
     suspend fun createTaskWithDiamond(@Body body: CreateTaskWithDiamondRequest): Response<CreateTaskWithDiamondResponse>
+
+    @POST("api/currency/convert-bcp-to-diamond")
+    suspend fun convertBcpToDiamond(@Body body: ConvertBcpToDiamondRequest): Response<ConvertBcpToDiamondResponse>
+
+    @GET("api/champions/progress")
+    suspend fun getChampionsProgress(): Response<ChampionsProgressResponse>
+
+    @POST("api/champions/claim")
+    suspend fun claimChampionBonus(@Body body: ChampionClaimRequest): Response<ChampionClaimResponse>
+
+    @POST("api/admin/tasks/moderate")
+    suspend fun moderateTask(@Body body: ModerateTaskRequest): Response<AdminTaskActionResponse>
+
+    @POST("api/admin/tasks/close")
+    suspend fun closeTask(@Body body: CloseTaskRequest): Response<AdminTaskActionResponse>
+
+    @POST("api/admin/champions/save")
+    suspend fun saveChampion(@Body body: SaveChampionRequest): Response<AdminTaskActionResponse>
+
+    @POST("api/admin/champions/toggle")
+    suspend fun toggleChampion(@Body body: ToggleChampionRequest): Response<AdminTaskActionResponse>
+
+    @POST("api/admin/champions/delete")
+    suspend fun deleteChampion(@Body body: DeleteChampionRequest): Response<AdminTaskActionResponse>
+
+    @GET("api/withdrawals/eligibility")
+    suspend fun getWithdrawalEligibility(): Response<WithdrawalEligibilityResponse>
+
+    @POST("api/admin/audit-log")
+    suspend fun writeAdminAuditLog(@Body body: AdminAuditLogRequest): Response<AdminTaskActionResponse>
 
     @POST("api/ludo/local-win")
     suspend fun claimLocalBotWin(@Body body: IdempotentActionRequest): Response<TrustedRewardResponse>

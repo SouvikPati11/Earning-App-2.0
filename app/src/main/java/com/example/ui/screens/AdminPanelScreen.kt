@@ -30,16 +30,19 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.OndemandVideo
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Rule
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material.icons.filled.SupportAgent
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Web
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DatePicker
@@ -71,7 +74,11 @@ import com.example.core.UnifiedAdsManager
 import com.example.core.findActivity
 import com.example.data.model.AccountStatus
 import com.example.data.model.AdNetworkType
+import com.example.data.model.AdminPermissionArea
+import com.example.data.model.AdminRbacHelper
+import com.example.data.model.AdminRoleType
 import com.example.data.model.BcpWallet
+import com.example.data.model.safeEnumValueOf
 import com.example.data.model.EarningTask
 import com.example.data.model.RewardConfig
 import com.example.data.model.SubmissionStatus
@@ -117,17 +124,35 @@ import java.util.Locale
 import kotlinx.coroutines.flow.MutableStateFlow
 
 private enum class AdminTab(val label: String, val icon: ImageVector) {
-    OVERVIEW("Overview", Icons.Filled.Dashboard),
-    USERS("Users & Ledger", Icons.Filled.People),
+    OVERVIEW("Dashboard", Icons.Filled.Dashboard),
+    USERS("Users", Icons.Filled.People),
+    ADS("Ads", Icons.Filled.PlayCircle),
+    REWARDS("Rewards", Icons.Filled.CardGiftcard),
+    DIAMONDS("Convert", Icons.Filled.SwapHoriz),
     TASKS("Tasks", Icons.Filled.AssignmentTurnedIn),
-    REWARDS("Rewards & Ref", Icons.Filled.CardGiftcard),
-    DIAMONDS("Diamonds", Icons.Filled.AutoAwesome),
-    ADS("Ads & Limits", Icons.Filled.PlayCircle),
-    AD_ANALYTICS("Ad Analytics", Icons.Filled.Analytics),
-    CONTESTS("Games & Quiz", Icons.Filled.EmojiEvents),
+    YOUTUBE("YouTube", Icons.Filled.OndemandVideo),
+    CHAMPIONS("Champions", Icons.Filled.EmojiEvents),
+    WITHDRAW_RULES("Withdraw Rules", Icons.Filled.Rule),
     WITHDRAWALS("Payouts", Icons.Filled.Payments),
-    CMS("App & CMS", Icons.Filled.Web),
-    OPS("Ops & RBAC", Icons.Filled.AdminPanelSettings)
+    AUDIT_LOGS("Audit Logs", Icons.Filled.History),
+    CONTESTS("Games", Icons.Filled.SportsEsports),
+    CMS("CMS & RBAC", Icons.Filled.AdminPanelSettings)
+}
+
+private fun AdminTab.permissionArea(): AdminPermissionArea = when (this) {
+    AdminTab.OVERVIEW -> AdminPermissionArea.DASHBOARD
+    AdminTab.USERS -> AdminPermissionArea.USERS
+    AdminTab.ADS -> AdminPermissionArea.ADS
+    AdminTab.REWARDS -> AdminPermissionArea.REWARDS
+    AdminTab.DIAMONDS -> AdminPermissionArea.CONVERSION
+    AdminTab.TASKS -> AdminPermissionArea.TASKS
+    AdminTab.YOUTUBE -> AdminPermissionArea.YOUTUBE
+    AdminTab.CHAMPIONS -> AdminPermissionArea.CHAMPIONS
+    AdminTab.WITHDRAW_RULES -> AdminPermissionArea.WITHDRAW_RULES
+    AdminTab.WITHDRAWALS -> AdminPermissionArea.WITHDRAW_PAYOUTS
+    AdminTab.AUDIT_LOGS -> AdminPermissionArea.AUDIT_LOGS
+    AdminTab.CONTESTS -> AdminPermissionArea.GAMES
+    AdminTab.CMS -> AdminPermissionArea.RBAC
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -139,6 +164,7 @@ fun AdminPanelScreen(
     unifiedAdsManager: UnifiedAdsManager? = null,
     unityS2sVerified: Boolean = false,
     metaSsvVerified: Boolean = false,
+    currentAdminRole: String = "SUPER_ADMIN",
     onBack: () -> Unit
 ) {
     BackHandler { onBack() }
@@ -162,6 +188,7 @@ fun AdminPanelScreen(
     val allAdClaims by adminViewModel.allAdClaims.collectAsState()
     val recentTransactions by adminViewModel.recentTransactions.collectAsState()
     val tasks by adminViewModel.tasks.collectAsState()
+    val champions by adminViewModel.champions.collectAsState()
     val submissions by adminViewModel.submissions.collectAsState()
     val withdrawalsState by adminViewModel.withdrawalsState.collectAsState()
     val withdrawals by adminViewModel.withdrawals.collectAsState()
@@ -264,9 +291,29 @@ fun AdminPanelScreen(
                 badgeColor = AuthGoldBright,
                 logoResId = com.example.R.drawable.ic_launcher_art
             )
-            Spacer(Modifier.height(12.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                StatusPill(
+                    text = "ROLE: $currentAdminRole",
+                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    modifier = Modifier.testTag("admin_role_badge")
+                )
+            }
+            Spacer(Modifier.height(10.dp))
+            val resolvedRole = remember(currentAdminRole) {
+                safeEnumValueOf(currentAdminRole, AdminRoleType.MODERATOR)
+            }
+            val visibleTabs = remember(resolvedRole) {
+                AdminTab.entries.filter { tab ->
+                    AdminRbacHelper.canPerform(resolvedRole, tab.permissionArea())
+                }
+            }
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(AdminTab.entries) { tab ->
+                items(visibleTabs) { tab ->
                     Arena3dPillTab(
                         selected = selectedTab == tab,
                         label = tab.label,
@@ -673,6 +720,15 @@ fun AdminPanelScreen(
 
             AdminTab.TASKS -> {
                 item {
+                    AdminTaskModerationSection(
+                        tasks = tasks,
+                        youtubeOnly = false,
+                        inFlightActions = inFlightActions,
+                        onModerate = { id, action, reason -> adminViewModel.moderateTask(id, action, reason) },
+                        onCloseAndRefund = { id, reason -> adminViewModel.closeTaskAndRefund(id, reason) }
+                    )
+                }
+                item {
                     var title by remember(editingTask?.id) { mutableStateOf(editingTask?.title ?: "") }
                     var desc by remember(editingTask?.id) { mutableStateOf(editingTask?.description ?: "") }
                     var reward by remember(editingTask?.id) { mutableStateOf((editingTask?.rewardBcp ?: 100L).toString()) }
@@ -989,9 +1045,6 @@ fun AdminPanelScreen(
                         onSaveAdCooldown = { adminViewModel.saveAdCooldownConfig(it) }
                     )
                 }
-            }
-
-            AdminTab.AD_ANALYTICS -> {
                 item {
                     AdminAdsAnalyticsSection(
                         analyticsEvents = analyticsEvents,
@@ -1000,6 +1053,108 @@ fun AdminPanelScreen(
                         onSaveRevenueReport = { entry, onDone -> adminViewModel.saveRevenueReport(entry, onDone) },
                         onDeleteRevenueReport = { id -> adminViewModel.deleteRevenueReport(id) }
                     )
+                }
+            }
+
+            AdminTab.YOUTUBE -> {
+                item {
+                    AdminTaskModerationSection(
+                        tasks = tasks,
+                        youtubeOnly = true,
+                        inFlightActions = inFlightActions,
+                        onModerate = { id, action, reason -> adminViewModel.moderateTask(id, action, reason) },
+                        onCloseAndRefund = { id, reason -> adminViewModel.closeTaskAndRefund(id, reason) }
+                    )
+                }
+            }
+
+            AdminTab.CHAMPIONS -> {
+                item {
+                    AdminChampionsSection(
+                        champions = champions,
+                        inFlightActions = inFlightActions,
+                        onSave = { adminViewModel.saveChampion(it) },
+                        onToggle = { id, active -> adminViewModel.toggleChampion(id, active) },
+                        onDelete = { id -> adminViewModel.deleteChampion(id) }
+                    )
+                }
+            }
+
+            AdminTab.WITHDRAW_RULES -> {
+                item {
+                    AdminWithdrawalRulesSection(
+                        settings = withdrawalSettings,
+                        onSave = { adminViewModel.saveWithdrawalSettings(it) }
+                    )
+                }
+                item {
+                    AdminPaymentRailsEditor(
+                        settings = withdrawalSettings,
+                        onSave = { adminViewModel.saveWithdrawalSettings(it) }
+                    )
+                }
+            }
+
+            AdminTab.AUDIT_LOGS -> {
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        SectionHeader(
+                            title = "Admin Audit & Verification Logs",
+                            subtitle = "Immutable history • Honest SSV vs CLIENT_CALLBACK labels",
+                            modifier = Modifier.weight(1f)
+                        )
+                        ImmutableAuditBadge(modifier = Modifier.testTag("admin_audit_tab_badge"))
+                    }
+                }
+                if (auditLogs.isEmpty()) {
+                    item { EmptyStateCard("No Audit Events", "Admin wallet adjustments, payouts, Champion edits, and moderation actions appear here.") }
+                } else {
+                    items(auditLogs, key = { "audit_tab_${it.id}" }) { log ->
+                        AuditTrailCard(log = log)
+                    }
+                }
+                item {
+                    SectionHeader(
+                        title = "Recent Ledger Verification Status",
+                        subtitle = "Last ${recentTransactions.size.coerceAtMost(50)} transactions"
+                    )
+                }
+                items(recentTransactions.take(50), key = { "vtx_${it.userId}_${it.id}" }) { tx ->
+                    val modeLabel = tx.verificationMode.ifBlank { if (tx.ssvVerified == true) "SSV" else "SYSTEM" }
+                    val modeColor = when (modeLabel.uppercase()) {
+                        "SSV" -> EmeraldPrimary
+                        "CLIENT_CALLBACK" -> GoldAccent
+                        else -> MaterialTheme.colorScheme.primary
+                    }
+                    Arena3dCard(accentColor = modeColor, contentPadding = PaddingValues(12.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = formatTransactionSource(tx.source),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = "${tx.userId.take(10)} • ${formatBcp(tx.amount)} BCP • ${formatTimestamp(tx.createdAt)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            StatusPill(
+                                text = modeLabel,
+                                containerColor = modeColor.copy(alpha = 0.14f),
+                                contentColor = modeColor
+                            )
+                        }
+                    }
                 }
             }
 
@@ -1035,13 +1190,6 @@ fun AdminPanelScreen(
                 )
                 val activeWithdrawals = withdrawals.filter { it.status !in terminalStatuses }
                 val historyWithdrawals = withdrawals.filter { it.status in terminalStatuses }
-
-                item {
-                    AdminPaymentRailsEditor(
-                        settings = withdrawalSettings,
-                        onSave = { adminViewModel.saveWithdrawalSettings(it) }
-                    )
-                }
 
                 item {
                     Row(
@@ -1212,9 +1360,6 @@ fun AdminPanelScreen(
                         onSaveCmsConfig = { adminViewModel.saveCmsConfig(it) }
                     )
                 }
-            }
-
-            AdminTab.OPS -> {
                 item {
                     AdminOpsSection(
                         supportRequests = supportRequests,

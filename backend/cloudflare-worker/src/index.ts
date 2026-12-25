@@ -9,39 +9,62 @@
  */
 
 import {
+  AdminPermissionArea,
   AdMobVerifierKey,
+  ChampionClaimFrequency,
+  ChampionDefinition,
   DEFAULT_DIAMOND_CONFIG,
   DEFAULT_WITHDRAWAL_RULES,
   DailyCounterState,
   DiamondConfig,
+  FirestoreQueryError,
+  FixedWithdrawalAmountConfig,
   SUPPORTED_WITHDRAWAL_METHODS,
-  extractSubmissionIdFromCustomData,
-  isNetworkVerifiedForTaskClaim,
-  parseUnityS2sSid,
+  WithdrawalEligibilityConfig,
+  WithdrawalEligibilityPeriod,
   WithdrawalRuleConfig,
   allocateAllBcpWithdrawal,
   allocateBcpDebit,
+  allocateDiamondBudgetLock,
   allocateDiamondCredit,
   allocateDiamondDebit,
   allocateDiamondRefund,
+  buildChampionClaimId,
   buildDataOnlyFcmMessage,
+  buildDiamondWalletWrite,
+  buildFirestoreQueryFailureError,
+  buildLegacyChampionClaimId,
   buildPendingAdRewardDocKey,
+  calculateBcpToDiamondConversion,
+  calculateTaskBudgetLock,
+  calculateUnusedTaskBudget,
   calculateWithdrawalBreakdown,
+  canAdminRolePerform,
   canRestoreQuotaOnCancel,
+  computeChampionPeriodKey,
   computeCheckinStreakAndReward,
+  computeEligibilityWindowStartMs,
   computeUtcDateKey,
   decrementDailyQuotaForCancellation,
   evaluateAndIncrementDailyQuota,
+  evaluateChampionEligibility,
   evaluatePendingAdRewardTransition,
   evaluateRemainingQuotaCount,
+  evaluateTaskEligibilityForClaim,
   evaluateVerifiedAdPayoutGate,
+  evaluateWithdrawalCriteria,
   executeDiamondCreditWithRetry,
+  extractSubmissionIdFromCustomData,
+  filterActiveChampionsForUser,
   isBoundSsvSubmissionValid,
   isCorsOriginAllowed,
+  isEligibleVerifiedTaskRewardTx,
+  isNetworkVerifiedForTaskClaim,
   isNonWithdrawableSource,
   isSsvTimestampFresh,
   isSupportedWithdrawalMethod,
   normalizeDiamondConfig,
+  parseUnityS2sSid,
   requireVerifiedSsvForRewardedAd,
   resolveContestRule,
   resolveDiamondRewardForPlacement,
@@ -50,6 +73,7 @@ import {
   selectWeightedSpinSegment,
   validateAdNetworkForRewardPolicy,
   validateAutoTaskSubmission,
+  validateFixedWithdrawalAmountSelection,
   validateOnlineLudoWin,
   validateReferralEligibility,
   validateRoomCancelRefund,
@@ -208,6 +232,21 @@ export default {
         case "POST /api/tasks/create-with-diamond":
           res = await handleCreateTaskWithDiamond(request, env, accessToken, user);
           break;
+        case "POST /api/currency/convert-bcp-to-diamond":
+          res = await handleConvertBcpToDiamond(request, env, accessToken, user);
+          break;
+        case "POST /api/currency/convert-diamond-to-bcp":
+          res = jsonResponse(
+            { success: false, message: "Diamonds are non-withdrawable and can never be converted into BCP." },
+            403
+          );
+          break;
+        case "GET /api/champions/progress":
+          res = await handleChampionsProgress(env, accessToken, user);
+          break;
+        case "POST /api/champions/claim":
+          res = await handleChampionClaim(request, env, accessToken, user);
+          break;
         case "POST /api/ludo/local-win":
           res = await handleLocalBotWin(request, env, accessToken, user);
           break;
@@ -235,6 +274,9 @@ export default {
         case "GET /api/withdrawals/quota":
           res = await handleWithdrawalQuota(env, accessToken, user);
           break;
+        case "GET /api/withdrawals/eligibility":
+          res = await handleWithdrawalEligibility(env, accessToken, user);
+          break;
         case "POST /api/withdrawals/request":
           res = await handleWithdrawalRequest(request, env, accessToken, user);
           break;
@@ -244,11 +286,32 @@ export default {
         case "POST /api/admin/notify":
           res = await handleAdminNotify(request, env, accessToken, user);
           break;
+        case "POST /api/admin/tasks/moderate":
+          res = await handleAdminTaskModerate(request, env, accessToken, user);
+          break;
+        case "POST /api/admin/tasks/close":
+          res = await handleAdminTaskClose(request, env, accessToken, user);
+          break;
+        case "POST /api/admin/champions/save":
+          res = await handleAdminChampionSave(request, env, accessToken, user);
+          break;
+        case "POST /api/admin/champions/toggle":
+          res = await handleAdminChampionToggle(request, env, accessToken, user);
+          break;
+        case "POST /api/admin/champions/delete":
+          res = await handleAdminChampionDelete(request, env, accessToken, user);
+          break;
+        case "POST /api/admin/audit-log":
+          res = await handleAdminAuditLog(request, env, accessToken, user);
+          break;
         default:
           res = jsonResponse({ success: false, message: "Route not found" }, 404);
       }
       return attachCorsHeaders(res, cors);
     } catch (err) {
+      if (err instanceof FirestoreQueryError) {
+        return jsonResponse({ success: false, code: err.code, message: err.message }, err.status, cors);
+      }
       const message = err instanceof Error ? err.message : "Unauthorized or internal error";
       const lower = message.toLowerCase();
       const status =
@@ -527,7 +590,10 @@ async function listSubcollectionDocsForDate(
       },
     }),
   });
-  if (!res.ok) return [];
+  if (!res.ok) {
+    const errText = await res.text().catch(() => "");
+    throw buildFirestoreQueryFailureError(subcollection, res.status, errText);
+  }
   const rows = (await res.json()) as Array<{ document?: Record<string, unknown> }>;
   return rows.map((r) => r.document).filter((d): d is Record<string, unknown> => Boolean(d));
 }
@@ -1141,6 +1207,7 @@ async function creditDiamondsAfterBcpCommit(
           walletDoc,
           existingLedger,
           currentBalance: readIntField(walletDoc, "balance", 0),
+          lockedBalance: readIntField(walletDoc, "lockedBalance", 0),
           totalEarned: readIntField(walletDoc, "totalEarned", 0),
           totalSpent: readIntField(walletDoc, "totalSpent", 0),
           totalRefunded: readIntField(walletDoc, "totalRefunded", 0),
@@ -1155,20 +1222,14 @@ async function creditDiamondsAfterBcpCommit(
           },
           body: JSON.stringify({
             writes: [
-              {
-                currentDocument: walletDoc ? { updateTime: readUpdateTime(walletDoc) } : { exists: false },
-                update: {
-                  name: `${prefix}/diamond_wallets/${input.userId}`,
-                  fields: {
-                    userId: { stringValue: input.userId },
-                    balance: { integerValue: String(next.balance) },
-                    totalEarned: { integerValue: String(next.totalEarned) },
-                    totalSpent: { integerValue: String(next.totalSpent) },
-                    totalRefunded: { integerValue: String(next.totalRefunded) },
-                    updatedAt: { timestampValue: input.nowIso },
-                  },
-                },
-              },
+              buildDiamondWalletWrite({
+                resourceName: `${prefix}/diamond_wallets/${input.userId}`,
+                userId: input.userId,
+                hasExistingDoc: Boolean(walletDoc),
+                updateTime: walletDoc ? readUpdateTime(walletDoc) : undefined,
+                next,
+                nowIso: input.nowIso,
+              }),
               {
                 currentDocument: { exists: false },
                 update: {
@@ -1253,6 +1314,7 @@ async function reconcileMissingDiamondCredit(
         walletDoc,
         existingLedger: ledgerDoc,
         currentBalance: readIntField(walletDoc, "balance", 0),
+        lockedBalance: readIntField(walletDoc, "lockedBalance", 0),
         totalEarned: readIntField(walletDoc, "totalEarned", 0),
         totalSpent: readIntField(walletDoc, "totalSpent", 0),
         totalRefunded: readIntField(walletDoc, "totalRefunded", 0),
@@ -1267,20 +1329,14 @@ async function reconcileMissingDiamondCredit(
         },
         body: JSON.stringify({
           writes: [
-            {
-              currentDocument: walletDoc ? { updateTime: readUpdateTime(walletDoc) } : { exists: false },
-              update: {
-                name: `${prefix}/diamond_wallets/${input.userId}`,
-                fields: {
-                  userId: { stringValue: input.userId },
-                  balance: { integerValue: String(next.balance) },
-                  totalEarned: { integerValue: String(next.totalEarned) },
-                  totalSpent: { integerValue: String(next.totalSpent) },
-                  totalRefunded: { integerValue: String(next.totalRefunded) },
-                  updatedAt: { timestampValue: input.nowIso },
-                },
-              },
-            },
+            buildDiamondWalletWrite({
+              resourceName: `${prefix}/diamond_wallets/${input.userId}`,
+              userId: input.userId,
+              hasExistingDoc: Boolean(walletDoc),
+              updateTime: walletDoc ? readUpdateTime(walletDoc) : undefined,
+              next,
+              nowIso: input.nowIso,
+            }),
             {
               currentDocument: { exists: false },
               update: {
@@ -1354,6 +1410,7 @@ async function refundDiamondTaskCreationOnce(
       const refund = allocateDiamondRefund(
         {
           balance: currentBalance,
+          lockedBalance: readIntField(latestWallet, "lockedBalance", 0),
           totalEarned: readIntField(latestWallet, "totalEarned", input.fallbackState.totalEarned),
           totalSpent: readIntField(latestWallet, "totalSpent", input.fallbackState.totalSpent),
           totalRefunded: readIntField(latestWallet, "totalRefunded", input.fallbackState.totalRefunded),
@@ -1372,20 +1429,14 @@ async function refundDiamondTaskCreationOnce(
         },
         body: JSON.stringify({
           writes: [
-            {
-              currentDocument: latestWallet ? { updateTime: readUpdateTime(latestWallet) } : { exists: false },
-              update: {
-                name: `${prefix}/diamond_wallets/${input.userId}`,
-                fields: {
-                  userId: { stringValue: input.userId },
-                  balance: { integerValue: String(refund.next.balance) },
-                  totalEarned: { integerValue: String(refund.next.totalEarned) },
-                  totalSpent: { integerValue: String(refund.next.totalSpent) },
-                  totalRefunded: { integerValue: String(refund.next.totalRefunded) },
-                  updatedAt: { timestampValue: refundIso },
-                },
-              },
-            },
+            buildDiamondWalletWrite({
+              resourceName: `${prefix}/diamond_wallets/${input.userId}`,
+              userId: input.userId,
+              hasExistingDoc: Boolean(latestWallet),
+              updateTime: latestWallet ? readUpdateTime(latestWallet) : undefined,
+              next: refund.next,
+              nowIso: refundIso,
+            }),
             {
               currentDocument: { exists: false },
               update: {
@@ -1436,7 +1487,10 @@ async function handleCreateTaskWithDiamond(
       instructions?: string;
       category?: string;
       rewardBcp?: number;
+      requiredParticipants?: number;
+      diamondCostPerParticipant?: number;
       externalUrl?: string;
+      isYoutubeTask?: boolean;
       requiresScreenshot?: boolean;
       requiresText?: boolean;
       requiresReference?: boolean;
@@ -1469,8 +1523,10 @@ async function handleCreateTaskWithDiamond(
         alreadyProcessed: true,
         taskId,
         diamondFeePaid: feePaid,
+        diamondBudgetLocked: readIntField(existingTask, "diamondBudgetLocked", feePaid),
+        moderationStatus: readStringField(existingTask, "moderationStatus", "PENDING_REVIEW"),
         newDiamondBalance: readIntField(walletDoc, "balance", 0),
-        message: "Task already created with this request.",
+        message: "Task already submitted with this request.",
       });
     }
     if (existingRefund) {
@@ -1504,23 +1560,30 @@ async function handleCreateTaskWithDiamond(
   if (!config.enabled) {
     return jsonResponse({ success: false, message: "Diamond task creation is currently paused by Admin." }, 403);
   }
-  const fee = config.taskCreationFeeDiamonds;
 
   const validated = validateUserTaskCreatePayload(body.payload);
   if (!validated.ok) {
     return jsonResponse({ success: false, message: validated.message }, validated.status);
   }
 
+  const budgetCalc = calculateTaskBudgetLock({
+    requiredParticipants: validated.task.requiredParticipants,
+    diamondCostPerParticipant: validated.task.diamondCostPerParticipant,
+    legacyFlatFeeDiamonds: config.taskCreationFeeDiamonds,
+  });
+  const fee = budgetCalc.totalBudgetLocked;
+
   const walletDoc = await getFirestoreDoc(env, accessToken, `diamond_wallets/${user.uid}`);
   const prevState = {
     balance: readIntField(walletDoc, "balance", 0),
+    lockedBalance: readIntField(walletDoc, "lockedBalance", 0),
     totalEarned: readIntField(walletDoc, "totalEarned", 0),
     totalSpent: readIntField(walletDoc, "totalSpent", 0),
     totalRefunded: readIntField(walletDoc, "totalRefunded", 0),
   };
-  const debit = allocateDiamondDebit(prevState, fee);
-  if (!debit.ok) {
-    return jsonResponse({ success: false, message: debit.message }, debit.status);
+  const lockRes = allocateDiamondBudgetLock(prevState, fee);
+  if (!lockRes.ok) {
+    return jsonResponse({ success: false, message: lockRes.message }, lockRes.status);
   }
 
   const nowMs = Date.now();
@@ -1528,7 +1591,7 @@ async function handleCreateTaskWithDiamond(
   const prefix = docPrefix(env);
   const commitUrl = `https://firestore.googleapis.com/v1/${prefix}:commit`;
 
-  // Step A: Atomically debit Diamond balance BEFORE creating the task. Zero BCP touched.
+  // Step A: Atomically lock the full Diamond budget BEFORE creating the task. Zero BCP touched.
   const debitRes = await fetch(commitUrl, {
     method: "POST",
     headers: {
@@ -1543,10 +1606,11 @@ async function handleCreateTaskWithDiamond(
             name: `${prefix}/diamond_wallets/${user.uid}`,
             fields: {
               userId: { stringValue: user.uid },
-              balance: { integerValue: String(debit.next.balance) },
-              totalEarned: { integerValue: String(debit.next.totalEarned) },
-              totalSpent: { integerValue: String(debit.next.totalSpent) },
-              totalRefunded: { integerValue: String(debit.next.totalRefunded) },
+              balance: { integerValue: String(lockRes.next.balance) },
+              lockedBalance: { integerValue: String(lockRes.next.lockedBalance ?? fee) },
+              totalEarned: { integerValue: String(lockRes.next.totalEarned) },
+              totalSpent: { integerValue: String(lockRes.next.totalSpent) },
+              totalRefunded: { integerValue: String(lockRes.next.totalRefunded) },
               updatedAt: { timestampValue: nowIso },
             },
           },
@@ -1560,11 +1624,13 @@ async function handleCreateTaskWithDiamond(
               userId: { stringValue: user.uid },
               type: { stringValue: "DEBIT" },
               amount: { integerValue: String(fee) },
-              source: { stringValue: "TASK_CREATION_FEE" },
+              source: { stringValue: "TASK_BUDGET_LOCK" },
               referenceId: { stringValue: taskId },
-              description: { stringValue: `Task created: ${validated.task.title}`.slice(0, 240) },
+              description: {
+                stringValue: `Locked ${fee} Diamonds for ${validated.task.requiredParticipants} participant(s): ${validated.task.title}`.slice(0, 240),
+              },
               status: { stringValue: "COMPLETED" },
-              balanceAfter: { integerValue: String(debit.next.balance) },
+              balanceAfter: { integerValue: String(lockRes.next.balance) },
               createdAt: { timestampValue: nowIso },
             },
           },
@@ -1577,10 +1643,10 @@ async function handleCreateTaskWithDiamond(
     if (debitRes.status === 409 || errText.includes("ALREADY_EXISTS") || errText.includes("FAILED_PRECONDITION")) {
       return jsonResponse({ success: false, message: "Diamond balance changed or duplicate request. Please retry." }, 409);
     }
-    return jsonResponse({ success: false, message: `Diamond deduction failed (${debitRes.status}).` }, 500);
+    return jsonResponse({ success: false, message: `Diamond budget lock failed (${debitRes.status}).` }, 500);
   }
 
-  // Step B: Create the task. If task creation fails, automatically refund exact Diamond fee once.
+  // Step B: Create the task in PENDING_REVIEW moderation state. If creation fails, auto-refund once.
   let taskCreated = false;
   try {
     const createRes = await fetch(commitUrl, {
@@ -1608,10 +1674,20 @@ async function handleCreateTaskWithDiamond(
                 requiresUrl: { booleanValue: validated.task.requiresUrl },
                 withdrawableEligible: { booleanValue: false },
                 verificationMode: { stringValue: "MANUAL" },
-                active: { booleanValue: true },
+                active: { booleanValue: false },
+                moderationStatus: { stringValue: "PENDING_REVIEW" },
+                rejectionReason: { stringValue: "" },
                 paidWithDiamonds: { booleanValue: true },
                 createdByUserId: { stringValue: user.uid },
                 diamondFeePaid: { integerValue: String(fee) },
+                requiredParticipants: { integerValue: String(validated.task.requiredParticipants) },
+                completedParticipants: { integerValue: "0" },
+                diamondBudgetLocked: { integerValue: String(fee) },
+                diamondBudgetSettled: { integerValue: "0" },
+                diamondBudgetRefunded: { integerValue: "0" },
+                diamondCostPerParticipant: { integerValue: String(budgetCalc.costPerParticipant) },
+                isYoutubeTask: { booleanValue: validated.task.isYoutubeTask },
+                youtubeVideoId: { stringValue: validated.task.youtubeVideoId },
                 createdAt: { timestampValue: nowIso },
                 updatedAt: { timestampValue: nowIso },
               },
@@ -1633,7 +1709,7 @@ async function handleCreateTaskWithDiamond(
       taskId,
       refundLedgerId,
       description: `Auto-refund: task creation failed (${validated.task.title})`,
-      fallbackState: debit.next,
+      fallbackState: lockRes.next,
     });
     return jsonResponse({
       success: false,
@@ -1649,9 +1725,15 @@ async function handleCreateTaskWithDiamond(
     success: true,
     taskId,
     diamondFeePaid: fee,
-    newDiamondBalance: debit.next.balance,
+    diamondBudgetLocked: fee,
+    costPerParticipant: budgetCalc.costPerParticipant,
+    requiredParticipants: validated.task.requiredParticipants,
+    moderationStatus: "PENDING_REVIEW",
+    isYoutubeTask: validated.task.isYoutubeTask,
+    youtubeVideoId: validated.task.youtubeVideoId,
+    newDiamondBalance: lockRes.next.balance,
     serverTimeMillis: nowMs,
-    message: `Task published! ${fee} Diamonds deducted.`,
+    message: `Task submitted for Admin review! ${fee} Diamonds locked from your balance.`,
   });
 }
 
@@ -4263,7 +4345,10 @@ async function handleMultiLevelReferralClaim(
         },
       }),
     });
-    if (!res.ok) return [] as Record<string, unknown>[];
+    if (!res.ok) {
+      const errText = await res.text().catch(() => "");
+      throw buildFirestoreQueryFailureError(collectionId, res.status, errText);
+    }
     const rows = (await res.json()) as Array<{ document?: Record<string, unknown> }>;
     return rows.map((r) => r.document).filter((d): d is Record<string, unknown> => Boolean(d));
   };
@@ -4600,6 +4685,10 @@ function parseWithdrawalConfig(rawPayload: string): {
   dailyEligibilityEnabled: boolean;
   globalDailyLimitCount: number;
   globalDailyLimitBcp: number;
+  dailyTotalWithdrawalBudgetBcp: number;
+  requireFixedAmountSelection: boolean;
+  fixedWithdrawalAmounts: FixedWithdrawalAmountConfig[];
+  eligibilityRules: WithdrawalEligibilityConfig;
   rules: Record<string, WithdrawalRuleConfig>;
 } {
   const rules: Record<string, WithdrawalRuleConfig> = {};
@@ -4610,6 +4699,17 @@ function parseWithdrawalConfig(rawPayload: string): {
   let dailyEligibilityEnabled = true;
   let globalDailyLimitCount = 1;
   let globalDailyLimitBcp = 0;
+  let dailyTotalWithdrawalBudgetBcp = 0;
+  let requireFixedAmountSelection = false;
+  let fixedWithdrawalAmounts: FixedWithdrawalAmountConfig[] = [];
+  let eligibilityRules: WithdrawalEligibilityConfig = {
+    enabled: false,
+    requiredTaskBcp: 0,
+    requiredDiamondsEarned: 0,
+    periodMode: "DAILY",
+    manualAdminApprovalRequired: true,
+    allowLegacyBalanceOnly: true,
+  };
 
   if (rawPayload) {
     try {
@@ -4619,6 +4719,10 @@ function parseWithdrawalConfig(rawPayload: string): {
         dailyWithdrawalLimitCount?: number;
         globalDailyLimitCount?: number;
         dailyWithdrawalLimitBcp?: number;
+        dailyTotalWithdrawalBudgetBcp?: number;
+        requireFixedAmountSelection?: boolean;
+        fixedWithdrawalAmounts?: Array<Partial<FixedWithdrawalAmountConfig>>;
+        eligibilityRules?: Partial<WithdrawalEligibilityConfig>;
         rules?: Record<string, Partial<WithdrawalRuleConfig>>;
         methods?: Array<Partial<WithdrawalRuleConfig> & { method?: string }>;
       };
@@ -4639,6 +4743,35 @@ function parseWithdrawalConfig(rawPayload: string): {
       }
       if (typeof parsed.dailyWithdrawalLimitBcp === "number" && Number.isFinite(parsed.dailyWithdrawalLimitBcp)) {
         globalDailyLimitBcp = Math.max(0, Math.floor(parsed.dailyWithdrawalLimitBcp));
+      }
+      if (typeof parsed.dailyTotalWithdrawalBudgetBcp === "number" && Number.isFinite(parsed.dailyTotalWithdrawalBudgetBcp)) {
+        dailyTotalWithdrawalBudgetBcp = Math.max(0, Math.floor(parsed.dailyTotalWithdrawalBudgetBcp));
+      }
+      if (typeof parsed.requireFixedAmountSelection === "boolean") {
+        requireFixedAmountSelection = parsed.requireFixedAmountSelection;
+      }
+      if (Array.isArray(parsed.fixedWithdrawalAmounts)) {
+        fixedWithdrawalAmounts = parsed.fixedWithdrawalAmounts
+          .filter((a) => a && Number.isFinite(Number(a.amountBcp)) && Number(a.amountBcp) > 0)
+          .map((a, idx) => ({
+            id: sanitizeKey(String(a.id || `amt_${Math.floor(Number(a.amountBcp))}_${idx}`), 40),
+            amountBcp: Math.floor(Number(a.amountBcp)),
+            enabled: a.enabled !== false,
+            label: String(a.label || `${Math.floor(Number(a.amountBcp))} BCP`).slice(0, 40),
+          }));
+      }
+      if (parsed.eligibilityRules && typeof parsed.eligibilityRules === "object") {
+        const er = parsed.eligibilityRules;
+        const validPeriods: WithdrawalEligibilityPeriod[] = ["DAILY", "LAST_7_DAYS", "LAST_30_DAYS", "LIFETIME"];
+        const pMode = String(er.periodMode ?? "DAILY").trim().toUpperCase() as WithdrawalEligibilityPeriod;
+        eligibilityRules = {
+          enabled: Boolean(er.enabled),
+          requiredTaskBcp: Number.isFinite(Number(er.requiredTaskBcp)) ? Math.max(0, Math.floor(Number(er.requiredTaskBcp))) : 0,
+          requiredDiamondsEarned: Number.isFinite(Number(er.requiredDiamondsEarned)) ? Math.max(0, Math.floor(Number(er.requiredDiamondsEarned))) : 0,
+          periodMode: validPeriods.includes(pMode) ? pMode : "DAILY",
+          manualAdminApprovalRequired: er.manualAdminApprovalRequired !== false,
+          allowLegacyBalanceOnly: Boolean(er.allowLegacyBalanceOnly),
+        };
       }
 
       const mergeRule = (keyRaw: string, src: Partial<WithdrawalRuleConfig>) => {
@@ -4676,7 +4809,17 @@ function parseWithdrawalConfig(rawPayload: string): {
     }
   }
 
-  return { systemStatus, dailyEligibilityEnabled, globalDailyLimitCount, globalDailyLimitBcp, rules };
+  return {
+    systemStatus,
+    dailyEligibilityEnabled,
+    globalDailyLimitCount,
+    globalDailyLimitBcp,
+    dailyTotalWithdrawalBudgetBcp,
+    requireFixedAmountSelection,
+    fixedWithdrawalAmounts,
+    eligibilityRules,
+    rules,
+  };
 }
 
 async function handleAdMobSsvCallback(url: URL, env: Env): Promise<Response> {
@@ -5019,8 +5162,18 @@ async function handleTaskRewardClaim(
       message: "Task reward already claimed.",
     });
   }
-  if (subStatus !== "APPROVED") {
-    return jsonResponse({ success: false, message: "Only APPROVED tasks can be claimed." }, 409);
+  const taskIdForClaim = readStringField(subDoc, "taskId", "");
+  const parentTaskDoc = taskIdForClaim
+    ? await getFirestoreDoc(env, accessToken, `tasks/${taskIdForClaim}`)
+    : null;
+  const taskEligibility = evaluateTaskEligibilityForClaim({
+    submissionStatus: subStatus,
+    parentTaskExists: Boolean(parentTaskDoc),
+    parentTaskModerationStatus: parentTaskDoc ? readStringField(parentTaskDoc, "moderationStatus", "") : "",
+    parentTaskPaidWithDiamonds: parentTaskDoc ? readBoolField(parentTaskDoc, "paidWithDiamonds", false) : false,
+  });
+  if (!taskEligibility.ok) {
+    return jsonResponse({ success: false, message: taskEligibility.message }, taskEligibility.status);
   }
 
   // Resolve the server-verified AdMob SSV record (never trust a client-generated claimId alone).
@@ -5205,6 +5358,8 @@ async function handleTaskRewardClaim(
             referenceId: { stringValue: submissionId },
             idempotencyKey: { stringValue: txIdemKey },
             balanceAfter: { integerValue: String(nextTotal) },
+            ssvVerified: { booleanValue: true },
+            verificationMode: { stringValue: "SSV" },
             createdAt: { timestampValue: nowIso },
             updatedAt: { timestampValue: nowIso },
           },
@@ -5222,6 +5377,77 @@ async function handleTaskRewardClaim(
             updatedAt: { timestampValue: nowIso },
           },
         },
+      });
+    }
+  }
+
+  // Settle creator's locked marketplace budget & increment completedParticipants atomically.
+  // For non-marketplace tasks, verify the parent task updateTime unchanged so concurrent Admin rejection blocks claiming.
+  if (taskIdForClaim && parentTaskDoc) {
+    const taskDoc = parentTaskDoc;
+    if (readBoolField(taskDoc, "paidWithDiamonds", false)) {
+      const creatorUid = readStringField(taskDoc, "createdByUserId", "");
+      const reqPart = Math.max(1, readIntField(taskDoc, "requiredParticipants", 1));
+      const curDone = Math.max(0, readIntField(taskDoc, "completedParticipants", 0));
+      const nextDone = curDone + 1;
+      const locked = Math.max(0, readIntField(taskDoc, "diamondBudgetLocked", 0));
+      const settled = Math.max(0, readIntField(taskDoc, "diamondBudgetSettled", 0));
+      const refunded = Math.max(0, readIntField(taskDoc, "diamondBudgetRefunded", 0));
+      const costPer = Math.max(0, readIntField(taskDoc, "diamondCostPerParticipant", 0));
+      const settleAmt = Math.min(costPer, Math.max(0, locked - settled - refunded));
+      const stillOpen = nextDone < reqPart;
+      writes.push({
+        currentDocument: { updateTime: readUpdateTime(taskDoc) },
+        updateMask: { fieldPaths: ["completedParticipants", "diamondBudgetSettled", "active", "updatedAt"] },
+        update: {
+          name: `${prefix}/tasks/${taskIdForClaim}`,
+          fields: {
+            completedParticipants: { integerValue: String(nextDone) },
+            diamondBudgetSettled: { integerValue: String(settled + settleAmt) },
+            active: { booleanValue: readBoolField(taskDoc, "active", false) && stillOpen },
+            updatedAt: { timestampValue: nowIso },
+          },
+        },
+      });
+      if (creatorUid && settleAmt > 0) {
+        const creatorDiaDoc = await getFirestoreDoc(env, accessToken, `diamond_wallets/${creatorUid}`);
+        if (creatorDiaDoc) {
+          const prevLocked = Math.max(0, readIntField(creatorDiaDoc, "lockedBalance", 0));
+          writes.push({
+            currentDocument: { updateTime: readUpdateTime(creatorDiaDoc) },
+            updateMask: { fieldPaths: ["lockedBalance", "updatedAt"] },
+            update: {
+              name: `${prefix}/diamond_wallets/${creatorUid}`,
+              fields: {
+                lockedBalance: { integerValue: String(Math.max(0, prevLocked - settleAmt)) },
+                updatedAt: { timestampValue: nowIso },
+              },
+            },
+          });
+        }
+        writes.push({
+          currentDocument: { exists: false },
+          update: {
+            name: `${prefix}/diamond_ledger/${sanitizeKey(`dia_stl_${submissionId}`, 120)}`,
+            fields: {
+              transactionId: { stringValue: sanitizeKey(`dia_stl_${submissionId}`, 120) },
+              userId: { stringValue: creatorUid },
+              type: { stringValue: "DEBIT" },
+              amount: { integerValue: String(settleAmt) },
+              source: { stringValue: "TASK_BUDGET_SETTLED" },
+              referenceId: { stringValue: submissionId },
+              description: { stringValue: `Participant claim settled for task: ${taskTitle}`.slice(0, 240) },
+              status: { stringValue: "COMPLETED" },
+              balanceAfter: { integerValue: String(readIntField(creatorDiaDoc, "balance", 0)) },
+              createdAt: { timestampValue: nowIso },
+            },
+          },
+        });
+      }
+    } else {
+      writes.push({
+        currentDocument: { updateTime: readUpdateTime(taskDoc) },
+        verify: `${prefix}/tasks/${taskIdForClaim}`,
       });
     }
   }
@@ -5341,11 +5567,24 @@ async function handleWithdrawalRequest(
   }
 
   const rule = cfg.rules[rawMethod];
+  const fixedCheck = validateFixedWithdrawalAmountSelection(
+    amountBcp,
+    cfg.fixedWithdrawalAmounts,
+    cfg.requireFixedAmountSelection
+  );
+  if (!fixedCheck.ok) {
+    return jsonResponse({ success: false, message: fixedCheck.message }, fixedCheck.status);
+  }
   const calc = calculateWithdrawalBreakdown(amountBcp, rule);
   if (!calc.ok) {
     return jsonResponse({ success: false, message: calc.message }, 400);
   }
   const breakdown = calc.breakdown;
+
+  const payoutGate = await checkWithdrawalPayoutGate(env, accessToken, user.uid, cfg, dateKey, amountBcp, nowMs);
+  if (!payoutGate.ok) {
+    return jsonResponse({ success: false, message: payoutGate.message, lockReasons: payoutGate.lockReasons }, 403);
+  }
 
   const currentDaily = parseDailyCounterDoc(dailyDoc);
   const quotaResult = evaluateAndIncrementDailyQuota(currentDaily, rawMethod, amountBcp, {
@@ -5370,7 +5609,11 @@ async function handleWithdrawalRequest(
   const newPending = pendingReserved + amountBcp;
   const prefix = docPrefix(env);
 
-  const writes: Array<Record<string, unknown>> = [
+  const writes: Array<Record<string, unknown>> = [];
+  if (payoutGate.platformDailyWrite) {
+    writes.push(payoutGate.platformDailyWrite);
+  }
+  writes.push(
     {
       currentDocument: dailyDoc ? { updateTime: readUpdateTime(dailyDoc) } : { exists: false },
       update: {
@@ -5467,7 +5710,7 @@ async function handleWithdrawalRequest(
         },
       },
     },
-  ];
+  );
 
   const commitRes = await fetch(`https://firestore.googleapis.com/v1/${prefix}:commit`, {
     method: "POST",
@@ -5693,6 +5936,10 @@ async function handleWithdrawalCancel(
         });
       }
     }
+    const platformRestore = await buildPlatformBudgetRestoreWrite(env, accessToken, todayUtcDateKey, amountBcp, nowIso);
+    if (platformRestore) {
+      writes.push(platformRestore);
+    }
   }
 
   const commitRes = await fetch(`https://firestore.googleapis.com/v1/${prefix}:commit`, {
@@ -5838,3 +6085,1177 @@ async function handleAdminNotify(
 
   return jsonResponse({ success: true, message: fcmToken ? "FCM data-only push dispatched" : "Saved in-app notification" });
 }
+
+// =============================================================================
+// BCP Arena Redesign: RBAC, Audit Logs, One-Way Conversion, Marketplace,
+// Champions & Redesigned Withdrawal Eligibility
+// =============================================================================
+
+async function resolveVerifiedAdminRole(
+  env: Env,
+  accessToken: string,
+  user: VerifiedFirebaseUser
+): Promise<{ authorized: boolean; role: string }> {
+  const isBootstrap =
+    user.emailVerified && user.email.toLowerCase() === env.BOOTSTRAP_ADMIN_EMAIL.toLowerCase();
+  if (isBootstrap) {
+    return { authorized: true, role: "SUPER_ADMIN" };
+  }
+  const adminDoc = await getFirestoreDoc(env, accessToken, `admins/${user.uid}`);
+  if (!adminDoc || !readBoolField(adminDoc, "active", false)) {
+    return { authorized: false, role: "NONE" };
+  }
+  const role = readStringField(adminDoc, "role", "MODERATOR").toUpperCase();
+  return { authorized: true, role };
+}
+
+async function requireAdminPermission(
+  env: Env,
+  accessToken: string,
+  user: VerifiedFirebaseUser,
+  area: AdminPermissionArea
+): Promise<{ ok: true; role: string } | { ok: false; response: Response }> {
+  const resolved = await resolveVerifiedAdminRole(env, accessToken, user);
+  if (!resolved.authorized || !canAdminRolePerform(resolved.role, area)) {
+    return {
+      ok: false,
+      response: jsonResponse(
+        { success: false, message: `Admin role (${resolved.role}) does not have permission for ${area}.` },
+        403
+      ),
+    };
+  }
+  return { ok: true, role: resolved.role };
+}
+
+async function writeAdminAuditLog(
+  env: Env,
+  accessToken: string,
+  actor: VerifiedFirebaseUser,
+  actorRole: string,
+  action: string,
+  targetType: string,
+  targetId: string,
+  reason: string
+): Promise<void> {
+  const prefix = docPrefix(env);
+  const nowIso = new Date().toISOString();
+  const logId = sanitizeKey(`aud_${Date.now()}_${actor.uid.slice(0, 8)}_${Math.random().toString(36).slice(2, 7)}`, 120);
+  await fetch(`https://firestore.googleapis.com/v1/${prefix}:commit`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      writes: [
+        {
+          currentDocument: { exists: false },
+          update: {
+            name: `${prefix}/audit_logs/${logId}`,
+            fields: {
+              actorUid: { stringValue: actor.uid },
+              actorEmail: { stringValue: actor.email },
+              actorRole: { stringValue: actorRole },
+              action: { stringValue: String(action).slice(0, 80) },
+              targetType: { stringValue: String(targetType).slice(0, 60) },
+              targetId: { stringValue: String(targetId).slice(0, 120) },
+              reason: { stringValue: String(reason).slice(0, 500) },
+              createdAt: { timestampValue: nowIso },
+            },
+          },
+        },
+      ],
+    }),
+  }).catch(() => {});
+}
+
+async function queryUserDocsSince(
+  env: Env,
+  accessToken: string,
+  collectionId: string,
+  userId: string,
+  extraFieldFilter?: { fieldPath: string; value: string }
+): Promise<Record<string, unknown>[]> {
+  const prefix = docPrefix(env);
+  const filters: Array<Record<string, unknown>> = [
+    {
+      fieldFilter: {
+        field: { fieldPath: "userId" },
+        op: "EQUAL",
+        value: { stringValue: userId },
+      },
+    },
+  ];
+  if (extraFieldFilter) {
+    filters.push({
+      fieldFilter: {
+        field: { fieldPath: extraFieldFilter.fieldPath },
+        op: "EQUAL",
+        value: { stringValue: extraFieldFilter.value },
+      },
+    });
+  }
+  const where = filters.length === 1 ? filters[0] : { compositeFilter: { op: "AND", filters } };
+  const res = await fetch(`https://firestore.googleapis.com/v1/${prefix}:runQuery`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      structuredQuery: {
+        from: [{ collectionId }],
+        where,
+        limit: 500,
+      },
+    }),
+  });
+  if (!res.ok) {
+    const errText = await res.text().catch(() => "");
+    throw buildFirestoreQueryFailureError(collectionId, res.status, errText);
+  }
+  const rows = (await res.json()) as Array<{ document?: Record<string, unknown> }>;
+  return rows.map((r) => r.document).filter((d): d is Record<string, unknown> => Boolean(d));
+}
+
+async function listTopLevelDocs(
+  env: Env,
+  accessToken: string,
+  collectionId: string,
+  limit = 100
+): Promise<Record<string, unknown>[]> {
+  const prefix = docPrefix(env);
+  const res = await fetch(`https://firestore.googleapis.com/v1/${prefix}:runQuery`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      structuredQuery: {
+        from: [{ collectionId }],
+        limit,
+      },
+    }),
+  });
+  if (!res.ok) {
+    const errText = await res.text().catch(() => "");
+    throw buildFirestoreQueryFailureError(collectionId, res.status, errText);
+  }
+  const rows = (await res.json()) as Array<{ document?: Record<string, unknown> }>;
+  return rows.map((r) => r.document).filter((d): d is Record<string, unknown> => Boolean(d));
+}
+
+async function computeUserEligibilityMetrics(
+  env: Env,
+  accessToken: string,
+  userId: string,
+  windowStartMs: number
+): Promise<{ taskBcpEarned: number; diamondsEarned: number }> {
+  const [taskTxs, diaEntries] = await Promise.all([
+    queryUserDocsSince(env, accessToken, "transactions", userId, { fieldPath: "source", value: "TASK_REWARD" }),
+    queryUserDocsSince(env, accessToken, "diamond_ledger", userId, { fieldPath: "type", value: "CREDIT" }),
+  ]);
+
+  let taskBcpEarned = 0;
+  for (const doc of taskTxs) {
+    const eligible = isEligibleVerifiedTaskRewardTx({
+      status: readStringField(doc, "status", "COMPLETED"),
+      withdrawableEligible: readBoolField(doc, "withdrawableEligible", false),
+      currencyBucket: readStringField(doc, "currencyBucket", "BCP"),
+      ssvVerified: readBoolField(doc, "ssvVerified", false),
+      verificationMode: readStringField(doc, "verificationMode", ""),
+    });
+    if (!eligible) continue;
+    const createdStr = readTimestampString(doc, "createdAt");
+    const createdMs = createdStr ? Date.parse(createdStr) : 0;
+    if (windowStartMs > 0 && (!createdMs || createdMs < windowStartMs)) continue;
+    taskBcpEarned += Math.max(0, readIntField(doc, "amount", 0));
+  }
+
+  let diamondsEarned = 0;
+  for (const doc of diaEntries) {
+    const source = readStringField(doc, "source", "").toUpperCase();
+    if (source.includes("REFUND") || source === "BCP_TO_DIAMOND_CONVERSION") continue;
+    const createdStr = readTimestampString(doc, "createdAt");
+    const createdMs = createdStr ? Date.parse(createdStr) : 0;
+    if (windowStartMs > 0 && (!createdMs || createdMs < windowStartMs)) continue;
+    diamondsEarned += Math.max(0, readIntField(doc, "amount", 0));
+  }
+
+  return { taskBcpEarned, diamondsEarned };
+}
+
+function parseChampionDoc(doc: Record<string, unknown>): ChampionDefinition {
+  const name = typeof doc.name === "string" ? doc.name : "";
+  const id = name.split("/").pop() ?? readStringField(doc, "id", "");
+  const freqRaw = readStringField(doc, "claimFrequency", "ONCE").toUpperCase();
+  const claimFrequency: ChampionClaimFrequency =
+    freqRaw === "DAILY" ? "DAILY" : freqRaw === "MONTHLY" ? "MONTHLY" : "ONCE";
+  const startStr = readTimestampString(doc, "startAt");
+  const endStr = readTimestampString(doc, "endAt");
+  return {
+    id,
+    name: readStringField(doc, "name", "Champion"),
+    description: readStringField(doc, "description", ""),
+    imageUrl: readStringField(doc, "imageUrl", ""),
+    requiredTaskBcp: Math.max(0, readIntField(doc, "requiredTaskBcp", 0)),
+    requiredDiamonds: Math.max(0, readIntField(doc, "requiredDiamonds", 0)),
+    bonusBcp: Math.max(0, readIntField(doc, "bonusBcp", 0)),
+    startAtMillis: readIntField(doc, "startAtMillis", 0) || (startStr ? Date.parse(startStr) : 0),
+    endAtMillis: readIntField(doc, "endAtMillis", 0) || (endStr ? Date.parse(endStr) : 0),
+    active: readBoolField(doc, "active", false),
+    claimFrequency,
+    eligibilityRuleNote: readStringField(doc, "eligibilityRuleNote", ""),
+  };
+}
+
+async function handleConvertBcpToDiamond(
+  request: Request,
+  env: Env,
+  accessToken: string,
+  user: VerifiedFirebaseUser
+): Promise<Response> {
+  const body = (await request.json().catch(() => ({}))) as {
+    amountBcp?: number;
+    direction?: string;
+    idempotencyKey?: string;
+  };
+  if (body.direction && String(body.direction).trim().toUpperCase() !== "BCP_TO_DIAMOND") {
+    return jsonResponse(
+      { success: false, message: "Only BCP to Diamonds conversion is permitted. Diamonds can never convert into BCP." },
+      403
+    );
+  }
+  const safeKey = sanitizeKey(body.idempotencyKey ?? "", 64);
+  if (!safeKey || safeKey.length < 6) {
+    return jsonResponse({ success: false, message: "A valid idempotencyKey is required." }, 400);
+  }
+  const config = await readDiamondConfig(env, accessToken);
+  const conv = calculateBcpToDiamondConversion(Number(body.amountBcp), config);
+  if (!conv.ok) {
+    return jsonResponse({ success: false, message: conv.message }, conv.status);
+  }
+
+  const txDocId = `tx_conv_${user.uid.slice(0, 12)}_${safeKey}`;
+  const diaLedgerId = `dia_conv_${user.uid.slice(0, 12)}_${safeKey}`;
+  const [existingTx, walletDoc, diaDoc] = await Promise.all([
+    getFirestoreDoc(env, accessToken, `transactions/${txDocId}`),
+    getFirestoreDoc(env, accessToken, `wallets/${user.uid}`),
+    getFirestoreDoc(env, accessToken, `diamond_wallets/${user.uid}`),
+  ]);
+  if (existingTx) {
+    return jsonResponse({
+      success: true,
+      alreadyProcessed: true,
+      amountBcpDebited: conv.amountBcp,
+      diamondsCredited: conv.diamondsCredited,
+      newBcpBalance: readIntField(walletDoc, "totalBalance", 0),
+      newDiamondBalance: readIntField(diaDoc, "balance", 0),
+      message: "Conversion already processed.",
+    });
+  }
+
+  const prevElig = readIntField(walletDoc, "eligibleBalance", 0);
+  const prevNonCash = readIntField(walletDoc, "nonCashableBalance", 0);
+  const debit = allocateBcpDebit(prevElig, prevNonCash, conv.amountBcp);
+  if (!debit.ok) {
+    return jsonResponse({ success: false, message: debit.message }, debit.status);
+  }
+  const credit = allocateDiamondCredit(
+    {
+      balance: readIntField(diaDoc, "balance", 0),
+      lockedBalance: readIntField(diaDoc, "lockedBalance", 0),
+      totalEarned: readIntField(diaDoc, "totalEarned", 0),
+      totalSpent: readIntField(diaDoc, "totalSpent", 0),
+      totalRefunded: readIntField(diaDoc, "totalRefunded", 0),
+    },
+    conv.diamondsCredited
+  );
+  if (!credit.ok) {
+    return jsonResponse({ success: false, message: credit.message }, credit.status);
+  }
+
+  const nowIso = new Date().toISOString();
+  const prefix = docPrefix(env);
+  const writes: Array<Record<string, unknown>> = [
+    {
+      currentDocument: walletDoc ? { updateTime: readUpdateTime(walletDoc) } : { exists: false },
+      update: {
+        name: `${prefix}/wallets/${user.uid}`,
+        fields: {
+          userId: { stringValue: user.uid },
+          totalBalance: { integerValue: String(debit.allocation.newTotal) },
+          eligibleBalance: { integerValue: String(debit.allocation.newEligible) },
+          nonCashableBalance: { integerValue: String(debit.allocation.newNonCashable) },
+          gamePointsBalance: { integerValue: String(readIntField(walletDoc, "gamePointsBalance", 0)) },
+          pendingReserved: { integerValue: String(readIntField(walletDoc, "pendingReserved", 0)) },
+          lifetimeEarned: { integerValue: String(readIntField(walletDoc, "lifetimeEarned", 0)) },
+          lifetimeWithdrawn: { integerValue: String(readIntField(walletDoc, "lifetimeWithdrawn", 0)) },
+          updatedAt: { timestampValue: nowIso },
+        },
+      },
+    },
+    {
+      currentDocument: diaDoc ? { updateTime: readUpdateTime(diaDoc) } : { exists: false },
+      update: {
+        name: `${prefix}/diamond_wallets/${user.uid}`,
+        fields: {
+          userId: { stringValue: user.uid },
+          balance: { integerValue: String(credit.next.balance) },
+          lockedBalance: { integerValue: String(readIntField(diaDoc, "lockedBalance", 0)) },
+          totalEarned: { integerValue: String(credit.next.totalEarned) },
+          totalSpent: { integerValue: String(credit.next.totalSpent) },
+          totalRefunded: { integerValue: String(credit.next.totalRefunded) },
+          updatedAt: { timestampValue: nowIso },
+        },
+      },
+    },
+    {
+      currentDocument: { exists: false },
+      update: {
+        name: `${prefix}/transactions/${txDocId}`,
+        fields: {
+          userId: { stringValue: user.uid },
+          type: { stringValue: "DEBIT" },
+          source: { stringValue: "BCP_TO_DIAMOND_CONVERSION" },
+          amount: { integerValue: String(conv.amountBcp) },
+          withdrawableEligible: { booleanValue: false },
+          currencyBucket: { stringValue: "BCP" },
+          status: { stringValue: "COMPLETED" },
+          description: { stringValue: `Converted ${conv.amountBcp} BCP to ${conv.diamondsCredited} Diamonds (rate: ${conv.rate})` },
+          referenceId: { stringValue: diaLedgerId },
+          idempotencyKey: { stringValue: safeKey },
+          balanceAfter: { integerValue: String(debit.allocation.newTotal) },
+          createdAt: { timestampValue: nowIso },
+          updatedAt: { timestampValue: nowIso },
+        },
+      },
+    },
+    {
+      currentDocument: { exists: false },
+      update: {
+        name: `${prefix}/diamond_ledger/${diaLedgerId}`,
+        fields: {
+          transactionId: { stringValue: diaLedgerId },
+          userId: { stringValue: user.uid },
+          type: { stringValue: "CREDIT" },
+          amount: { integerValue: String(conv.diamondsCredited) },
+          source: { stringValue: "BCP_TO_DIAMOND_CONVERSION" },
+          referenceId: { stringValue: txDocId },
+          description: { stringValue: `Converted from ${conv.amountBcp} BCP (non-withdrawable)` },
+          status: { stringValue: "COMPLETED" },
+          balanceAfter: { integerValue: String(credit.next.balance) },
+          createdAt: { timestampValue: nowIso },
+        },
+      },
+    },
+  ];
+
+  const commitRes = await fetch(`https://firestore.googleapis.com/v1/${prefix}:commit`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ writes }),
+  });
+  if (!commitRes.ok) {
+    const status = commitRes.status === 409 ? 409 : 500;
+    return jsonResponse({ success: false, message: "Conversion conflict or commit failure. Please retry." }, status);
+  }
+  return jsonResponse({
+    success: true,
+    amountBcpDebited: conv.amountBcp,
+    diamondsCredited: conv.diamondsCredited,
+    rate: conv.rate,
+    newBcpBalance: debit.allocation.newTotal,
+    newDiamondBalance: credit.next.balance,
+    message: `Converted ${conv.amountBcp} BCP into ${conv.diamondsCredited} Diamonds.`,
+  });
+}
+
+async function handleAdminTaskModerate(
+  request: Request,
+  env: Env,
+  accessToken: string,
+  user: VerifiedFirebaseUser
+): Promise<Response> {
+  const body = (await request.json().catch(() => ({}))) as {
+    taskId?: string;
+    action?: string;
+    rejectionReason?: string;
+  };
+  const taskId = sanitizeKey(body.taskId ?? "", 120);
+  const action = String(body.action ?? "").trim().toUpperCase();
+  const reason = String(body.rejectionReason ?? "").trim().slice(0, 400);
+  if (!taskId || (action !== "APPROVE" && action !== "REJECT")) {
+    return jsonResponse({ success: false, message: "taskId and action (APPROVE or REJECT) are required." }, 400);
+  }
+
+  const taskDoc = await getFirestoreDoc(env, accessToken, `tasks/${taskId}`);
+  if (!taskDoc) {
+    return jsonResponse({ success: false, message: "Task not found." }, 404);
+  }
+  const isYt = readBoolField(taskDoc, "isYoutubeTask", false);
+  const perm = await requireAdminPermission(env, accessToken, user, isYt ? "YOUTUBE" : "TASKS");
+  if (!perm.ok) return perm.response;
+
+  const prefix = docPrefix(env);
+  const nowIso = new Date().toISOString();
+  const creatorUid = readStringField(taskDoc, "createdByUserId", "");
+  const taskTitle = readStringField(taskDoc, "title", "Task");
+
+  const writes: Array<Record<string, unknown>> = [];
+  let refundedDiamonds = 0;
+
+  if (action === "APPROVE") {
+    writes.push({
+      currentDocument: { updateTime: readUpdateTime(taskDoc) },
+      updateMask: { fieldPaths: ["active", "moderationStatus", "rejectionReason", "updatedAt"] },
+      update: {
+        name: `${prefix}/tasks/${taskId}`,
+        fields: {
+          active: { booleanValue: true },
+          moderationStatus: { stringValue: "APPROVED" },
+          rejectionReason: { stringValue: "" },
+          updatedAt: { timestampValue: nowIso },
+        },
+      },
+    });
+  } else {
+    const unused = calculateUnusedTaskBudget({
+      diamondBudgetLocked: readIntField(taskDoc, "diamondBudgetLocked", 0),
+      diamondBudgetSettled: readIntField(taskDoc, "diamondBudgetSettled", 0),
+      diamondBudgetRefunded: readIntField(taskDoc, "diamondBudgetRefunded", 0),
+    });
+    const prevRefunded = readIntField(taskDoc, "diamondBudgetRefunded", 0);
+    writes.push({
+      currentDocument: { updateTime: readUpdateTime(taskDoc) },
+      updateMask: { fieldPaths: ["active", "moderationStatus", "rejectionReason", "diamondBudgetRefunded", "updatedAt"] },
+      update: {
+        name: `${prefix}/tasks/${taskId}`,
+        fields: {
+          active: { booleanValue: false },
+          moderationStatus: { stringValue: "REJECTED" },
+          rejectionReason: { stringValue: reason || "Rejected during Admin compliance review." },
+          diamondBudgetRefunded: { integerValue: String(prevRefunded + unused) },
+          updatedAt: { timestampValue: nowIso },
+        },
+      },
+    });
+    if (creatorUid && unused > 0) {
+      const creatorDia = await getFirestoreDoc(env, accessToken, `diamond_wallets/${creatorUid}`);
+      const refund = allocateDiamondRefund(
+        {
+          balance: readIntField(creatorDia, "balance", 0),
+          totalEarned: readIntField(creatorDia, "totalEarned", 0),
+          totalSpent: readIntField(creatorDia, "totalSpent", 0),
+          totalRefunded: readIntField(creatorDia, "totalRefunded", 0),
+        },
+        unused
+      );
+      if (refund.ok) {
+        refundedDiamonds = refund.refunded;
+        const prevLocked = Math.max(0, readIntField(creatorDia, "lockedBalance", 0));
+        writes.push(
+          {
+            currentDocument: creatorDia ? { updateTime: readUpdateTime(creatorDia) } : { exists: false },
+            update: {
+              name: `${prefix}/diamond_wallets/${creatorUid}`,
+              fields: {
+                userId: { stringValue: creatorUid },
+                balance: { integerValue: String(refund.next.balance) },
+                lockedBalance: { integerValue: String(Math.max(0, prevLocked - unused)) },
+                totalEarned: { integerValue: String(refund.next.totalEarned) },
+                totalSpent: { integerValue: String(refund.next.totalSpent) },
+                totalRefunded: { integerValue: String(refund.next.totalRefunded) },
+                updatedAt: { timestampValue: nowIso },
+              },
+            },
+          },
+          {
+            currentDocument: { exists: false },
+            update: {
+              name: `${prefix}/diamond_ledger/${sanitizeKey(`dia_rj_${taskId}`, 120)}`,
+              fields: {
+                transactionId: { stringValue: sanitizeKey(`dia_rj_${taskId}`, 120) },
+                userId: { stringValue: creatorUid },
+                type: { stringValue: "CREDIT" },
+                amount: { integerValue: String(unused) },
+                source: { stringValue: "TASK_BUDGET_REFUND" },
+                referenceId: { stringValue: taskId },
+                description: { stringValue: `Unused budget refunded after task rejection: ${taskTitle}`.slice(0, 240) },
+                status: { stringValue: "COMPLETED" },
+                balanceAfter: { integerValue: String(refund.next.balance) },
+                createdAt: { timestampValue: nowIso },
+              },
+            },
+          }
+        );
+      }
+    }
+  }
+
+  const commitRes = await fetch(`https://firestore.googleapis.com/v1/${prefix}:commit`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ writes }),
+  });
+  if (!commitRes.ok) {
+    return jsonResponse({ success: false, message: `Moderation commit failed (${commitRes.status}).` }, 500);
+  }
+  await writeAdminAuditLog(env, accessToken, user, perm.role, `TASK_${action}`, "TASK", taskId, reason || taskTitle);
+  return jsonResponse({
+    success: true,
+    taskId,
+    action,
+    refundedDiamonds,
+    message: action === "APPROVE" ? "Task approved and published live." : `Task rejected. ${refundedDiamonds} unused Diamonds refunded.`,
+  });
+}
+
+async function handleAdminTaskClose(
+  request: Request,
+  env: Env,
+  accessToken: string,
+  user: VerifiedFirebaseUser
+): Promise<Response> {
+  const body = (await request.json().catch(() => ({}))) as { taskId?: string; reason?: string };
+  const taskId = sanitizeKey(body.taskId ?? "", 120);
+  if (!taskId) {
+    return jsonResponse({ success: false, message: "taskId is required." }, 400);
+  }
+  const taskDoc = await getFirestoreDoc(env, accessToken, `tasks/${taskId}`);
+  if (!taskDoc) {
+    return jsonResponse({ success: false, message: "Task not found." }, 404);
+  }
+  const isYt = readBoolField(taskDoc, "isYoutubeTask", false);
+  const perm = await requireAdminPermission(env, accessToken, user, isYt ? "YOUTUBE" : "TASKS");
+  if (!perm.ok) return perm.response;
+
+  const unused = calculateUnusedTaskBudget({
+    diamondBudgetLocked: readIntField(taskDoc, "diamondBudgetLocked", 0),
+    diamondBudgetSettled: readIntField(taskDoc, "diamondBudgetSettled", 0),
+    diamondBudgetRefunded: readIntField(taskDoc, "diamondBudgetRefunded", 0),
+  });
+  const prevRefunded = readIntField(taskDoc, "diamondBudgetRefunded", 0);
+  const creatorUid = readStringField(taskDoc, "createdByUserId", "");
+  const taskTitle = readStringField(taskDoc, "title", "Task");
+  const prefix = docPrefix(env);
+  const nowIso = new Date().toISOString();
+  const writes: Array<Record<string, unknown>> = [
+    {
+      currentDocument: { updateTime: readUpdateTime(taskDoc) },
+      updateMask: { fieldPaths: ["active", "moderationStatus", "diamondBudgetRefunded", "updatedAt"] },
+      update: {
+        name: `${prefix}/tasks/${taskId}`,
+        fields: {
+          active: { booleanValue: false },
+          moderationStatus: { stringValue: "CLOSED" },
+          diamondBudgetRefunded: { integerValue: String(prevRefunded + unused) },
+          updatedAt: { timestampValue: nowIso },
+        },
+      },
+    },
+  ];
+  let refundedDiamonds = 0;
+  if (creatorUid && unused > 0) {
+    const creatorDia = await getFirestoreDoc(env, accessToken, `diamond_wallets/${creatorUid}`);
+    const refund = allocateDiamondRefund(
+      {
+        balance: readIntField(creatorDia, "balance", 0),
+        totalEarned: readIntField(creatorDia, "totalEarned", 0),
+        totalSpent: readIntField(creatorDia, "totalSpent", 0),
+        totalRefunded: readIntField(creatorDia, "totalRefunded", 0),
+      },
+      unused
+    );
+    if (refund.ok) {
+      refundedDiamonds = refund.refunded;
+      const prevLocked = Math.max(0, readIntField(creatorDia, "lockedBalance", 0));
+      writes.push(
+        {
+          currentDocument: creatorDia ? { updateTime: readUpdateTime(creatorDia) } : { exists: false },
+          update: {
+            name: `${prefix}/diamond_wallets/${creatorUid}`,
+            fields: {
+              userId: { stringValue: creatorUid },
+              balance: { integerValue: String(refund.next.balance) },
+              lockedBalance: { integerValue: String(Math.max(0, prevLocked - unused)) },
+              totalEarned: { integerValue: String(refund.next.totalEarned) },
+              totalSpent: { integerValue: String(refund.next.totalSpent) },
+              totalRefunded: { integerValue: String(refund.next.totalRefunded) },
+              updatedAt: { timestampValue: nowIso },
+            },
+          },
+        },
+        {
+          currentDocument: { exists: false },
+          update: {
+            name: `${prefix}/diamond_ledger/${sanitizeKey(`dia_cl_${taskId}`, 120)}`,
+            fields: {
+              transactionId: { stringValue: sanitizeKey(`dia_cl_${taskId}`, 120) },
+              userId: { stringValue: creatorUid },
+              type: { stringValue: "CREDIT" },
+              amount: { integerValue: String(unused) },
+              source: { stringValue: "TASK_BUDGET_REFUND" },
+              referenceId: { stringValue: taskId },
+              description: { stringValue: `Unused budget refunded on task close: ${taskTitle}`.slice(0, 240) },
+              status: { stringValue: "COMPLETED" },
+              balanceAfter: { integerValue: String(refund.next.balance) },
+              createdAt: { timestampValue: nowIso },
+            },
+          },
+        }
+      );
+    }
+  }
+  const commitRes = await fetch(`https://firestore.googleapis.com/v1/${prefix}:commit`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ writes }),
+  });
+  if (!commitRes.ok) {
+    return jsonResponse({ success: false, message: `Task close failed (${commitRes.status}).` }, 500);
+  }
+  await writeAdminAuditLog(env, accessToken, user, perm.role, "TASK_CLOSED", "TASK", taskId, body.reason || `Refunded ${refundedDiamonds} unused Diamonds`);
+  return jsonResponse({
+    success: true,
+    taskId,
+    refundedDiamonds,
+    message: `Task closed. ${refundedDiamonds} unused Diamonds returned to creator.`,
+  });
+}
+
+async function handleChampionsProgress(
+  env: Env,
+  accessToken: string,
+  user: VerifiedFirebaseUser
+): Promise<Response> {
+  const nowMs = Date.now();
+  const [championDocs, diaDoc, claimsDocs, metrics] = await Promise.all([
+    listTopLevelDocs(env, accessToken, "champions", 100),
+    getFirestoreDoc(env, accessToken, `diamond_wallets/${user.uid}`),
+    queryUserDocsSince(env, accessToken, "champion_claims", user.uid),
+    computeUserEligibilityMetrics(env, accessToken, user.uid, 0),
+  ]);
+  const heldDiamonds = readIntField(diaDoc, "balance", 0);
+  const claimIds = new Set(
+    claimsDocs.map((d) => (typeof d.name === "string" ? d.name.split("/").pop() ?? "" : ""))
+  );
+
+  const activeChampions = filterActiveChampionsForUser(championDocs.map((doc) => parseChampionDoc(doc)));
+  const items = activeChampions.map((c) => {
+    const periodKey = computeChampionPeriodKey(c.claimFrequency, nowMs);
+    const claimId = buildChampionClaimId(c.id, user.uid, periodKey);
+    const legacyClaimId = buildLegacyChampionClaimId(c.id, user.uid, periodKey);
+    const alreadyClaimed = claimIds.has(claimId) || claimIds.has(legacyClaimId);
+    const evalRes = evaluateChampionEligibility({
+      champion: c,
+      nowMs,
+      eligibleTaskBcpEarned: metrics.taskBcpEarned,
+      heldDiamonds,
+      alreadyClaimedInPeriod: alreadyClaimed,
+    });
+    return {
+      ...c,
+      periodKey,
+      alreadyClaimed,
+      eligible: evalRes.eligible,
+      reasons: evalRes.reasons,
+      eligibleTaskBcpEarned: metrics.taskBcpEarned,
+      heldDiamonds,
+    };
+  });
+
+  return jsonResponse({
+    success: true,
+    serverTimeMillis: nowMs,
+    eligibleTaskBcpEarned: metrics.taskBcpEarned,
+    heldDiamonds,
+    champions: items,
+  });
+}
+
+async function handleChampionClaim(
+  request: Request,
+  env: Env,
+  accessToken: string,
+  user: VerifiedFirebaseUser
+): Promise<Response> {
+  const body = (await request.json().catch(() => ({}))) as { championId?: string };
+  const championId = sanitizeKey(body.championId ?? "", 80);
+  if (!championId) {
+    return jsonResponse({ success: false, message: "championId is required." }, 400);
+  }
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+
+  const [champDoc, walletDoc, diaDoc, metrics] = await Promise.all([
+    getFirestoreDoc(env, accessToken, `champions/${championId}`),
+    getFirestoreDoc(env, accessToken, `wallets/${user.uid}`),
+    getFirestoreDoc(env, accessToken, `diamond_wallets/${user.uid}`),
+    computeUserEligibilityMetrics(env, accessToken, user.uid, 0),
+  ]);
+  if (!champDoc) {
+    return jsonResponse({ success: false, message: "Champion milestone not found." }, 404);
+  }
+  const c = parseChampionDoc(champDoc);
+  if (!c.active) {
+    return jsonResponse(
+      { success: false, message: "This Champion milestone is currently inactive." },
+      403
+    );
+  }
+  const periodKey = computeChampionPeriodKey(c.claimFrequency, nowMs);
+  const claimId = buildChampionClaimId(c.id, user.uid, periodKey);
+  const legacyClaimId = buildLegacyChampionClaimId(c.id, user.uid, periodKey);
+  const [existingClaim, existingLegacyClaim] = await Promise.all([
+    getFirestoreDoc(env, accessToken, `champion_claims/${claimId}`),
+    legacyClaimId !== claimId
+      ? getFirestoreDoc(env, accessToken, `champion_claims/${legacyClaimId}`)
+      : Promise.resolve(null),
+  ]);
+  const alreadyClaimedInPeriod = Boolean(existingClaim || existingLegacyClaim);
+  const heldDiamonds = readIntField(diaDoc, "balance", 0);
+
+  const evalRes = evaluateChampionEligibility({
+    champion: c,
+    nowMs,
+    eligibleTaskBcpEarned: metrics.taskBcpEarned,
+    heldDiamonds,
+    alreadyClaimedInPeriod,
+  });
+  if (!evalRes.eligible) {
+    return jsonResponse(
+      { success: false, message: evalRes.reasons[0] ?? "Not eligible for this Champion bonus.", reasons: evalRes.reasons },
+      alreadyClaimedInPeriod ? 409 : 403
+    );
+  }
+
+  const diaNext = c.requiredDiamonds > 0
+    ? allocateDiamondDebit(
+        {
+          balance: heldDiamonds,
+          totalEarned: readIntField(diaDoc, "totalEarned", 0),
+          totalSpent: readIntField(diaDoc, "totalSpent", 0),
+          totalRefunded: readIntField(diaDoc, "totalRefunded", 0),
+        },
+        c.requiredDiamonds
+      )
+    : {
+        ok: true as const,
+        debited: 0,
+        next: {
+          balance: heldDiamonds,
+          totalEarned: readIntField(diaDoc, "totalEarned", 0),
+          totalSpent: readIntField(diaDoc, "totalSpent", 0),
+          totalRefunded: readIntField(diaDoc, "totalRefunded", 0),
+        },
+      };
+  if (!diaNext.ok) {
+    return jsonResponse({ success: false, message: diaNext.message }, diaNext.status);
+  }
+
+  const prevEligible = readIntField(walletDoc, "eligibleBalance", 0);
+  const prevNonCash = readIntField(walletDoc, "nonCashableBalance", 0);
+  const nextEligible = prevEligible + c.bonusBcp;
+  const nextTotal = nextEligible + prevNonCash;
+  const prefix = docPrefix(env);
+  const txId = `tx_${claimId}`;
+
+  const writes: Array<Record<string, unknown>> = [
+    // Guard against concurrent Admin edits/deactivation/deletion of the Champion definition during claim commit.
+    {
+      currentDocument: { updateTime: readUpdateTime(champDoc) },
+      verify: `${prefix}/champions/${championId}`,
+    },
+    {
+      currentDocument: { exists: false },
+      update: {
+        name: `${prefix}/champion_claims/${claimId}`,
+        fields: {
+          claimId: { stringValue: claimId },
+          championId: { stringValue: c.id },
+          championName: { stringValue: c.name },
+          userId: { stringValue: user.uid },
+          periodKey: { stringValue: periodKey },
+          diamondsSpent: { integerValue: String(c.requiredDiamonds) },
+          bonusBcpCredited: { integerValue: String(c.bonusBcp) },
+          createdAt: { timestampValue: nowIso },
+        },
+      },
+    },
+    {
+      currentDocument: walletDoc ? { updateTime: readUpdateTime(walletDoc) } : { exists: false },
+      update: {
+        name: `${prefix}/wallets/${user.uid}`,
+        fields: {
+          userId: { stringValue: user.uid },
+          totalBalance: { integerValue: String(nextTotal) },
+          eligibleBalance: { integerValue: String(nextEligible) },
+          nonCashableBalance: { integerValue: String(prevNonCash) },
+          gamePointsBalance: { integerValue: String(readIntField(walletDoc, "gamePointsBalance", 0)) },
+          pendingReserved: { integerValue: String(readIntField(walletDoc, "pendingReserved", 0)) },
+          lifetimeEarned: { integerValue: String(readIntField(walletDoc, "lifetimeEarned", 0) + c.bonusBcp) },
+          lifetimeWithdrawn: { integerValue: String(readIntField(walletDoc, "lifetimeWithdrawn", 0)) },
+          updatedAt: { timestampValue: nowIso },
+        },
+      },
+    },
+    {
+      currentDocument: { exists: false },
+      update: {
+        name: `${prefix}/transactions/${txId}`,
+        fields: {
+          userId: { stringValue: user.uid },
+          type: { stringValue: "CREDIT" },
+          source: { stringValue: "CHAMPION_BONUS" },
+          amount: { integerValue: String(c.bonusBcp) },
+          withdrawableEligible: { booleanValue: true },
+          currencyBucket: { stringValue: "BCP" },
+          status: { stringValue: "COMPLETED" },
+          description: { stringValue: `Champion bonus claimed: ${c.name}`.slice(0, 240) },
+          referenceId: { stringValue: claimId },
+          idempotencyKey: { stringValue: claimId },
+          balanceAfter: { integerValue: String(nextTotal) },
+          verificationMode: { stringValue: "SYSTEM" },
+          createdAt: { timestampValue: nowIso },
+          updatedAt: { timestampValue: nowIso },
+        },
+      },
+    },
+  ];
+  if (c.requiredDiamonds > 0) {
+    writes.push(
+      {
+        currentDocument: diaDoc ? { updateTime: readUpdateTime(diaDoc) } : { exists: false },
+        update: {
+          name: `${prefix}/diamond_wallets/${user.uid}`,
+          fields: {
+            userId: { stringValue: user.uid },
+            balance: { integerValue: String(diaNext.next.balance) },
+            lockedBalance: { integerValue: String(readIntField(diaDoc, "lockedBalance", 0)) },
+            totalEarned: { integerValue: String(diaNext.next.totalEarned) },
+            totalSpent: { integerValue: String(diaNext.next.totalSpent) },
+            totalRefunded: { integerValue: String(diaNext.next.totalRefunded) },
+            updatedAt: { timestampValue: nowIso },
+          },
+        },
+      },
+      {
+        currentDocument: { exists: false },
+        update: {
+          name: `${prefix}/diamond_ledger/${sanitizeKey(`dia_${claimId}`, 120)}`,
+          fields: {
+            transactionId: { stringValue: sanitizeKey(`dia_${claimId}`, 120) },
+            userId: { stringValue: user.uid },
+            type: { stringValue: "DEBIT" },
+            amount: { integerValue: String(c.requiredDiamonds) },
+            source: { stringValue: "CHAMPION_BONUS_REDEMPTION" },
+            referenceId: { stringValue: claimId },
+            description: { stringValue: `Redeemed for Champion bonus: ${c.name}`.slice(0, 240) },
+            status: { stringValue: "COMPLETED" },
+            balanceAfter: { integerValue: String(diaNext.next.balance) },
+            createdAt: { timestampValue: nowIso },
+          },
+        },
+      }
+    );
+  }
+
+  const commitRes = await fetch(`https://firestore.googleapis.com/v1/${prefix}:commit`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ writes }),
+  });
+  if (!commitRes.ok) {
+    return jsonResponse({ success: false, message: "Duplicate or concurrent Champion claim blocked." }, 409);
+  }
+  return jsonResponse({
+    success: true,
+    championId: c.id,
+    bonusBcp: c.bonusBcp,
+    diamondsSpent: c.requiredDiamonds,
+    newBcpBalance: nextTotal,
+    newDiamondBalance: diaNext.next.balance,
+    message: `Claimed ${c.bonusBcp} BCP Champion bonus!`,
+  });
+}
+
+async function handleAdminChampionSave(
+  request: Request,
+  env: Env,
+  accessToken: string,
+  user: VerifiedFirebaseUser
+): Promise<Response> {
+  const perm = await requireAdminPermission(env, accessToken, user, "CHAMPIONS");
+  if (!perm.ok) return perm.response;
+  const body = (await request.json().catch(() => ({}))) as Partial<ChampionDefinition>;
+  const id = sanitizeKey(body.id || `champ_${Date.now()}`, 80);
+  const name = String(body.name ?? "").trim().slice(0, 80);
+  if (name.length < 2) {
+    return jsonResponse({ success: false, message: "Champion name is required (min 2 chars)." }, 400);
+  }
+  const bonusBcp = Math.max(1, Math.min(1_000_000, Math.floor(Number(body.bonusBcp ?? 0))));
+  const requiredTaskBcp = Math.max(0, Math.min(10_000_000, Math.floor(Number(body.requiredTaskBcp ?? 0))));
+  const requiredDiamonds = Math.max(0, Math.min(1_000_000, Math.floor(Number(body.requiredDiamonds ?? 0))));
+  const freqRaw = String(body.claimFrequency ?? "ONCE").toUpperCase();
+  const claimFrequency: ChampionClaimFrequency =
+    freqRaw === "DAILY" ? "DAILY" : freqRaw === "MONTHLY" ? "MONTHLY" : "ONCE";
+  const prefix = docPrefix(env);
+  const nowIso = new Date().toISOString();
+  const commitRes = await fetch(`https://firestore.googleapis.com/v1/${prefix}:commit`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      writes: [
+        {
+          update: {
+            name: `${prefix}/champions/${id}`,
+            fields: {
+              id: { stringValue: id },
+              name: { stringValue: name },
+              description: { stringValue: String(body.description ?? "").trim().slice(0, 400) },
+              imageUrl: { stringValue: String(body.imageUrl ?? "").trim().slice(0, 500) },
+              requiredTaskBcp: { integerValue: String(requiredTaskBcp) },
+              requiredDiamonds: { integerValue: String(requiredDiamonds) },
+              bonusBcp: { integerValue: String(bonusBcp) },
+              startAtMillis: { integerValue: String(Math.max(0, Math.floor(Number(body.startAtMillis ?? 0)))) },
+              endAtMillis: { integerValue: String(Math.max(0, Math.floor(Number(body.endAtMillis ?? 0)))) },
+              active: { booleanValue: body.active !== false },
+              claimFrequency: { stringValue: claimFrequency },
+              eligibilityRuleNote: { stringValue: String(body.eligibilityRuleNote ?? "").trim().slice(0, 300) },
+              updatedAt: { timestampValue: nowIso },
+            },
+          },
+        },
+      ],
+    }),
+  });
+  if (!commitRes.ok) {
+    return jsonResponse({ success: false, message: `Failed to save Champion (${commitRes.status}).` }, 500);
+  }
+  await writeAdminAuditLog(env, accessToken, user, perm.role, "CHAMPION_SAVED", "CHAMPION", id, `${name}: +${bonusBcp} BCP`);
+  return jsonResponse({ success: true, id, message: `Champion "${name}" saved.` });
+}
+
+async function handleAdminChampionToggle(
+  request: Request,
+  env: Env,
+  accessToken: string,
+  user: VerifiedFirebaseUser
+): Promise<Response> {
+  const perm = await requireAdminPermission(env, accessToken, user, "CHAMPIONS");
+  if (!perm.ok) return perm.response;
+  const body = (await request.json().catch(() => ({}))) as { id?: string; active?: boolean };
+  const id = sanitizeKey(body.id ?? "", 80);
+  if (!id) return jsonResponse({ success: false, message: "id is required." }, 400);
+  const prefix = docPrefix(env);
+  const nowIso = new Date().toISOString();
+  const commitRes = await fetch(`https://firestore.googleapis.com/v1/${prefix}:commit`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      writes: [
+        {
+          updateMask: { fieldPaths: ["active", "updatedAt"] },
+          update: {
+            name: `${prefix}/champions/${id}`,
+            fields: {
+              active: { booleanValue: Boolean(body.active) },
+              updatedAt: { timestampValue: nowIso },
+            },
+          },
+        },
+      ],
+    }),
+  });
+  if (!commitRes.ok) {
+    return jsonResponse({ success: false, message: "Champion toggle failed." }, 500);
+  }
+  await writeAdminAuditLog(env, accessToken, user, perm.role, "CHAMPION_TOGGLED", "CHAMPION", id, `active=${Boolean(body.active)}`);
+  return jsonResponse({ success: true, id, active: Boolean(body.active) });
+}
+
+async function handleAdminChampionDelete(
+  request: Request,
+  env: Env,
+  accessToken: string,
+  user: VerifiedFirebaseUser
+): Promise<Response> {
+  const perm = await requireAdminPermission(env, accessToken, user, "CHAMPIONS");
+  if (!perm.ok) return perm.response;
+  const body = (await request.json().catch(() => ({}))) as { id?: string };
+  const id = sanitizeKey(body.id ?? "", 80);
+  if (!id) return jsonResponse({ success: false, message: "id is required." }, 400);
+  const prefix = docPrefix(env);
+  await fetch(`https://firestore.googleapis.com/v1/${prefix}/champions/${id}`, {
+    method: "DELETE",
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+  await writeAdminAuditLog(env, accessToken, user, perm.role, "CHAMPION_DELETED", "CHAMPION", id, "Deleted by Admin");
+  return jsonResponse({ success: true, id, message: "Champion deleted." });
+}
+
+async function checkWithdrawalPayoutGate(
+  env: Env,
+  accessToken: string,
+  userId: string,
+  cfg: ReturnType<typeof parseWithdrawalConfig>,
+  dateKey: string,
+  amountBcp: number,
+  nowMs: number
+): Promise<{
+  ok: boolean;
+  message?: string;
+  lockReasons: string[];
+  platformDailyWrite?: Record<string, unknown>;
+}> {
+  const platformPath = `platform_withdrawal_daily/${dateKey}`;
+  const platformDoc = await getFirestoreDoc(env, accessToken, platformPath);
+  const usedBudget = Math.max(0, readIntField(platformDoc, "totalBcp", 0));
+  const dailyBudgetLimit = Math.max(0, cfg.dailyTotalWithdrawalBudgetBcp);
+  const remainingBudget = dailyBudgetLimit > 0 ? Math.max(0, dailyBudgetLimit - usedBudget) : -1;
+
+  const windowStartMs = computeEligibilityWindowStartMs(cfg.eligibilityRules.periodMode, nowMs);
+  const metrics = cfg.eligibilityRules.enabled
+    ? await computeUserEligibilityMetrics(env, accessToken, userId, windowStartMs)
+    : { taskBcpEarned: 0, diamondsEarned: 0 };
+
+  const evalRes = evaluateWithdrawalCriteria({
+    rules: cfg.eligibilityRules,
+    taskBcpEarnedInPeriod: metrics.taskBcpEarned,
+    bonusEarnedInPeriod: metrics.diamondsEarned,
+    platformBudgetRemainingBcp: remainingBudget,
+    requestedAmountBcp: amountBcp,
+  });
+  if (!evalRes.eligible) {
+    return {
+      ok: false,
+      message: evalRes.lockReasons[0] ?? "Withdrawal eligibility criteria not yet met.",
+      lockReasons: evalRes.lockReasons,
+    };
+  }
+  const prefix = docPrefix(env);
+  const nowIso = new Date(nowMs).toISOString();
+  const platformDailyWrite: Record<string, unknown> = {
+    currentDocument: platformDoc ? { updateTime: readUpdateTime(platformDoc) } : { exists: false },
+    update: {
+      name: `${prefix}/${platformPath}`,
+      fields: {
+        dateKey: { stringValue: dateKey },
+        totalBcp: { integerValue: String(usedBudget + amountBcp) },
+        count: { integerValue: String(Math.max(0, readIntField(platformDoc, "count", 0)) + 1) },
+        updatedAt: { timestampValue: nowIso },
+      },
+    },
+  };
+  return { ok: true, lockReasons: [], platformDailyWrite };
+}
+
+async function buildPlatformBudgetRestoreWrite(
+  env: Env,
+  accessToken: string,
+  dateKey: string,
+  amountBcp: number,
+  nowIso: string
+): Promise<Record<string, unknown> | null> {
+  const platformPath = `platform_withdrawal_daily/${dateKey}`;
+  const platformDoc = await getFirestoreDoc(env, accessToken, platformPath);
+  if (!platformDoc) return null;
+  const used = Math.max(0, readIntField(platformDoc, "totalBcp", 0));
+  const count = Math.max(0, readIntField(platformDoc, "count", 0));
+  const prefix = docPrefix(env);
+  return {
+    currentDocument: { updateTime: readUpdateTime(platformDoc) },
+    update: {
+      name: `${prefix}/${platformPath}`,
+      fields: {
+        dateKey: { stringValue: dateKey },
+        totalBcp: { integerValue: String(Math.max(0, used - amountBcp)) },
+        count: { integerValue: String(Math.max(0, count - 1)) },
+        updatedAt: { timestampValue: nowIso },
+      },
+    },
+  };
+}
+
+async function handleWithdrawalEligibility(
+  env: Env,
+  accessToken: string,
+  user: VerifiedFirebaseUser
+): Promise<Response> {
+  const nowMs = Date.now();
+  const dateKey = computeUtcDateKey(nowMs);
+  const [wdSettingsDoc, userDailyDoc, platformDoc] = await Promise.all([
+    getFirestoreDoc(env, accessToken, "app_settings/withdrawal"),
+    getFirestoreDoc(env, accessToken, `users/${user.uid}/withdrawal_daily/${dateKey}`),
+    getFirestoreDoc(env, accessToken, `platform_withdrawal_daily/${dateKey}`),
+  ]);
+  const cfg = parseWithdrawalConfig(readStringField(wdSettingsDoc, "payloadJson", ""));
+  const userDaily = parseDailyCounterDoc(userDailyDoc);
+  const usedPlatformBcp = Math.max(0, readIntField(platformDoc, "totalBcp", 0));
+  const remainingPlatformBcp =
+    cfg.dailyTotalWithdrawalBudgetBcp > 0
+      ? Math.max(0, cfg.dailyTotalWithdrawalBudgetBcp - usedPlatformBcp)
+      : -1;
+  const windowStartMs = computeEligibilityWindowStartMs(cfg.eligibilityRules.periodMode, nowMs);
+  const metrics = cfg.eligibilityRules.enabled
+    ? await computeUserEligibilityMetrics(env, accessToken, user.uid, windowStartMs)
+    : { taskBcpEarned: 0, diamondsEarned: 0 };
+  const evalRes = evaluateWithdrawalCriteria({
+    rules: cfg.eligibilityRules,
+    taskBcpEarnedInPeriod: metrics.taskBcpEarned,
+    bonusEarnedInPeriod: metrics.diamondsEarned,
+    platformBudgetRemainingBcp: remainingPlatformBcp,
+    requestedAmountBcp: 0,
+  });
+
+  return jsonResponse({
+    success: true,
+    utcDateKey: dateKey,
+    serverTimeMillis: nowMs,
+    systemStatus: cfg.systemStatus,
+    requireFixedAmountSelection: cfg.requireFixedAmountSelection,
+    fixedWithdrawalAmounts: cfg.fixedWithdrawalAmounts,
+    dailyTotalWithdrawalBudgetBcp: cfg.dailyTotalWithdrawalBudgetBcp,
+    platformUsedBudgetBcp: usedPlatformBcp,
+    platformRemainingBudgetBcp: remainingPlatformBcp,
+    userDailyLimitCount: cfg.globalDailyLimitCount,
+    userDailyUsedCount: userDaily.count,
+    userDailyRemainingCount: evaluateRemainingQuotaCount(cfg.globalDailyLimitCount, userDaily.count),
+    eligibilityRules: cfg.eligibilityRules,
+    taskBcpEarnedInPeriod: metrics.taskBcpEarned,
+    diamondsEarnedInPeriod: metrics.diamondsEarned,
+    eligible: evalRes.eligible,
+    lockReasons: evalRes.lockReasons,
+  });
+}
+
+async function handleAdminAuditLog(
+  request: Request,
+  env: Env,
+  accessToken: string,
+  user: VerifiedFirebaseUser
+): Promise<Response> {
+  const perm = await requireAdminPermission(env, accessToken, user, "DASHBOARD");
+  if (!perm.ok) return perm.response;
+  const body = (await request.json().catch(() => ({}))) as {
+    action?: string;
+    targetType?: string;
+    targetId?: string;
+    reason?: string;
+  };
+  await writeAdminAuditLog(
+    env,
+    accessToken,
+    user,
+    perm.role,
+    body.action || "ADMIN_UPDATE",
+    body.targetType || "CONFIG",
+    body.targetId || "",
+    body.reason || ""
+  );
+  return jsonResponse({ success: true });
+}
+

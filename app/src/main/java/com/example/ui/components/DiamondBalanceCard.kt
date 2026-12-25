@@ -67,7 +67,9 @@ fun DiamondBalanceCard(
     modifier: Modifier = Modifier,
     actionLabel: String? = null,
     actionTestTag: String? = null,
-    onActionClick: (() -> Unit)? = null
+    onActionClick: (() -> Unit)? = null,
+    secondaryActionLabel: String? = null,
+    onSecondaryActionClick: (() -> Unit)? = null
 ) {
     Surface(
         modifier = modifier
@@ -128,13 +130,27 @@ fun DiamondBalanceCard(
                         color = DiamondCyan,
                         modifier = Modifier.testTag("diamond_balance_value")
                     )
+                    val lockedNote = if (diamondWallet.safeLockedBalance() > 0L) " • Locked: ${diamondWallet.safeLockedBalance()} 💎" else ""
                     Text(
-                        text = "For task creation only • Not withdrawable • Fee: $taskFeeDiamonds 💎",
+                        text = "Non-withdrawable • Task creation only • Fee: $taskFeeDiamonds 💎$lockedNote",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
+                    if (secondaryActionLabel != null && onSecondaryActionClick != null) {
+                        androidx.compose.material3.TextButton(
+                            onClick = onSecondaryActionClick,
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("diamond_convert_button")
+                        ) {
+                            Text(
+                                text = secondaryActionLabel,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = DiamondCyan
+                            )
+                        }
+                    }
                 }
                 if (actionLabel != null && onActionClick != null) {
                     Tactile3dButton(
@@ -195,24 +211,26 @@ fun CreateTaskWithDiamondDialog(
         instructions: String,
         category: String,
         rewardBcp: Long,
+        requiredParticipants: Long,
+        diamondCostPerParticipant: Long,
         externalUrl: String,
+        isYoutubeTask: Boolean,
         requiresScreenshot: Boolean,
         requiresText: Boolean,
         requiresReference: Boolean,
         requiresUrl: Boolean
     ) -> Unit
 ) {
-    val fee = diamondConfig.taskCreationFeeDiamonds.coerceAtLeast(1L)
     val available = diamondWallet.safeBalance()
-    val canAfford = diamondConfig.enabled && available >= fee
-    val remaining = (available - fee).coerceAtLeast(0L)
     val idempotencyKey = remember { "utk_${UUID.randomUUID().toString().replace("-", "").take(24)}" }
 
     var title by remember { mutableStateOf("") }
     var description by remember { mutableStateOf("") }
     var instructions by remember { mutableStateOf("") }
-    var category by remember { mutableStateOf("Social") }
+    var category by remember { mutableStateOf("Education") }
     var rewardBcpText by remember { mutableStateOf("20") }
+    var participantsText by remember { mutableStateOf("5") }
+    var costPerParticipantText by remember { mutableStateOf("10") }
     var externalUrl by remember { mutableStateOf("") }
     var requiresText by remember { mutableStateOf(true) }
     var requiresScreenshot by remember { mutableStateOf(false) }
@@ -221,7 +239,14 @@ fun CreateTaskWithDiamondDialog(
     var categoryExpanded by remember { mutableStateOf(false) }
     var validationError by remember { mutableStateOf<String?>(null) }
 
-    val categories = listOf("Social", "Video", "App", "Survey", "Community", "Other")
+    val participants = (participantsText.toLongOrNull() ?: 1L).coerceIn(1L, 1000L)
+    val costPer = (costPerParticipantText.toLongOrNull() ?: 0L).coerceIn(0L, 10_000L)
+    val fee = if (costPer > 0L) participants * costPer else diamondConfig.taskCreationFeeDiamonds.coerceAtLeast(1L)
+    val canAfford = diamondConfig.enabled && available >= fee
+    val remaining = (available - fee).coerceAtLeast(0L)
+    val isYoutubeTask = category.equals("YouTube Video", ignoreCase = true)
+
+    val categories = com.example.data.model.TaskComplianceHelper.COMPLIANT_CATEGORIES
 
     Dialog(
         onDismissRequest = { if (!isSubmitting) onDismiss() },
@@ -413,12 +438,44 @@ fun CreateTaskWithDiamondDialog(
                     )
                 }
 
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedTextField(
+                        value = participantsText,
+                        onValueChange = { participantsText = it.filter { c -> c.isDigit() }.take(4); validationError = null },
+                        label = { Text("Participants") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f).testTag("create_task_participants_input")
+                    )
+                    OutlinedTextField(
+                        value = costPerParticipantText,
+                        onValueChange = { costPerParticipantText = it.filter { c -> c.isDigit() }.take(5); validationError = null },
+                        label = { Text("💎 / Participant") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f).testTag("create_task_cost_per_input")
+                    )
+                }
+
                 OutlinedTextField(
                     value = externalUrl,
                     onValueChange = { externalUrl = it.take(500); validationError = null },
-                    label = { Text("External Link (Optional, https://)") },
+                    label = { Text(if (isYoutubeTask) "YouTube Video URL (required)" else "External Link (Optional, https://)") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().testTag("create_task_url_input")
+                )
+
+                Text(
+                    text = if (isYoutubeTask) {
+                        "Note: YouTube tasks are reviewed by Admin. No fake views, likes, or subscriptions allowed."
+                    } else {
+                        "All user-created tasks lock the full Diamond budget until Admin approves or refunds unused budget."
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -463,11 +520,16 @@ fun CreateTaskWithDiamondDialog(
                     onClick = {
                         val reward = rewardBcpText.toLongOrNull() ?: 0L
                         val cleanUrl = externalUrl.trim()
+                        val complianceError = com.example.data.model.TaskComplianceHelper.validateTaskText(title, description, instructions)
+                        val ytVideoId = if (isYoutubeTask) com.example.data.model.TaskComplianceHelper.extractYouTubeVideoId(cleanUrl) else ""
                         when {
                             title.trim().length < 2 -> validationError = "Enter a task title (min 2 characters)."
                             description.trim().length < 2 -> validationError = "Enter a short description."
                             instructions.trim().length < 2 -> validationError = "Enter clear instructions."
+                            complianceError != null -> validationError = complianceError
                             reward !in 1L..500L -> validationError = "Task BCP reward must be between 1 and 500."
+                            participants !in 1L..1000L -> validationError = "Participants must be between 1 and 1,000."
+                            isYoutubeTask && ytVideoId.isBlank() -> validationError = "Enter a valid YouTube video URL (youtube.com/watch?v=... or youtu.be/...)."
                             cleanUrl.isNotBlank() && !cleanUrl.startsWith("http://") && !cleanUrl.startsWith("https://") ->
                                 validationError = "External URL must start with http:// or https://."
                             else -> {
@@ -479,7 +541,10 @@ fun CreateTaskWithDiamondDialog(
                                     instructions,
                                     category,
                                     reward,
+                                    participants,
+                                    costPer,
                                     cleanUrl,
+                                    isYoutubeTask,
                                     requiresScreenshot,
                                     requiresText,
                                     requiresReference,

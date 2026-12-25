@@ -343,6 +343,15 @@ class MainViewModel(
                 com.example.data.repository.WithdrawalDailyUsage()
             )
 
+    private val _withdrawalEligibility = MutableStateFlow<com.example.data.remote.WithdrawalEligibilityResponse?>(null)
+    val withdrawalEligibility: StateFlow<com.example.data.remote.WithdrawalEligibilityResponse?> = _withdrawalEligibility.asStateFlow()
+
+    private val _championsProgress = MutableStateFlow<List<com.example.data.model.ChampionProgressItem>>(emptyList())
+    val championsProgress: StateFlow<List<com.example.data.model.ChampionProgressItem>> = _championsProgress.asStateFlow()
+
+    private val _championsLoading = MutableStateFlow(false)
+    val championsLoading: StateFlow<Boolean> = _championsLoading.asStateFlow()
+
     fun refreshWithdrawalQuota() = viewModelScope.launch {
         withdrawalRepo.fetchWithdrawalQuota().onSuccess { q ->
             _authoritativeQuotaUsage.value = com.example.data.repository.WithdrawalDailyUsage(
@@ -352,6 +361,86 @@ class MainViewModel(
                 methodCounts = q.methodCounts,
                 methodBcp = q.methodBcp
             )
+        }
+        withdrawalRepo.fetchWithdrawalEligibility().onSuccess { elig ->
+            _withdrawalEligibility.value = elig
+        }
+    }
+
+    fun refreshChampions() = viewModelScope.launch {
+        _championsLoading.value = true
+        try {
+            earningRepo.fetchChampionsProgress().onSuccess { resp ->
+                _championsProgress.value = resp.champions.map { dto ->
+                    com.example.data.model.ChampionProgressItem(
+                        id = dto.id,
+                        name = dto.name,
+                        description = dto.description,
+                        imageUrl = dto.imageUrl,
+                        requiredTaskBcp = dto.requiredTaskBcp,
+                        requiredDiamonds = dto.requiredDiamonds,
+                        bonusBcp = dto.bonusBcp,
+                        startAtMillis = dto.startAtMillis,
+                        endAtMillis = dto.endAtMillis,
+                        active = dto.active,
+                        claimFrequency = dto.claimFrequency,
+                        eligibilityRuleNote = dto.eligibilityRuleNote,
+                        periodKey = dto.periodKey,
+                        alreadyClaimed = dto.alreadyClaimed,
+                        eligible = dto.eligible,
+                        reasons = dto.reasons,
+                        eligibleTaskBcpEarned = dto.eligibleTaskBcpEarned,
+                        heldDiamonds = dto.heldDiamonds
+                    )
+                }
+            }
+        } finally {
+            _championsLoading.value = false
+        }
+    }
+
+    fun convertBcpToDiamond(amountBcp: Long, onResult: (Result<String>) -> Unit = {}) {
+        val actionKey = "convert_bcp_diamond"
+        if (_inFlightActions.value.contains(actionKey)) return
+        _inFlightActions.update { it + actionKey }
+        viewModelScope.launch {
+            try {
+                val idemKey = "conv_${System.currentTimeMillis()}_${java.util.UUID.randomUUID().toString().take(8)}"
+                earningRepo.convertBcpToDiamond(amountBcp, idemKey)
+                    .onSuccess { resp ->
+                        val msg = resp.message.ifBlank { "Converted ${resp.amountBcpDebited} BCP into ${resp.diamondsCredited} Diamonds." }
+                        emitMessage(msg)
+                        refreshChampions()
+                        onResult(Result.success(msg))
+                    }
+                    .onFailure { err ->
+                        val msg = err.localizedMessage ?: "Conversion failed."
+                        emitMessage(msg)
+                        onResult(Result.failure(err))
+                    }
+            } finally {
+                _inFlightActions.update { it - actionKey }
+            }
+        }
+    }
+
+    fun claimChampionBonus(championId: String) {
+        val actionKey = "claim_champ_$championId"
+        if (_inFlightActions.value.contains(actionKey)) return
+        _inFlightActions.update { it + actionKey }
+        viewModelScope.launch {
+            try {
+                earningRepo.claimChampionBonus(championId)
+                    .onSuccess { resp ->
+                        emitMessage(resp.message.ifBlank { "Claimed +${resp.bonusBcp} BCP Champion bonus!" })
+                        refreshChampions()
+                    }
+                    .onFailure { err ->
+                        emitMessage(err.localizedMessage ?: "Could not claim Champion bonus.")
+                    }
+            } finally {
+                _inFlightActions.update { it - actionKey }
+            }
         }
     }
 
@@ -1823,7 +1912,10 @@ class MainViewModel(
         instructions: String,
         category: String,
         rewardBcp: Long,
+        requiredParticipants: Long = 1L,
+        diamondCostPerParticipant: Long = 0L,
         externalUrl: String,
+        isYoutubeTask: Boolean = false,
         requiresScreenshot: Boolean,
         requiresText: Boolean,
         requiresReference: Boolean,
@@ -1842,14 +1934,17 @@ class MainViewModel(
                     instructions = instructions,
                     category = category,
                     rewardBcp = rewardBcp,
+                    requiredParticipants = requiredParticipants,
+                    diamondCostPerParticipant = diamondCostPerParticipant,
                     externalUrl = externalUrl,
+                    isYoutubeTask = isYoutubeTask,
                     requiresScreenshot = requiresScreenshot,
                     requiresText = requiresText,
                     requiresReference = requiresReference,
                     requiresUrl = requiresUrl
                 )
                 res.onSuccess { body ->
-                    val msg = body.message.ifBlank { "Task created! ${body.diamondFeePaid} Diamonds deducted." }
+                    val msg = body.message.ifBlank { "Task submitted for Admin review! ${body.diamondFeePaid} Diamonds locked." }
                     emitMessage(msg)
                     onResult(Result.success(msg))
                 }.onFailure { err ->

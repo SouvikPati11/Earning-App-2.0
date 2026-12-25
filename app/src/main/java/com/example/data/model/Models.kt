@@ -100,7 +100,8 @@ enum class TransactionSource {
     ADMOB_REWARD, UNITY_AD_REWARD, META_AD_REWARD, WINNER_AD_BONUS,
     WITHDRAWAL, LUDO_MATCH, ADMIN_ADJUSTMENT, CAMPAIGN,
     REFERRAL_BONUS, REMOVE_ADS, GAME_POINTS_BONUS,
-    MINI_GAME_REWARD, QUIZ_REWARD
+    MINI_GAME_REWARD, QUIZ_REWARD,
+    BCP_TO_DIAMOND_CONVERSION, CHAMPION_BONUS
 }
 
 enum class TransactionStatus { PENDING, COMPLETED, REVERSED, FAILED }
@@ -208,6 +209,8 @@ data class WalletTransaction(
     val amountFromEligible: Long = 0L,
     val amountFromNonCashable: Long = 0L,
     val adminReason: String = "",
+    val ssvVerified: Boolean = false,
+    val verificationMode: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
@@ -229,11 +232,29 @@ data class EarningTask(
     val requiresUrl: Boolean = false,
     val externalUrl: String = "",
     val active: Boolean = true,
+    val paidWithDiamonds: Boolean = false,
+    val createdByUserId: String = "",
+    val moderationStatus: String = "APPROVED",
+    val rejectionReason: String = "",
+    val requiredParticipants: Long = 1L,
+    val completedParticipants: Long = 0L,
+    val diamondBudgetLocked: Long = 0L,
+    val diamondBudgetSettled: Long = 0L,
+    val diamondBudgetRefunded: Long = 0L,
+    val diamondCostPerParticipant: Long = 0L,
+    val isYoutubeTask: Boolean = false,
+    val youtubeVideoId: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
     fun verificationModeEnum(): TaskVerificationMode =
         safeEnumValueOf(verificationMode, TaskVerificationMode.MANUAL)
+
+    fun unusedDiamondBudget(): Long =
+        (diamondBudgetLocked - diamondBudgetSettled - diamondBudgetRefunded).coerceAtLeast(0L)
+
+    fun resolvedYouTubeVideoId(): String =
+        youtubeVideoId.trim().ifBlank { TaskComplianceHelper.extractYouTubeVideoId(externalUrl) }
 }
 
 @Keep
@@ -258,7 +279,14 @@ data class TaskSubmission(
     val claimedAt: Timestamp? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
-)
+) {
+    fun displayStatusLabel(): String = when (status.trim().uppercase()) {
+        SubmissionStatus.APPROVED.name -> "APPROVED_AWAITING_CLAIM"
+        SubmissionStatus.CLAIMED.name -> "CLAIMED"
+        SubmissionStatus.REJECTED.name -> "REJECTED"
+        else -> "PENDING"
+    }
+}
 
 @Keep
 @IgnoreExtraProperties
@@ -617,6 +645,24 @@ data class GiftVoucherOption(
 )
 
 @Serializable
+data class FixedWithdrawalAmountOption(
+    val id: String = "",
+    val amountBcp: Long = 0L,
+    val enabled: Boolean = true,
+    val label: String = ""
+)
+
+@Serializable
+data class WithdrawalEligibilityRules(
+    val enabled: Boolean = false,
+    val requiredTaskBcp: Long = 0L,
+    val requiredDiamondsEarned: Long = 0L,
+    val periodMode: String = "DAILY", // DAILY, LAST_7_DAYS, LAST_30_DAYS, LIFETIME
+    val manualAdminApprovalRequired: Boolean = true,
+    val allowLegacyBalanceOnly: Boolean = true
+)
+
+@Serializable
 data class WithdrawalSettingsPayload(
     val withdrawalStatus: String = WithdrawalSystemStatus.ACTIVE.name,
     val processingTime: String = "24–48 hours",
@@ -624,7 +670,11 @@ data class WithdrawalSettingsPayload(
     val bcpToUsdRate: Double = 0.0001,
     val dailyWithdrawalLimitCount: Int = 1,
     val dailyWithdrawalLimitBcp: Long = 0L,
+    val dailyTotalWithdrawalBudgetBcp: Long = 0L,
     val dailyWithdrawalEligibilityEnabled: Boolean = true,
+    val requireFixedAmountSelection: Boolean = false,
+    val fixedWithdrawalAmounts: List<FixedWithdrawalAmountOption> = emptyList(),
+    val eligibilityRules: WithdrawalEligibilityRules = WithdrawalEligibilityRules(),
     val giftVouchers: List<GiftVoucherOption> = defaultGiftVouchers(),
     val giftCardDenominations: List<Long> = listOf(10L, 20L, 50L, 100L, 1000L),
     val methods: List<PaymentMethodRule> = defaultMethods()
@@ -1780,4 +1830,130 @@ data class HtmlGameConfig(
     )
 }
 
+// --- BCP Arena Redesign: Champions, Task Compliance & Admin RBAC ---
 
+@Keep
+@IgnoreExtraProperties
+data class ChampionMilestone(
+    @DocumentId val id: String = "",
+    val name: String = "",
+    val description: String = "",
+    val imageUrl: String = "",
+    val requiredTaskBcp: Long = 0L,
+    val requiredDiamonds: Long = 0L,
+    val bonusBcp: Long = 0L,
+    val startAtMillis: Long = 0L,
+    val endAtMillis: Long = 0L,
+    val active: Boolean = true,
+    val claimFrequency: String = "ONCE", // ONCE, DAILY, MONTHLY
+    val eligibilityRuleNote: String = ""
+)
+
+data class ChampionProgressItem(
+    val id: String = "",
+    val name: String = "",
+    val description: String = "",
+    val imageUrl: String = "",
+    val requiredTaskBcp: Long = 0L,
+    val requiredDiamonds: Long = 0L,
+    val bonusBcp: Long = 0L,
+    val startAtMillis: Long = 0L,
+    val endAtMillis: Long = 0L,
+    val active: Boolean = false,
+    val claimFrequency: String = "ONCE",
+    val eligibilityRuleNote: String = "",
+    val periodKey: String = "once",
+    val alreadyClaimed: Boolean = false,
+    val eligible: Boolean = false,
+    val reasons: List<String> = emptyList(),
+    val eligibleTaskBcpEarned: Long = 0L,
+    val heldDiamonds: Long = 0L
+)
+
+object TaskComplianceHelper {
+    val COMPLIANT_CATEGORIES = listOf(
+        "Education",
+        "Research",
+        "Feedback",
+        "Content Review",
+        "App Testing",
+        "Community",
+        "YouTube Video"
+    )
+
+    private val PROHIBITED_PATTERNS = listOf(
+        Regex("\\b(fake|buy|paid|boost|artificial|bot)\\s+(followers?|subscribers?|subs|likes?|views?|comments?|watch\\s*time|watchtime)\\b", RegexOption.IGNORE_CASE),
+        Regex("\\b(sub\\s*4\\s*sub|sub4sub|follow\\s*4\\s*follow|f4f|like\\s*4\\s*like|l4l|watch\\s*4\\s*watch|w4w)\\b", RegexOption.IGNORE_CASE),
+        Regex("\\b(subscribe\\s+and\\s+(like|comment|screenshot)|must\\s+subscribe|like\\s+this\\s+video\\s+for\\s+(reward|points|bcp)|watch\\s+to\\s+earn\\s+view)\\b", RegexOption.IGNORE_CASE)
+    )
+
+    fun validateTaskText(title: String, description: String, instructions: String): String? {
+        val combined = "$title\n$description\n$instructions"
+        for (pattern in PROHIBITED_PATTERNS) {
+            if (pattern.containsMatchIn(combined)) {
+                return "Tasks cannot ask for fake followers, likes, subscribers, or artificial views. Please submit an educational, research, feedback, or content-review task."
+            }
+        }
+        return null
+    }
+
+    fun extractYouTubeVideoId(rawUrl: String): String {
+        val trimmed = rawUrl.trim()
+        if (trimmed.isBlank()) return ""
+        return try {
+            val uri = java.net.URI(trimmed)
+            val host = (uri.host ?: "").lowercase().removePrefix("www.").removePrefix("m.")
+            val path = uri.path ?: ""
+            val query = uri.rawQuery ?: ""
+            val id = when {
+                host == "youtu.be" -> path.trimStart('/').substringBefore('/')
+                host == "youtube.com" || host == "youtube-nocookie.com" -> when {
+                    path == "/watch" -> query.split('&')
+                        .firstOrNull { it.startsWith("v=") }
+                        ?.removePrefix("v=")
+                        .orEmpty()
+                    path.startsWith("/embed/") -> path.removePrefix("/embed/").substringBefore('/')
+                    path.startsWith("/shorts/") -> path.removePrefix("/shorts/").substringBefore('/')
+                    path.startsWith("/live/") -> path.removePrefix("/live/").substringBefore('/')
+                    else -> ""
+                }
+                else -> ""
+            }
+            if (Regex("^[a-zA-Z0-9_-]{11}$").matches(id)) id else ""
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
+    fun privacyEnhancedEmbedUrl(videoId: String): String {
+        val safe = videoId.trim()
+        if (!Regex("^[a-zA-Z0-9_-]{11}$").matches(safe)) return ""
+        return "https://www.youtube-nocookie.com/embed/$safe?rel=0&modestbranding=1"
+    }
+}
+
+enum class AdminPermissionArea {
+    DASHBOARD, USERS, ADS, REWARDS, CONVERSION, TASKS, YOUTUBE, CHAMPIONS, WITHDRAW_RULES, WITHDRAW_PAYOUTS, AUDIT_LOGS, GAMES, RBAC
+}
+
+object AdminRbacHelper {
+    fun canPerform(role: AdminRoleType, area: AdminPermissionArea): Boolean = when (role) {
+        AdminRoleType.SUPER_ADMIN -> true
+        AdminRoleType.MODERATOR -> area in setOf(
+            AdminPermissionArea.DASHBOARD,
+            AdminPermissionArea.USERS,
+            AdminPermissionArea.TASKS,
+            AdminPermissionArea.YOUTUBE,
+            AdminPermissionArea.AUDIT_LOGS
+        )
+        AdminRoleType.FINANCE_ADMIN -> area in setOf(
+            AdminPermissionArea.DASHBOARD,
+            AdminPermissionArea.USERS,
+            AdminPermissionArea.CONVERSION,
+            AdminPermissionArea.CHAMPIONS,
+            AdminPermissionArea.WITHDRAW_RULES,
+            AdminPermissionArea.WITHDRAW_PAYOUTS,
+            AdminPermissionArea.AUDIT_LOGS
+        )
+    }
+}

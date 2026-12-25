@@ -52,6 +52,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.core.UiState
+import com.example.data.model.ChampionProgressItem
 import com.example.data.model.CmsPageConfig
 import com.example.data.model.DiamondConfigPayload
 import com.example.data.model.DiamondWallet
@@ -65,8 +66,10 @@ import com.example.ui.components.Arena3dCard
 import com.example.ui.components.Arena3dCompactButton
 import com.example.ui.components.Arena3dDialog
 import com.example.ui.components.Arena3dIconBadge
+import com.example.ui.components.BcpToDiamondConvertDialog
 import com.example.ui.components.CreateTaskWithDiamondDialog
 import com.example.ui.components.DiamondBalanceCard
+import com.example.ui.components.YouTubeTaskPlayerCard
 import com.example.ui.components.Arena3dPageHeroHeader
 import com.example.ui.components.Arena3dPillTab
 import com.example.ui.components.Arena3dSecondaryButton
@@ -88,6 +91,8 @@ import java.io.ByteArrayOutputStream
 
 private enum class TaskFilter(val label: String) {
     AVAILABLE("Available"),
+    YOUTUBE("YouTube"),
+    CHAMPIONS("Champions"),
     PENDING("Pending"),
     APPROVED("Approved"),
     REJECTED("Rejected"),
@@ -147,12 +152,18 @@ fun TasksScreen(
     submissions: List<TaskSubmission>,
     diamondWallet: DiamondWallet = DiamondWallet(),
     diamondConfig: DiamondConfigPayload = DiamondConfigPayload(),
+    availableBcp: Long = 0L,
+    champions: List<ChampionProgressItem> = emptyList(),
+    championsLoading: Boolean = false,
     cmsPage: CmsPageConfig = CmsPageConfig(),
     tasksEnabled: Boolean = true,
     inFlightActions: Set<String> = emptySet(),
     claimingSubmissionId: String? = null,
     onSubmitTask: (EarningTask, String, String, String, () -> Unit) -> Unit,
     onClaimApprovedTask: (TaskSubmission, () -> Unit) -> Unit = { _, _ -> },
+    onConvertBcpToDiamond: (Long, (Result<String>) -> Unit) -> Unit = { _, _ -> },
+    onRefreshChampions: () -> Unit = {},
+    onClaimChampion: (String) -> Unit = {},
     onCreateTaskWithDiamond: (
         idempotencyKey: String,
         title: String,
@@ -160,17 +171,21 @@ fun TasksScreen(
         instructions: String,
         category: String,
         rewardBcp: Long,
+        requiredParticipants: Long,
+        diamondCostPerParticipant: Long,
         externalUrl: String,
+        isYoutubeTask: Boolean,
         requiresScreenshot: Boolean,
         requiresText: Boolean,
         requiresReference: Boolean,
         requiresUrl: Boolean,
         onResult: (Result<String>) -> Unit
-    ) -> Unit = { _, _, _, _, _, _, _, _, _, _, _, _ -> }
+    ) -> Unit = { _, _, _, _, _, _, _, _, _, _, _, _, _, _, _ -> }
 ) {
     var selectedFilter by remember { mutableStateOf(TaskFilter.AVAILABLE) }
     var activeTask by remember { mutableStateOf<EarningTask?>(null) }
     var showCreateTaskDialog by remember { mutableStateOf(false) }
+    var showConvertDialog by remember { mutableStateOf(false) }
     val uriHandler = LocalUriHandler.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -182,6 +197,9 @@ fun TasksScreen(
             val status = TaskFilterLogic.classifyTaskStatus(task.id, submissions)
             status == TaskLifecycleStatus.AVAILABLE || status == TaskLifecycleStatus.REJECTED
         }
+    }
+    val youtubeTasks = remember(availableTasks) {
+        availableTasks.filter { it.isYoutubeTask || it.category.equals("YouTube Video", ignoreCase = true) }
     }
 
     val pendingSubmissions = remember(submissions) {
@@ -216,7 +234,11 @@ fun TasksScreen(
                 taskFeeDiamonds = diamondConfig.taskCreationFeeDiamonds,
                 actionLabel = "Create Task",
                 actionTestTag = "create_task_diamond_button",
-                onActionClick = { showCreateTaskDialog = true }
+                onActionClick = { showCreateTaskDialog = true },
+                secondaryActionLabel = if (diamondConfig.conversionEnabled) "Convert BCP → 💎" else null,
+                onSecondaryActionClick = if (diamondConfig.conversionEnabled) {
+                    { showConvertDialog = true }
+                } else null
             )
             if (!tasksEnabled) {
                 Spacer(Modifier.height(10.dp))
@@ -239,6 +261,8 @@ fun TasksScreen(
                 items(TaskFilter.entries) { filter ->
                     val count = when (filter) {
                         TaskFilter.AVAILABLE -> availableTasks.size
+                        TaskFilter.YOUTUBE -> youtubeTasks.size
+                        TaskFilter.CHAMPIONS -> champions.size
                         TaskFilter.PENDING -> pendingSubmissions.size
                         TaskFilter.APPROVED -> approvedSubmissions.size
                         TaskFilter.REJECTED -> rejectedSubmissions.size
@@ -255,21 +279,39 @@ fun TasksScreen(
         }
 
         when (selectedFilter) {
-            TaskFilter.AVAILABLE -> {
+            TaskFilter.CHAMPIONS -> {
+                item {
+                    ChampionsSection(
+                        champions = champions,
+                        isLoading = championsLoading,
+                        inFlightActions = inFlightActions,
+                        onRefresh = onRefreshChampions,
+                        onClaim = onClaimChampion
+                    )
+                }
+            }
+
+            TaskFilter.AVAILABLE, TaskFilter.YOUTUBE -> {
+                val displayedTasks = if (selectedFilter == TaskFilter.YOUTUBE) youtubeTasks else availableTasks
                 if (tasksState is UiState.Loading) {
                     items(3) { ShimmerPlaceholder(height = 120.dp) }
-                } else if (availableTasks.isEmpty()) {
+                } else if (displayedTasks.isEmpty()) {
                     item {
                         EmptyStateCard(
-                            title = "No Open Tasks",
-                            message = "Check back soon for new tasks, or check Pending, Approved, and Completed tabs."
+                            title = if (selectedFilter == TaskFilter.YOUTUBE) "No YouTube Video Tasks" else "No Open Tasks",
+                            message = if (selectedFilter == TaskFilter.YOUTUBE) {
+                                "Eligible YouTube Video tasks approved by Admin appear here."
+                            } else {
+                                "Check back soon for new tasks, or check Pending, Approved, and Completed tabs."
+                            }
                         )
                     }
                 } else {
-                    items(availableTasks, key = { it.id }) { task ->
+                    items(displayedTasks, key = { it.id }) { task ->
                         val lifecycleStatus = TaskFilterLogic.classifyTaskStatus(task.id, submissions)
                         val wasRejected = lifecycleStatus == TaskLifecycleStatus.REJECTED
                         val isAuto = task.verificationModeEnum() == TaskVerificationMode.AUTOMATIC
+                        val isYoutube = task.isYoutubeTask || task.category.equals("YouTube Video", ignoreCase = true)
                         Arena3dCard(
                             cornerRadius = 20.dp,
                             elevation = 5.dp,
@@ -286,10 +328,21 @@ fun TasksScreen(
                             ) {
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     StatusPill(
-                                        text = if (isAuto) "INSTANT" else "REVIEW",
+                                        text = when {
+                                            isYoutube -> "YOUTUBE"
+                                            isAuto -> "INSTANT"
+                                            else -> "REVIEW"
+                                        },
                                         containerColor = if (isAuto) EmeraldPrimary.copy(alpha = 0.14f) else MaterialTheme.colorScheme.tertiaryContainer,
                                         contentColor = if (isAuto) EmeraldPrimary else MaterialTheme.colorScheme.onTertiaryContainer
                                     )
+                                    if (task.paidWithDiamonds && task.requiredParticipants > 0L) {
+                                        StatusPill(
+                                            text = "${task.completedParticipants}/${task.requiredParticipants} filled",
+                                            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                                            contentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
                                     if (wasRejected) {
                                         StatusPill(
                                             text = "RETRY ALLOWED",
@@ -487,7 +540,13 @@ fun TasksScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            if (task.externalUrl.isNotBlank()) {
+            val resolvedYtId = task.resolvedYouTubeVideoId()
+            if ((task.isYoutubeTask || task.category.equals("YouTube Video", ignoreCase = true)) && resolvedYtId.isNotBlank()) {
+                YouTubeTaskPlayerCard(
+                    videoId = resolvedYtId,
+                    title = task.title
+                )
+            } else if (task.externalUrl.isNotBlank()) {
                 Arena3dSecondaryButton(
                     text = "Open Task Link",
                     icon = Icons.AutoMirrored.Filled.OpenInNew,
@@ -565,13 +624,28 @@ fun TasksScreen(
             diamondConfig = diamondConfig,
             isSubmitting = "create_task_diamond" in inFlightActions,
             onDismiss = { showCreateTaskDialog = false },
-            onSubmit = { key, title, desc, instr, cat, reward, url, reqShot, reqText, reqRef, reqUrl ->
+            onSubmit = { key, title, desc, instr, cat, reward, participants, costPer, url, isYt, reqShot, reqText, reqRef, reqUrl ->
                 onCreateTaskWithDiamond(
-                    key, title, desc, instr, cat, reward, url, reqShot, reqText, reqRef, reqUrl
+                    key, title, desc, instr, cat, reward, participants, costPer, url, isYt, reqShot, reqText, reqRef, reqUrl
                 ) { result ->
                     if (result.isSuccess) {
                         showCreateTaskDialog = false
                     }
+                }
+            }
+        )
+    }
+
+    if (showConvertDialog) {
+        BcpToDiamondConvertDialog(
+            availableBcp = availableBcp,
+            diamondBalance = diamondWallet.balance,
+            diamondConfig = diamondConfig,
+            isSubmitting = "convert_bcp_diamond" in inFlightActions,
+            onDismiss = { showConvertDialog = false },
+            onConfirm = { amountBcp ->
+                onConvertBcpToDiamond(amountBcp) { result ->
+                    if (result.isSuccess) showConvertDialog = false
                 }
             }
         )
@@ -612,11 +686,7 @@ private fun SubmissionCard(
             ) {
                 Text(sub.taskTitle, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                 StatusPill(
-                    text = when (sub.status) {
-                        SubmissionStatus.APPROVED.name -> "READY TO CLAIM"
-                        SubmissionStatus.CLAIMED.name -> "CLAIMED"
-                        else -> sub.status
-                    },
+                    text = sub.displayStatusLabel(),
                     containerColor = bg,
                     contentColor = fg
                 )
@@ -634,7 +704,7 @@ private fun SubmissionCard(
                 }
             } else if (sub.status == SubmissionStatus.APPROVED.name) {
                 Text(
-                    text = "Approved! Watch a short rewarded ad to unlock +${sub.rewardBcp} BCP Points.",
+                    text = "Approved! Claim with a server-verified Rewarded Ad to unlock +${sub.rewardBcp} BCP Points. Stays ready if ad is unavailable.",
                     style = MaterialTheme.typography.bodySmall,
                     color = EmeraldPrimary,
                     fontWeight = FontWeight.Medium
@@ -693,13 +763,13 @@ private fun SubmissionCard(
             }
             if (onClaimReward != null) {
                 Tactile3dButton(
-                    text = if (isClaiming) "Verifying..." else "Watch Ad (+${sub.rewardBcp} BCP)",
+                    text = if (isClaiming) "Verifying..." else "Claim Reward (+${sub.rewardBcp} BCP)",
                     onClick = onClaimReward,
                     enabled = !isClaiming,
                     isLoading = isClaiming,
                     containerColor = EmeraldPrimary,
                     skirtColor = EmeraldSkirt,
-                    height = 46.dp,
+                    height = 48.dp,
                     cornerRadius = 12.dp,
                     modifier = Modifier
                         .fillMaxWidth()

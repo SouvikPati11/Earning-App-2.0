@@ -28,6 +28,11 @@ import com.example.data.model.TransactionSource
 import com.example.data.model.TransactionStatus
 import com.example.data.model.TransactionType
 import com.example.data.remote.BackendClientProvider
+import com.example.data.remote.ChampionClaimRequest
+import com.example.data.remote.ChampionClaimResponse
+import com.example.data.remote.ChampionsProgressResponse
+import com.example.data.remote.ConvertBcpToDiamondRequest
+import com.example.data.remote.ConvertBcpToDiamondResponse
 import com.example.data.remote.CreateTaskWithDiamondPayload
 import com.example.data.remote.CreateTaskWithDiamondRequest
 import com.example.data.remote.CreateTaskWithDiamondResponse
@@ -995,7 +1000,10 @@ class EarningRepository(
         instructions: String,
         category: String,
         rewardBcp: Long,
+        requiredParticipants: Long = 1L,
+        diamondCostPerParticipant: Long = 0L,
         externalUrl: String,
+        isYoutubeTask: Boolean = false,
         requiresScreenshot: Boolean,
         requiresText: Boolean,
         requiresReference: Boolean,
@@ -1013,9 +1021,12 @@ class EarningRepository(
                         title = title.trim(),
                         description = description.trim(),
                         instructions = instructions.trim(),
-                        category = category.trim().ifBlank { "Social" },
+                        category = category.trim().ifBlank { "Education" },
                         rewardBcp = rewardBcp,
+                        requiredParticipants = requiredParticipants.coerceIn(1L, 1000L),
+                        diamondCostPerParticipant = diamondCostPerParticipant.coerceIn(0L, 10_000L),
                         externalUrl = externalUrl.trim(),
+                        isYoutubeTask = isYoutubeTask,
                         requiresScreenshot = requiresScreenshot,
                         requiresText = requiresText,
                         requiresReference = requiresReference,
@@ -1035,6 +1046,70 @@ class EarningRepository(
             throw e
         } catch (e: Exception) {
             Result.failure(IllegalStateException("Network error while creating task. Please try again.", e))
+        }
+    }
+
+    suspend fun convertBcpToDiamond(
+        amountBcp: Long,
+        idempotencyKey: String
+    ): Result<ConvertBcpToDiamondResponse> {
+        val backendApi = BackendClientProvider.createOrNull(auth)
+            ?: return Result.failure(IllegalStateException("Conversion server is not configured."))
+        return try {
+            val resp = backendApi.convertBcpToDiamond(
+                ConvertBcpToDiamondRequest(amountBcp = amountBcp, idempotencyKey = idempotencyKey)
+            )
+            val body = resp.body()
+            if (resp.isSuccessful && body?.success == true) {
+                Result.success(body)
+            } else {
+                val fallback = body?.message?.takeIf { it.isNotBlank() } ?: "Conversion failed."
+                val msg = extractServerErrorMessage(resp.errorBody()?.string(), fallback)
+                Result.failure(IllegalStateException(msg))
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(IllegalStateException("Network error during conversion.", e))
+        }
+    }
+
+    suspend fun fetchChampionsProgress(): Result<ChampionsProgressResponse> {
+        val backendApi = BackendClientProvider.createOrNull(auth)
+            ?: return Result.failure(IllegalStateException("Champions service is not configured."))
+        return try {
+            val resp = backendApi.getChampionsProgress()
+            val body = resp.body()
+            if (resp.isSuccessful && body?.success == true) {
+                Result.success(body)
+            } else {
+                val msg = extractServerErrorMessage(resp.errorBody()?.string(), "Unable to load Champions.")
+                Result.failure(IllegalStateException(msg))
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(IllegalStateException("Network error loading Champions.", e))
+        }
+    }
+
+    suspend fun claimChampionBonus(championId: String): Result<ChampionClaimResponse> {
+        val backendApi = BackendClientProvider.createOrNull(auth)
+            ?: return Result.failure(IllegalStateException("Champions service is not configured."))
+        return try {
+            val resp = backendApi.claimChampionBonus(ChampionClaimRequest(championId = championId))
+            val body = resp.body()
+            if (resp.isSuccessful && body?.success == true) {
+                Result.success(body)
+            } else {
+                val fallback = body?.message?.takeIf { it.isNotBlank() } ?: "Could not claim Champion bonus."
+                val msg = extractServerErrorMessage(resp.errorBody()?.string(), fallback)
+                Result.failure(IllegalStateException(msg))
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(IllegalStateException("Network error claiming Champion bonus.", e))
         }
     }
 

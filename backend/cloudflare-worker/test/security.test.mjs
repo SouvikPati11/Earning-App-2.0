@@ -57,6 +57,26 @@ import {
   allocateDiamondDebit,
   allocateDiamondRefund,
   validateUserTaskCreatePayload,
+  validateCompliantTaskContent,
+  extractYouTubeVideoId,
+  calculateBcpToDiamondConversion,
+  calculateTaskBudgetLock,
+  allocateDiamondBudgetLock,
+  calculateUnusedTaskBudget,
+  computeChampionPeriodKey,
+  evaluateChampionEligibility,
+  validateFixedWithdrawalAmountSelection,
+  computeEligibilityWindowStartMs,
+  evaluateWithdrawalCriteria,
+  canAdminRolePerform,
+  FirestoreQueryError,
+  buildFirestoreQueryFailureError,
+  buildDiamondWalletWrite,
+  buildChampionClaimId,
+  buildLegacyChampionClaimId,
+  filterActiveChampionsForUser,
+  evaluateTaskEligibilityForClaim,
+  isEligibleVerifiedTaskRewardTx,
 } from "../src/security.ts";
 
 async function generateEcdsaKeyPairAndDerSig(message) {
@@ -1560,4 +1580,507 @@ test("Regression: Diamond credits stay decoupled after BCP commit, incomplete re
   const calledFns = [...codeOnlyRules.matchAll(/(?<![.\w])([a-z][A-Za-z0-9_]*)\s*\(/g)].map((m) => m[1]);
   const unknownFns = [...new Set(calledFns.filter((fn) => !definedFns.has(fn) && !builtins.has(fn)))];
   assert.deepEqual(unknownFns, [], `Undefined helper function(s) in firestore.rules: ${unknownFns.join(", ")}`);
+});
+
+test("BCP Arena Redesign: one-way BCP->Diamond conversion enforces rate, bounds, pause state, and blocks reverse route", async () => {
+  const cfg = normalizeDiamondConfig({
+    conversionEnabled: true,
+    conversionRateDiamondsPerBcp: 2.5,
+    minConversionBcp: 10,
+    maxConversionBcp: 500,
+  });
+  const ok = calculateBcpToDiamondConversion(20, cfg);
+  assert.equal(ok.ok, true);
+  assert.equal(ok.amountBcp, 20);
+  assert.equal(ok.diamondsCredited, 50);
+
+  assert.equal(calculateBcpToDiamondConversion(5, cfg).ok, false);
+  assert.equal(calculateBcpToDiamondConversion(600, cfg).ok, false);
+  assert.equal(calculateBcpToDiamondConversion(12.5, cfg).ok, false);
+  assert.equal(calculateBcpToDiamondConversion(20, { ...cfg, conversionEnabled: false }).ok, false);
+
+  const fs = await import("node:fs");
+  const path = await import("node:path");
+  const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../../..");
+  const workerSrc = fs.readFileSync(path.join(repoRoot, "backend/cloudflare-worker/src/index.ts"), "utf8");
+  assert.ok(workerSrc.includes('case "POST /api/currency/convert-diamond-to-bcp":'));
+  assert.ok(workerSrc.includes("Diamonds are non-withdrawable and can never be converted into BCP."));
+});
+
+test("BCP Arena Redesign: task compliance filter blocks fake engagement and YouTube parser handles official formats", () => {
+  assert.equal(validateCompliantTaskContent({ title: "Read & summarize article", description: "Educational summary", instructions: "Write 3 key takeaways" }).ok, true);
+  assert.equal(validateCompliantTaskContent({ title: "Buy fake followers", description: "Grow channel", instructions: "Send screenshot" }).ok, false);
+  assert.equal(validateCompliantTaskContent({ title: "Sub4Sub group", description: "Exchange subs", instructions: "Subscribe and like" }).ok, false);
+  assert.equal(validateCompliantTaskContent({ title: "Boost artificial views", description: "Help video", instructions: "Watch to earn view" }).ok, false);
+
+  assert.equal(extractYouTubeVideoId("https://www.youtube.com/watch?v=dQw4w9WgXcQ"), "dQw4w9WgXcQ");
+  assert.equal(extractYouTubeVideoId("https://youtu.be/dQw4w9WgXcQ?t=10"), "dQw4w9WgXcQ");
+  assert.equal(extractYouTubeVideoId("https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ"), "dQw4w9WgXcQ");
+  assert.equal(extractYouTubeVideoId("https://evil.example.com/watch?v=dQw4w9WgXcQ"), "");
+  assert.equal(extractYouTubeVideoId("javascript:alert(1)"), "");
+
+  const ytOk = validateUserTaskCreatePayload({
+    title: "Review tutorial pacing",
+    description: "Share constructive feedback on this coding tutorial",
+    instructions: "Write 2 suggestions about clarity",
+    category: "YouTube Video",
+    rewardBcp: 15,
+    requiredParticipants: 10,
+    diamondCostPerParticipant: 5,
+    externalUrl: "https://youtu.be/dQw4w9WgXcQ",
+    isYoutubeTask: true,
+  });
+  assert.equal(ytOk.ok, true);
+  assert.equal(ytOk.task.youtubeVideoId, "dQw4w9WgXcQ");
+  assert.equal(ytOk.task.category, "YouTube Video");
+
+  const ytBad = validateUserTaskCreatePayload({
+    title: "Review tutorial",
+    description: "Feedback task",
+    instructions: "Write notes",
+    category: "YouTube Video",
+    externalUrl: "https://example.com/not-youtube",
+    isYoutubeTask: true,
+  });
+  assert.equal(ytBad.ok, false);
+});
+
+test("BCP Arena Redesign: task marketplace Diamond budget lock, proportional settlement, and unused refund math", () => {
+  const budget = calculateTaskBudgetLock({
+    requiredParticipants: 10,
+    diamondCostPerParticipant: 12,
+    legacyFlatFeeDiamonds: 50,
+  });
+  assert.equal(budget.totalBudgetLocked, 120);
+  assert.equal(budget.costPerParticipant, 12);
+
+  const lock = allocateDiamondBudgetLock({ balance: 150, lockedBalance: 20, totalEarned: 200, totalSpent: 50, totalRefunded: 0 }, 120);
+  assert.equal(lock.ok, true);
+  assert.equal(lock.next.balance, 30);
+  assert.equal(lock.next.lockedBalance, 140);
+  assert.equal(lock.next.totalSpent, 170);
+
+  const failLock = allocateDiamondBudgetLock({ balance: 50 }, 120);
+  assert.equal(failLock.ok, false);
+
+  assert.equal(calculateUnusedTaskBudget({ diamondBudgetLocked: 120, diamondBudgetSettled: 36, diamondBudgetRefunded: 0 }), 84);
+  assert.equal(calculateUnusedTaskBudget({ diamondBudgetLocked: 120, diamondBudgetSettled: 120, diamondBudgetRefunded: 0 }), 0);
+  assert.equal(calculateUnusedTaskBudget({ diamondBudgetLocked: 120, diamondBudgetSettled: 50, diamondBudgetRefunded: 80 }), 0);
+});
+
+test("BCP Arena Redesign: Champion milestone eligibility, date window, and claim frequency period keys", () => {
+  const nowMs = Date.parse("2026-12-24T12:00:00.000Z");
+  assert.equal(computeChampionPeriodKey("ONCE", nowMs), "once");
+  assert.equal(computeChampionPeriodKey("DAILY", nowMs), "2026-12-24");
+  assert.equal(computeChampionPeriodKey("MONTHLY", nowMs), "2026-12");
+
+  const champ = {
+    id: "winter_champ",
+    name: "Winter Champion",
+    description: "Complete tasks and hold Diamonds",
+    imageUrl: "",
+    requiredTaskBcp: 100,
+    requiredDiamonds: 50,
+    bonusBcp: 25,
+    startAtMillis: nowMs - 86_400_000,
+    endAtMillis: nowMs + 86_400_000,
+    active: true,
+    claimFrequency: "DAILY",
+    eligibilityRuleNote: "Verified tasks only",
+  };
+  assert.equal(
+    evaluateChampionEligibility({ champion: champ, nowMs, eligibleTaskBcpEarned: 120, heldDiamonds: 60, alreadyClaimedInPeriod: false }).eligible,
+    true
+  );
+  assert.equal(
+    evaluateChampionEligibility({ champion: champ, nowMs, eligibleTaskBcpEarned: 80, heldDiamonds: 60, alreadyClaimedInPeriod: false }).eligible,
+    false
+  );
+  assert.equal(
+    evaluateChampionEligibility({ champion: champ, nowMs, eligibleTaskBcpEarned: 120, heldDiamonds: 40, alreadyClaimedInPeriod: false }).eligible,
+    false
+  );
+  assert.equal(
+    evaluateChampionEligibility({ champion: champ, nowMs, eligibleTaskBcpEarned: 120, heldDiamonds: 60, alreadyClaimedInPeriod: true }).eligible,
+    false
+  );
+  assert.equal(
+    evaluateChampionEligibility({ champion: { ...champ, active: false }, nowMs, eligibleTaskBcpEarned: 200, heldDiamonds: 200, alreadyClaimedInPeriod: false }).eligible,
+    false
+  );
+});
+
+test("BCP Arena Redesign: fixed withdrawal amount boxes, period window math, platform budget & Admin RBAC", () => {
+  const boxes = [
+    { id: "b5", amountBcp: 5, enabled: true, label: "5 BCP" },
+    { id: "b100", amountBcp: 100, enabled: true, label: "100 BCP" },
+    { id: "b500", amountBcp: 500, enabled: false, label: "500 BCP" },
+  ];
+  assert.equal(validateFixedWithdrawalAmountSelection(100, boxes, true).ok, true);
+  assert.equal(validateFixedWithdrawalAmountSelection(50, boxes, true).ok, false);
+  assert.equal(validateFixedWithdrawalAmountSelection(500, boxes, true).ok, false);
+  assert.equal(validateFixedWithdrawalAmountSelection(50, boxes, false).ok, true);
+
+  const nowMs = Date.parse("2026-12-24T15:30:00.000Z");
+  assert.equal(computeEligibilityWindowStartMs("DAILY", nowMs), Date.parse("2026-12-24T00:00:00.000Z"));
+  assert.equal(computeEligibilityWindowStartMs("LAST_7_DAYS", nowMs), Date.parse("2026-12-18T00:00:00.000Z"));
+  assert.equal(computeEligibilityWindowStartMs("LIFETIME", nowMs), 0);
+
+  const rules = {
+    enabled: true,
+    requiredTaskBcp: 50,
+    requiredDiamondsEarned: 20,
+    periodMode: "DAILY",
+    manualAdminApprovalRequired: true,
+    allowLegacyBalanceOnly: false,
+  };
+  assert.equal(
+    evaluateWithdrawalCriteria({ rules, taskBcpEarnedInPeriod: 50, bonusEarnedInPeriod: 20, platformBudgetRemainingBcp: 500, requestedAmountBcp: 100 }).eligible,
+    true
+  );
+  assert.equal(
+    evaluateWithdrawalCriteria({ rules, taskBcpEarnedInPeriod: 49, bonusEarnedInPeriod: 20, platformBudgetRemainingBcp: 500, requestedAmountBcp: 100 }).eligible,
+    false
+  );
+  assert.equal(
+    evaluateWithdrawalCriteria({ rules, taskBcpEarnedInPeriod: 50, bonusEarnedInPeriod: 20, platformBudgetRemainingBcp: 50, requestedAmountBcp: 100 }).eligible,
+    false
+  );
+
+  // Admin RBAC matrix
+  assert.equal(canAdminRolePerform("SUPER_ADMIN", "RBAC"), true);
+  assert.equal(canAdminRolePerform("SUPER_ADMIN", "WITHDRAW_PAYOUTS"), true);
+  assert.equal(canAdminRolePerform("MODERATOR", "TASKS"), true);
+  assert.equal(canAdminRolePerform("MODERATOR", "YOUTUBE"), true);
+  assert.equal(canAdminRolePerform("MODERATOR", "WITHDRAW_PAYOUTS"), false);
+  assert.equal(canAdminRolePerform("MODERATOR", "RBAC"), false);
+  assert.equal(canAdminRolePerform("FINANCE_ADMIN", "WITHDRAW_PAYOUTS"), true);
+  assert.equal(canAdminRolePerform("FINANCE_ADMIN", "WITHDRAW_RULES"), true);
+  assert.equal(canAdminRolePerform("FINANCE_ADMIN", "CONVERSION"), true);
+  assert.equal(canAdminRolePerform("FINANCE_ADMIN", "ADS"), false);
+  assert.equal(canAdminRolePerform("FINANCE_ADMIN", "RBAC"), false);
+});
+
+test("Audit fix #1: Diamond credits/debits/refunds preserve lockedBalance and emit safe updateMask", async () => {
+  const wallet = { balance: 40, lockedBalance: 150, totalEarned: 200, totalSpent: 150, totalRefunded: 0 };
+
+  const credited = allocateDiamondCredit(wallet, 10);
+  assert.equal(credited.ok, true);
+  if (!credited.ok) return;
+  assert.equal(credited.next.lockedBalance, 150);
+  assert.equal(credited.next.balance, 50);
+
+  const debited = allocateDiamondDebit(credited.next, 20);
+  assert.equal(debited.ok, true);
+  if (!debited.ok) return;
+  assert.equal(debited.next.lockedBalance, 150);
+  assert.equal(debited.next.balance, 30);
+
+  const refunded = allocateDiamondRefund(debited.next, 20);
+  assert.equal(refunded.ok, true);
+  if (!refunded.ok) return;
+  assert.equal(refunded.next.lockedBalance, 150);
+  assert.equal(refunded.next.balance, 50);
+
+  // Existing document write MUST use updateMask excluding lockedBalance so locked task budgets are never wiped.
+  const existingWrite = buildDiamondWalletWrite({
+    resourceName: "projects/p/databases/d/documents/diamond_wallets/u1",
+    userId: "u1",
+    hasExistingDoc: true,
+    updateTime: "2026-12-25T00:00:00Z",
+    next: credited.next,
+    nowIso: "2026-12-25T01:00:00Z",
+  });
+  assert.deepEqual(existingWrite.currentDocument, { updateTime: "2026-12-25T00:00:00Z" });
+  assert.ok(existingWrite.updateMask && Array.isArray(existingWrite.updateMask.fieldPaths));
+  assert.equal(existingWrite.updateMask.fieldPaths.includes("lockedBalance"), false);
+
+  // New document write initializes lockedBalance explicitly.
+  const newWrite = buildDiamondWalletWrite({
+    resourceName: "projects/p/databases/d/documents/diamond_wallets/u2",
+    userId: "u2",
+    hasExistingDoc: false,
+    next: { balance: 10, lockedBalance: 0, totalEarned: 10, totalSpent: 0, totalRefunded: 0 },
+    nowIso: "2026-12-25T01:00:00Z",
+  });
+  assert.deepEqual(newWrite.currentDocument, { exists: false });
+  assert.equal(newWrite.update.fields.lockedBalance.integerValue, "0");
+
+  // Retry helper propagates lockedBalance cleanly.
+  let capturedLocked = -1;
+  const retryRes = await executeDiamondCreditWithRetry({
+    rewardDiamonds: 5,
+    backoffMs: [0],
+    readWalletAndLedger: async () => ({
+      walletDoc: { updateTime: "2026-12-25T00:00:00Z" },
+      existingLedger: null,
+      currentBalance: 10,
+      lockedBalance: 120,
+      totalEarned: 130,
+      totalSpent: 120,
+      totalRefunded: 0,
+    }),
+    commitCredit: async ({ next }) => {
+      capturedLocked = next.lockedBalance ?? -1;
+      return { ok: true, status: 200 };
+    },
+    readFinalLedgerBalance: async () => null,
+  });
+  assert.equal(retryRes.rewardDiamonds, 5);
+  assert.equal(capturedLocked, 120);
+
+  // Production Worker writers all route through buildDiamondWalletWrite (no unmasked overwrites).
+  const fs = await import("node:fs");
+  const path = await import("node:path");
+  const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../../..");
+  const workerSrc = fs.readFileSync(path.join(repoRoot, "backend/cloudflare-worker/src/index.ts"), "utf8");
+  for (const fnName of ["creditDiamondsAfterBcpCommit", "reconcileMissingDiamondCredit", "refundDiamondTaskCreationOnce"]) {
+    const start = workerSrc.indexOf(`async function ${fnName}(`);
+    assert.ok(start > 0, `Expected ${fnName}`);
+    const body = workerSrc.slice(start, start + 3500);
+    assert.ok(body.includes("buildDiamondWalletWrite("), `${fnName} must use buildDiamondWalletWrite`);
+  }
+});
+
+test("Audit fix #2: firestore.indexes.json covers real compound queries and Worker throws explicit FirestoreQueryError", async () => {
+  const fs = await import("node:fs");
+  const path = await import("node:path");
+  const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../../..");
+
+  const firebaseJson = JSON.parse(fs.readFileSync(path.join(repoRoot, "firebase.json"), "utf8"));
+  assert.equal(firebaseJson.firestore[0].indexes, "firestore.indexes.json");
+
+  const indexesDoc = JSON.parse(fs.readFileSync(path.join(repoRoot, "firestore.indexes.json"), "utf8"));
+  assert.ok(Array.isArray(indexesDoc.indexes));
+  const hasIndex = (collection, fields) =>
+    indexesDoc.indexes.some(
+      (idx) =>
+        idx.collectionGroup === collection &&
+        idx.fields.map((f) => f.fieldPath).join(",") === fields.join(",")
+    );
+
+  // Verified against actual compound queries in index.ts and LudoRepository.kt
+  assert.equal(hasIndex("transactions", ["userId", "source"]), true);
+  assert.equal(hasIndex("diamond_ledger", ["userId", "type"]), true);
+  assert.equal(hasIndex("referral_payouts", ["referrerUserId", "status"]), true);
+  assert.equal(hasIndex("referrals", ["referrerUserId", "status"]), true);
+  assert.equal(hasIndex("ludo_rooms", ["visibility", "roomCode"]), true);
+
+  const wf = fs.readFileSync(path.join(repoRoot, ".github/workflows/deploy-production.yml"), "utf8");
+  assert.ok(wf.includes("workflow_dispatch:"));
+  assert.ok(wf.includes('if [ "$CONFIRM_PRODUCTION" != "DEPLOY" ]'));
+  assert.ok(wf.includes('assert.equal(fb.firestore[0].indexes, "firestore.indexes.json"'));
+  assert.ok(wf.includes("deploy --only firestore:rules,firestore:indexes --project lifereset-e709f --non-interactive"));
+  assert.equal(wf.includes("deploy --only firestore:rules --project lifereset-e709f"), false);
+
+  const missingIdxErr = buildFirestoreQueryFailureError(
+    "transactions",
+    400,
+    "FAILED_PRECONDITION: The query requires an index."
+  );
+  assert.ok(missingIdxErr instanceof FirestoreQueryError);
+  assert.equal(missingIdxErr.code, "FIRESTORE_INDEX_MISSING");
+  assert.equal(missingIdxErr.status, 503);
+  assert.match(missingIdxErr.message, /firestore\.indexes\.json/);
+
+  const genericErr = buildFirestoreQueryFailureError("diamond_ledger", 500, "Internal error");
+  assert.equal(genericErr.code, "FIRESTORE_QUERY_FAILED");
+  assert.equal(genericErr.status, 502);
+
+  // Ensure queryUserDocsSince no longer silently returns [] on !res.ok
+  const workerSrc = fs.readFileSync(path.join(repoRoot, "backend/cloudflare-worker/src/index.ts"), "utf8");
+  const qStart = workerSrc.indexOf("async function queryUserDocsSince(");
+  const qBody = workerSrc.slice(qStart, qStart + 1800);
+  assert.equal(qBody.includes("if (!res.ok) return []"), false);
+  assert.ok(qBody.includes("throw buildFirestoreQueryFailureError("));
+});
+
+test("Audit fix #3 & #6: Full-UID Champion claim IDs, active filtering, and concurrency verify guard", async () => {
+  const uidA = "abcdefghij123456_USER_ALPHA_01";
+  const uidB = "abcdefghij123456_USER_BETA_02";
+  const claimA = buildChampionClaimId("champ_monthly", uidA, "2026-12");
+  const claimB = buildChampionClaimId("champ_monthly", uidB, "2026-12");
+
+  // Two UIDs sharing the same 16-char prefix MUST produce distinct claim IDs containing their full UID.
+  assert.notEqual(claimA, claimB);
+  assert.ok(claimA.includes(uidA));
+  assert.ok(claimB.includes(uidB));
+  assert.ok(claimA.length <= 128);
+
+  // Very long championId shrinks before ever truncating the full user UID.
+  const longChamp = "c".repeat(80);
+  const longClaim = buildChampionClaimId(longChamp, uidA, "2026-12-25");
+  assert.ok(longClaim.length <= 128);
+  assert.ok(longClaim.includes(uidA));
+
+  // Legacy truncated ID preserved strictly for backward-compatible duplicate detection.
+  const legacyA = buildLegacyChampionClaimId("champ_monthly", uidA, "2026-12");
+  assert.equal(legacyA, `chc_champ_monthly_${uidA.slice(0, 16)}_2026-12`);
+
+  // Inactive Champions are hidden from user-facing progress responses.
+  const filtered = filterActiveChampionsForUser([
+    { id: "c1", active: true },
+    { id: "c2", active: false },
+    { id: "c3", active: true },
+  ]);
+  assert.deepEqual(filtered.map((c) => c.id), ["c1", "c3"]);
+
+  // Worker claim handler rejects inactive Champions and uses Firestore verify precondition.
+  const fs = await import("node:fs");
+  const path = await import("node:path");
+  const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../../..");
+  const workerSrc = fs.readFileSync(path.join(repoRoot, "backend/cloudflare-worker/src/index.ts"), "utf8");
+  const cStart = workerSrc.indexOf("async function handleChampionClaim(");
+  const cEnd = workerSrc.indexOf("async function handleAdminChampionSave(", cStart);
+  const cBody = workerSrc.slice(cStart, cEnd);
+  assert.ok(cBody.includes("if (!c.active)"), "handleChampionClaim must reject inactive Champions");
+  assert.ok(cBody.includes("buildChampionClaimId("), "handleChampionClaim must use full-UID claim ID");
+  assert.ok(cBody.includes("verify: `${prefix}/champions/${championId}`"), "handleChampionClaim must verify champion updateTime");
+});
+
+test("Audit fix #5 & #7: Task claim checks parent task moderationStatus and eligibility counts only verified eligible BCP", async () => {
+  assert.equal(
+    evaluateTaskEligibilityForClaim({
+      submissionStatus: "APPROVED",
+      parentTaskExists: true,
+      parentTaskModerationStatus: "APPROVED",
+      parentTaskPaidWithDiamonds: true,
+    }).ok,
+    true
+  );
+  assert.equal(
+    evaluateTaskEligibilityForClaim({
+      submissionStatus: "APPROVED",
+      parentTaskExists: true,
+      parentTaskModerationStatus: "",
+      parentTaskPaidWithDiamonds: false,
+    }).ok,
+    true
+  );
+  assert.equal(
+    evaluateTaskEligibilityForClaim({
+      submissionStatus: "APPROVED",
+      parentTaskExists: true,
+      parentTaskModerationStatus: "",
+      parentTaskPaidWithDiamonds: true,
+    }).ok,
+    false
+  );
+  assert.equal(
+    evaluateTaskEligibilityForClaim({
+      submissionStatus: "APPROVED",
+      parentTaskExists: true,
+      parentTaskModerationStatus: "REJECTED",
+      parentTaskPaidWithDiamonds: false,
+    }).ok,
+    false
+  );
+  assert.equal(
+    evaluateTaskEligibilityForClaim({
+      submissionStatus: "APPROVED",
+      parentTaskExists: true,
+      parentTaskModerationStatus: "PAUSED",
+      parentTaskPaidWithDiamonds: true,
+    }).ok,
+    false
+  );
+  assert.equal(
+    evaluateTaskEligibilityForClaim({
+      submissionStatus: "APPROVED",
+      parentTaskExists: false,
+      parentTaskModerationStatus: "",
+      parentTaskPaidWithDiamonds: false,
+    }).ok,
+    false
+  );
+  assert.equal(
+    evaluateTaskEligibilityForClaim({
+      submissionStatus: "PENDING",
+      parentTaskExists: true,
+      parentTaskModerationStatus: "APPROVED",
+      parentTaskPaidWithDiamonds: false,
+    }).ok,
+    false
+  );
+
+  // Eligibility metric filter rejects unverified/non-eligible/GAME_POINTS task reward records
+  assert.equal(
+    isEligibleVerifiedTaskRewardTx({ status: "COMPLETED", withdrawableEligible: true, currencyBucket: "BCP", ssvVerified: true, verificationMode: "SSV" }),
+    true
+  );
+  assert.equal(
+    isEligibleVerifiedTaskRewardTx({ status: "COMPLETED", withdrawableEligible: false, currencyBucket: "BCP", ssvVerified: true, verificationMode: "SSV" }),
+    false
+  );
+  assert.equal(
+    isEligibleVerifiedTaskRewardTx({ status: "COMPLETED", withdrawableEligible: true, currencyBucket: "GAME_POINTS", ssvVerified: true, verificationMode: "SSV" }),
+    false
+  );
+  assert.equal(
+    isEligibleVerifiedTaskRewardTx({ status: "COMPLETED", withdrawableEligible: true, currencyBucket: "BCP", ssvVerified: false, verificationMode: "CLIENT_CALLBACK" }),
+    false
+  );
+  assert.equal(
+    isEligibleVerifiedTaskRewardTx({ status: "REVERSED", withdrawableEligible: true, currencyBucket: "BCP", ssvVerified: true, verificationMode: "SSV" }),
+    false
+  );
+
+  // Sanity-check firestore.rules keeps non-cashable enforcement and clean tx_chc_ regex (no invalid JS ternary)
+  const fs = await import("node:fs");
+  const path = await import("node:path");
+  const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../../..");
+  const rules = fs.readFileSync(path.join(repoRoot, "firestore.rules"), "utf8");
+  assert.ok(rules.includes("tx_chc_[a-zA-Z0-9_\\\\-]+_"));
+  assert.equal(rules.includes("request.auth.uid.size() >= 1 ?"), false);
+  assert.ok(rules.includes("(d.source != 'ADMOB_REWARD' || d.withdrawableEligible == false)"));
+  assert.ok(rules.includes("(d.source != 'UNITY_AD_REWARD' || d.withdrawableEligible == false)"));
+  assert.ok(rules.includes("(d.source != 'META_AD_REWARD' || d.withdrawableEligible == false)"));
+});
+
+test("Super Admin BOOTSTRAP_ADMIN_EMAIL is synchronized to souvikpati22@gmail.com with strict authorization checks", async () => {
+  const fs = await import("node:fs");
+  const path = await import("node:path");
+  const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../../..");
+  const EXPECTED_ADMIN = "souvikpati22@gmail.com";
+
+  // 1. wrangler.toml
+  const toml = fs.readFileSync(path.join(repoRoot, "backend/cloudflare-worker/wrangler.toml"), "utf8");
+  const tomlAdmin = (toml.match(/^BOOTSTRAP_ADMIN_EMAIL\s*=\s*"([^"]*)"/m) || [])[1];
+  assert.equal(tomlAdmin, EXPECTED_ADMIN);
+
+  // 2. firestore.rules (all 3 bootstrap checks + email_verified guards + zero other @gmail.com emails)
+  const rules = fs.readFileSync(path.join(repoRoot, "firestore.rules"), "utf8");
+  const ruleEmails = [...rules.matchAll(/request\.auth\.token\.email\s*==\s*'([^']+)'/g)].map((m) => m[1]);
+  assert.equal(ruleEmails.length, 3);
+  for (const email of ruleEmails) {
+    assert.equal(email, EXPECTED_ADMIN);
+  }
+  const uniqueRuleGmails = [...new Set([...rules.matchAll(/[a-zA-Z0-9._%+-]+@gmail\.com/gi)].map((m) => m[0]))];
+  assert.deepEqual(uniqueRuleGmails, [EXPECTED_ADMIN]);
+  // Verify email_verified guard accompanies every bootstrap admin email check in firestore.rules
+  assert.equal((rules.match(/email_verified['"]?\s*(?:in\s+request\.auth\.token|==\s*true)/g) || []).length >= 6, true);
+  assert.ok(rules.includes("request.resource.data.role in ['SUPER_ADMIN', 'MODERATOR', 'FINANCE_ADMIN']"));
+  assert.ok(rules.includes("userId != request.auth.uid"));
+
+  // 3. Android RewardDomainLogic.kt
+  const kt = fs.readFileSync(path.join(repoRoot, "app/src/main/java/com/example/domain/RewardDomainLogic.kt"), "utf8");
+  const ktAdmin = (kt.match(/const\s+val\s+BOOTSTRAP_ADMIN_EMAIL\s*=\s*"([^"]+)"/) || [])[1];
+  assert.equal(ktAdmin, EXPECTED_ADMIN);
+  assert.ok(kt.includes("if (!isEmailVerified || email.isNullOrBlank()) return false"));
+
+  // 4. deploy-production.yml fail-closed guard checks all three files against EXPECTED_ADMIN
+  const wf = fs.readFileSync(path.join(repoRoot, ".github/workflows/deploy-production.yml"), "utf8");
+  const wfAdmin = (wf.match(/const\s+EXPECTED_ADMIN\s*=\s*"([^"]+)";/) || [])[1];
+  assert.equal(wfAdmin, EXPECTED_ADMIN);
+  assert.ok(wf.includes('assert.equal(readVar("BOOTSTRAP_ADMIN_EMAIL"), EXPECTED_ADMIN'));
+  assert.ok(wf.includes("firestore.rules bootstrap admin email mismatch"));
+  assert.ok(wf.includes("RewardDomainLogic.kt BOOTSTRAP_ADMIN_EMAIL mismatch"));
+
+  // 5. Worker index.ts never hardcodes another admin email and requires emailVerified on every bootstrap check
+  const workerSrc = fs.readFileSync(path.join(repoRoot, "backend/cloudflare-worker/src/index.ts"), "utf8");
+  assert.equal(/[a-zA-Z0-9._%+-]+@gmail\.com/i.test(workerSrc), false);
+  const bootstrapChecks = workerSrc.match(/user\.emailVerified\s*&&\s*user\.email\.toLowerCase\(\)\s*===\s*env\.BOOTSTRAP_ADMIN_EMAIL\.toLowerCase\(\)/g) || [];
+  assert.equal(bootstrapChecks.length, 3);
+  assert.ok(workerSrc.includes('return { authorized: true, role: "SUPER_ADMIN" };'));
+  assert.ok(workerSrc.includes('return { authorized: false, role: "NONE" };'));
 });

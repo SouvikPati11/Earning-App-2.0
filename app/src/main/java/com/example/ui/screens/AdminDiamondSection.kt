@@ -64,11 +64,19 @@ fun AdminDiamondSection(
     onSaveConfig: (DiamondConfigPayload) -> Unit
 ) {
     var taskFeeText by remember { mutableStateOf(config.taskCreationFeeDiamonds.toString()) }
+    var conversionEnabled by remember { mutableStateOf(config.conversionEnabled) }
+    var conversionRateText by remember { mutableStateOf(config.conversionRateDiamondsPerBcp.toString()) }
+    var minConvertText by remember { mutableStateOf(config.minConversionBcp.toString()) }
+    var maxConvertText by remember { mutableStateOf(config.maxConversionBcp.toString()) }
     var subTab by remember { mutableStateOf("CONFIG") }
     val placementDrafts = remember { mutableStateMapOf<String, String>() }
 
     LaunchedEffect(config) {
         taskFeeText = config.taskCreationFeeDiamonds.toString()
+        conversionEnabled = config.conversionEnabled
+        conversionRateText = config.conversionRateDiamondsPerBcp.toString()
+        minConvertText = config.minConversionBcp.toString()
+        maxConvertText = config.maxConversionBcp.toString()
         DiamondConfigPayload.eligiblePlacements.forEach { meta ->
             val current = config.rewardByPlacement[meta.key] ?: 0L
             placementDrafts[meta.key] = (if (current > 0L) current else meta.defaultReward).toString()
@@ -213,6 +221,65 @@ fun AdminDiamondSection(
                             }
                         }
 
+                        HorizontalDivider()
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    "One-Way BCP → Diamond Conversion",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    "Diamonds can NEVER convert back into BCP",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = conversionEnabled,
+                                onCheckedChange = { conversionEnabled = it },
+                                modifier = Modifier.testTag("admin_diamond_convert_switch")
+                            )
+                        }
+
+                        OutlinedTextField(
+                            value = conversionRateText,
+                            onValueChange = { raw ->
+                                conversionRateText = raw.filter { it.isDigit() || it == '.' }.take(8)
+                            },
+                            label = { Text("Rate (Diamonds per 1 BCP)") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth().testTag("admin_diamond_convert_rate_input")
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = minConvertText,
+                                onValueChange = { minConvertText = it.filter(Char::isDigit).take(6) },
+                                label = { Text("Min BCP") },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                singleLine = true,
+                                modifier = Modifier.weight(1f).testTag("admin_diamond_convert_min_input")
+                            )
+                            OutlinedTextField(
+                                value = maxConvertText,
+                                onValueChange = { maxConvertText = it.filter(Char::isDigit).take(7) },
+                                label = { Text("Max BCP") },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                singleLine = true,
+                                modifier = Modifier.weight(1f).testTag("admin_diamond_convert_max_input")
+                            )
+                        }
+
                         Tactile3dButton(
                             text = if (isSaving) "Saving..." else "Save Diamond Settings",
                             icon = Icons.Filled.Save,
@@ -225,15 +292,22 @@ fun AdminDiamondSection(
                             onClick = {
                                 val fee = taskFeeText.toLongOrNull()?.coerceIn(1L, 100_000L)
                                     ?: config.taskCreationFeeDiamonds
+                                val rate = (conversionRateText.toDoubleOrNull() ?: config.conversionRateDiamondsPerBcp).coerceIn(0.1, 1000.0)
+                                val minBcp = (minConvertText.toLongOrNull() ?: config.minConversionBcp).coerceAtLeast(1L)
+                                val maxBcp = (maxConvertText.toLongOrNull() ?: config.maxConversionBcp).coerceAtLeast(minBcp)
                                 val map = DiamondConfigPayload.eligiblePlacements.associate { meta ->
                                     val parsed = placementDrafts[meta.key]?.toLongOrNull() ?: 0L
                                     val v = (if (parsed > 0L) parsed else meta.defaultReward).coerceIn(1L, 10_000L)
                                     meta.key to v
                                 }
                                 onSaveConfig(
-                                    DiamondConfigPayload(
+                                    config.copy(
                                         enabled = true,
                                         taskCreationFeeDiamonds = fee,
+                                        conversionEnabled = conversionEnabled,
+                                        conversionRateDiamondsPerBcp = rate,
+                                        minConversionBcp = minBcp,
+                                        maxConversionBcp = maxBcp,
                                         rewardByPlacement = map
                                     )
                                 )

@@ -1413,10 +1413,15 @@ export interface DiamondConfig {
   enabled: boolean;
   taskCreationFeeDiamonds: number;
   rewardByPlacement: Record<string, number>;
+  conversionEnabled?: boolean;
+  conversionRateDiamondsPerBcp?: number;
+  minConversionBcp?: number;
+  maxConversionBcp?: number;
 }
 
 export interface DiamondWalletState {
   balance: number;
+  lockedBalance?: number;
   totalEarned: number;
   totalSpent: number;
   totalRefunded: number;
@@ -1425,6 +1430,10 @@ export interface DiamondWalletState {
 export const DEFAULT_DIAMOND_CONFIG: DiamondConfig = {
   enabled: true,
   taskCreationFeeDiamonds: 50,
+  conversionEnabled: true,
+  conversionRateDiamondsPerBcp: 2,
+  minConversionBcp: 10,
+  maxConversionBcp: 100_000,
   rewardByPlacement: {
     watch_ad: 10,
     scratch_card: 5,
@@ -1442,6 +1451,10 @@ export function normalizeDiamondConfig(raw: Partial<DiamondConfig> | null | unde
     return {
       enabled: true,
       taskCreationFeeDiamonds: DEFAULT_DIAMOND_CONFIG.taskCreationFeeDiamonds,
+      conversionEnabled: DEFAULT_DIAMOND_CONFIG.conversionEnabled,
+      conversionRateDiamondsPerBcp: DEFAULT_DIAMOND_CONFIG.conversionRateDiamondsPerBcp,
+      minConversionBcp: DEFAULT_DIAMOND_CONFIG.minConversionBcp,
+      maxConversionBcp: DEFAULT_DIAMOND_CONFIG.maxConversionBcp,
       rewardByPlacement: { ...DEFAULT_DIAMOND_CONFIG.rewardByPlacement },
     };
   }
@@ -1451,6 +1464,19 @@ export function normalizeDiamondConfig(raw: Partial<DiamondConfig> | null | unde
   const taskCreationFeeDiamonds = Number.isFinite(rawFee)
     ? Math.max(1, Math.min(100_000, Math.floor(rawFee)))
     : DEFAULT_DIAMOND_CONFIG.taskCreationFeeDiamonds;
+  const conversionEnabled = typeof raw.conversionEnabled === "boolean" ? raw.conversionEnabled : true;
+  const rawRate = Number(raw.conversionRateDiamondsPerBcp);
+  const conversionRateDiamondsPerBcp = Number.isFinite(rawRate) && rawRate > 0
+    ? Math.min(1000, rawRate)
+    : 2;
+  const rawMinConv = Number(raw.minConversionBcp);
+  const minConversionBcp = Number.isFinite(rawMinConv) && rawMinConv >= 1
+    ? Math.floor(rawMinConv)
+    : 10;
+  const rawMaxConv = Number(raw.maxConversionBcp);
+  const maxConversionBcp = Number.isFinite(rawMaxConv) && rawMaxConv >= minConversionBcp
+    ? Math.min(1_000_000, Math.floor(rawMaxConv))
+    : Math.max(minConversionBcp, 100_000);
   const merged: Record<string, number> = { ...DEFAULT_DIAMOND_CONFIG.rewardByPlacement };
   if (raw.rewardByPlacement && typeof raw.rewardByPlacement === "object") {
     for (const [k, v] of Object.entries(raw.rewardByPlacement)) {
@@ -1462,7 +1488,15 @@ export function normalizeDiamondConfig(raw: Partial<DiamondConfig> | null | unde
       }
     }
   }
-  return { enabled, taskCreationFeeDiamonds, rewardByPlacement: merged };
+  return {
+    enabled,
+    taskCreationFeeDiamonds,
+    conversionEnabled,
+    conversionRateDiamondsPerBcp,
+    minConversionBcp,
+    maxConversionBcp,
+    rewardByPlacement: merged,
+  };
 }
 
 export function resolveDiamondRewardForPlacement(
@@ -1525,6 +1559,78 @@ export function evaluateVerifiedAdPayoutGate(input: {
   return { action: "ALLOW_SETTLEMENT" };
 }
 
+export class FirestoreQueryError extends Error {
+  status: number;
+  code: string;
+  constructor(message: string, status = 503, code = "FIRESTORE_QUERY_FAILED") {
+    super(message);
+    this.name = "FirestoreQueryError";
+    this.status = status;
+    this.code = code;
+  }
+}
+
+export function buildFirestoreQueryFailureError(
+  collectionId: string,
+  httpStatus: number,
+  responseBody: string
+): FirestoreQueryError {
+  const lower = String(responseBody ?? "").toLowerCase();
+  const isMissingIndex =
+    lower.includes("requires an index") ||
+    lower.includes("failed_precondition") ||
+    lower.includes("index not found");
+  const code = isMissingIndex ? "FIRESTORE_INDEX_MISSING" : "FIRESTORE_QUERY_FAILED";
+  const shortDetail = String(responseBody ?? "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 220);
+  const msg = isMissingIndex
+    ? `Required Firestore index is missing for "${collectionId}" (HTTP ${httpStatus}). Deploy firestore.indexes.json and try again.`
+    : `Firestore query failed for "${collectionId}" (HTTP ${httpStatus})${shortDetail ? `: ${shortDetail}` : "."}`;
+  return new FirestoreQueryError(msg, isMissingIndex ? 503 : 502, code);
+}
+
+export function buildDiamondWalletWrite(input: {
+  resourceName: string;
+  userId: string;
+  hasExistingDoc: boolean;
+  updateTime?: string;
+  next: DiamondWalletState;
+  nowIso: string;
+}): Record<string, unknown> {
+  const safeLocked = Math.max(0, Math.floor(Number(input.next.lockedBalance ?? 0)));
+  const fields: Record<string, unknown> = {
+    userId: { stringValue: input.userId },
+    balance: { integerValue: String(input.next.balance) },
+    totalEarned: { integerValue: String(input.next.totalEarned) },
+    totalSpent: { integerValue: String(input.next.totalSpent) },
+    totalRefunded: { integerValue: String(input.next.totalRefunded) },
+    updatedAt: { timestampValue: input.nowIso },
+  };
+  if (input.hasExistingDoc) {
+    // Use an explicit updateMask so lockedBalance and any future wallet fields are never wiped.
+    return {
+      currentDocument: { updateTime: input.updateTime },
+      updateMask: {
+        fieldPaths: ["userId", "balance", "totalEarned", "totalSpent", "totalRefunded", "updatedAt"],
+      },
+      update: {
+        name: input.resourceName,
+        fields,
+      },
+    };
+  }
+  fields.lockedBalance = { integerValue: String(safeLocked) };
+  return {
+    currentDocument: { exists: false },
+    update: {
+      name: input.resourceName,
+      fields,
+    },
+  };
+}
+
 export async function executeDiamondCreditWithRetry(input: {
   rewardDiamonds: number;
   maxAttempts?: number;
@@ -1534,6 +1640,7 @@ export async function executeDiamondCreditWithRetry(input: {
     walletDoc: Record<string, unknown> | null;
     existingLedger: Record<string, unknown> | null;
     currentBalance: number;
+    lockedBalance?: number;
     totalEarned: number;
     totalSpent: number;
     totalRefunded: number;
@@ -1576,6 +1683,7 @@ export async function executeDiamondCreditWithRetry(input: {
     const credit = allocateDiamondCredit(
       {
         balance: snap.currentBalance,
+        lockedBalance: snap.lockedBalance,
         totalEarned: snap.totalEarned,
         totalSpent: snap.totalSpent,
         totalRefunded: snap.totalRefunded,
@@ -1623,6 +1731,7 @@ export function allocateDiamondCredit(
     return { ok: false, status: 400, message: "Diamond credit amount must be a positive integer." };
   }
   const bal = Math.max(0, Math.floor(Number(current?.balance ?? 0)));
+  const locked = Math.max(0, Math.floor(Number(current?.lockedBalance ?? 0)));
   const earned = Math.max(0, Math.floor(Number(current?.totalEarned ?? 0)));
   const spent = Math.max(0, Math.floor(Number(current?.totalSpent ?? 0)));
   const refunded = Math.max(0, Math.floor(Number(current?.totalRefunded ?? 0)));
@@ -1631,6 +1740,7 @@ export function allocateDiamondCredit(
     credited: amt,
     next: {
       balance: bal + amt,
+      ...(current?.lockedBalance !== undefined ? { lockedBalance: locked } : {}),
       totalEarned: earned + amt,
       totalSpent: spent,
       totalRefunded: refunded,
@@ -1647,6 +1757,7 @@ export function allocateDiamondDebit(
     return { ok: false, status: 400, message: "Task creation Diamond fee must be a positive integer." };
   }
   const bal = Math.max(0, Math.floor(Number(current?.balance ?? 0)));
+  const locked = Math.max(0, Math.floor(Number(current?.lockedBalance ?? 0)));
   const earned = Math.max(0, Math.floor(Number(current?.totalEarned ?? 0)));
   const spent = Math.max(0, Math.floor(Number(current?.totalSpent ?? 0)));
   const refunded = Math.max(0, Math.floor(Number(current?.totalRefunded ?? 0)));
@@ -1662,6 +1773,7 @@ export function allocateDiamondDebit(
     debited: fee,
     next: {
       balance: bal - fee,
+      ...(current?.lockedBalance !== undefined ? { lockedBalance: locked } : {}),
       totalEarned: earned,
       totalSpent: spent + fee,
       totalRefunded: refunded,
@@ -1678,6 +1790,7 @@ export function allocateDiamondRefund(
     return { ok: false, status: 400, message: "Diamond refund amount must be a positive integer." };
   }
   const bal = Math.max(0, Math.floor(Number(current?.balance ?? 0)));
+  const locked = Math.max(0, Math.floor(Number(current?.lockedBalance ?? 0)));
   const earned = Math.max(0, Math.floor(Number(current?.totalEarned ?? 0)));
   const spent = Math.max(0, Math.floor(Number(current?.totalSpent ?? 0)));
   const refunded = Math.max(0, Math.floor(Number(current?.totalRefunded ?? 0)));
@@ -1686,6 +1799,7 @@ export function allocateDiamondRefund(
     refunded: amt,
     next: {
       balance: bal + amt,
+      ...(current?.lockedBalance !== undefined ? { lockedBalance: locked } : {}),
       totalEarned: earned,
       totalSpent: Math.max(0, spent - amt),
       totalRefunded: refunded + amt,
@@ -1699,11 +1813,65 @@ export interface UserTaskCreateInput {
   instructions?: string;
   category?: string;
   rewardBcp?: number;
+  requiredParticipants?: number;
+  diamondCostPerParticipant?: number;
   externalUrl?: string;
   requiresScreenshot?: boolean;
   requiresText?: boolean;
   requiresReference?: boolean;
   requiresUrl?: boolean;
+  isYoutubeTask?: boolean;
+}
+
+const PROHIBITED_ENGAGEMENT_PATTERNS: RegExp[] = [
+  /\b(fake|buy|paid|boost|artificial|bot)\s+(followers?|subscribers?|subs|likes?|views?|comments?|watch\s*time|watchtime)\b/i,
+  /\b(sub\s*4\s*sub|sub4sub|follow\s*4\s*follow|f4f|like\s*4\s*like|l4l|watch\s*4\s*watch|w4w)\b/i,
+  /\b(subscribe\s+and\s+(like|comment|screenshot)|must\s+subscribe|like\s+this\s+video\s+for\s+(reward|points|bcp)|watch\s+to\s+earn\s+view)\b/i,
+];
+
+export function validateCompliantTaskContent(input: {
+  title: string;
+  description: string;
+  instructions: string;
+}): { ok: true } | { ok: false; status: number; message: string } {
+  const combined = `${input.title}\n${input.description}\n${input.instructions}`;
+  for (const pat of PROHIBITED_ENGAGEMENT_PATTERNS) {
+    if (pat.test(combined)) {
+      return {
+        ok: false,
+        status: 400,
+        message:
+          "Prohibited engagement manipulation detected. Tasks cannot incentivize fake followers, likes, subscribers, or artificial views. Use educational, research, feedback, or content-review tasks instead.",
+      };
+    }
+  }
+  return { ok: true };
+}
+
+export function extractYouTubeVideoId(rawUrl: string): string {
+  const trimmed = String(rawUrl ?? "").trim();
+  if (!trimmed) return "";
+  try {
+    const parsed = new URL(trimmed);
+    const host = parsed.hostname.toLowerCase().replace(/^www\./, "").replace(/^m\./, "");
+    let id = "";
+    if (host === "youtu.be") {
+      id = parsed.pathname.replace(/^\/+/, "").split("/")[0] ?? "";
+    } else if (host === "youtube.com" || host === "youtube-nocookie.com") {
+      if (parsed.pathname === "/watch") {
+        id = parsed.searchParams.get("v") ?? "";
+      } else if (parsed.pathname.startsWith("/embed/")) {
+        id = parsed.pathname.slice("/embed/".length).split("/")[0] ?? "";
+      } else if (parsed.pathname.startsWith("/shorts/")) {
+        id = parsed.pathname.slice("/shorts/".length).split("/")[0] ?? "";
+      } else if (parsed.pathname.startsWith("/live/")) {
+        id = parsed.pathname.slice("/live/".length).split("/")[0] ?? "";
+      }
+    }
+    return /^[a-zA-Z0-9_-]{11}$/.test(id) ? id : "";
+  } catch {
+    return "";
+  }
 }
 
 export function validateUserTaskCreatePayload(input: UserTaskCreateInput | null | undefined):
@@ -1715,7 +1883,11 @@ export function validateUserTaskCreatePayload(input: UserTaskCreateInput | null 
         instructions: string;
         category: string;
         rewardBcp: number;
+        requiredParticipants: number;
+        diamondCostPerParticipant: number;
         externalUrl: string;
+        isYoutubeTask: boolean;
+        youtubeVideoId: string;
         requiresScreenshot: boolean;
         requiresText: boolean;
         requiresReference: boolean;
@@ -1729,9 +1901,15 @@ export function validateUserTaskCreatePayload(input: UserTaskCreateInput | null 
   const title = String(input.title ?? "").trim();
   const description = String(input.description ?? "").trim();
   const instructions = String(input.instructions ?? "").trim();
-  const category = String(input.category ?? "Social").trim();
+  const category = String(input.category ?? "Education").trim();
   const externalUrl = String(input.externalUrl ?? "").trim();
   const rewardBcp = Math.floor(Number(input.rewardBcp ?? 20));
+  const rawParticipants = input.requiredParticipants;
+  const requiredParticipants = rawParticipants === undefined ? 1 : Math.floor(Number(rawParticipants));
+  const rawCostPer = input.diamondCostPerParticipant;
+  const diamondCostPerParticipant = rawCostPer === undefined ? 0 : Math.floor(Number(rawCostPer));
+  const isYoutubeTask =
+    Boolean(input.isYoutubeTask) || category.toLowerCase().includes("youtube");
 
   if (title.length < 2 || title.length > 120) {
     return { ok: false, status: 400, message: "Task title must be between 2 and 120 characters." };
@@ -1748,18 +1926,44 @@ export function validateUserTaskCreatePayload(input: UserTaskCreateInput | null 
   if (!Number.isFinite(Number(input.rewardBcp ?? 20)) || rewardBcp < 1 || rewardBcp > 500) {
     return { ok: false, status: 400, message: "Task BCP reward must be between 1 and 500." };
   }
+  if (!Number.isFinite(Number(requiredParticipants)) || requiredParticipants < 1 || requiredParticipants > 1000) {
+    return { ok: false, status: 400, message: "Required participants must be between 1 and 1,000." };
+  }
+  if (!Number.isFinite(Number(diamondCostPerParticipant)) || diamondCostPerParticipant < 0 || diamondCostPerParticipant > 10_000) {
+    return { ok: false, status: 400, message: "Diamond reward/cost per participant must be between 0 and 10,000." };
+  }
   if (externalUrl && (!/^https?:\/\/\S+$/i.test(externalUrl) || externalUrl.length > 500)) {
     return { ok: false, status: 400, message: "External URL must start with http:// or https://." };
   }
+
+  const compliance = validateCompliantTaskContent({ title, description, instructions });
+  if (!compliance.ok) return compliance;
+
+  let youtubeVideoId = "";
+  if (isYoutubeTask) {
+    youtubeVideoId = extractYouTubeVideoId(externalUrl);
+    if (!youtubeVideoId) {
+      return {
+        ok: false,
+        status: 400,
+        message: "YouTube Video tasks require a valid YouTube video URL (youtube.com/watch?v=... or youtu.be/...).",
+      };
+    }
+  }
+
   return {
     ok: true,
     task: {
       title,
       description,
       instructions,
-      category,
+      category: isYoutubeTask ? "YouTube Video" : category,
       rewardBcp,
+      requiredParticipants,
+      diamondCostPerParticipant,
       externalUrl,
+      isYoutubeTask,
+      youtubeVideoId,
       requiresScreenshot: Boolean(input.requiresScreenshot),
       requiresText: input.requiresText !== false,
       requiresReference: Boolean(input.requiresReference),
@@ -1767,3 +1971,390 @@ export function validateUserTaskCreatePayload(input: UserTaskCreateInput | null 
     },
   };
 }
+
+// --- BCP -> Diamond One-Way Conversion (Never Diamonds -> BCP) ---
+
+export function calculateBcpToDiamondConversion(
+  amountBcpRaw: number,
+  config: DiamondConfig
+):
+  | { ok: true; amountBcp: number; diamondsCredited: number; rate: number }
+  | { ok: false; status: number; message: string } {
+  if (config.conversionEnabled === false) {
+    return { ok: false, status: 403, message: "BCP to Diamond conversion is temporarily paused by Admin." };
+  }
+  const amountBcp = Math.floor(Number(amountBcpRaw));
+  if (!Number.isFinite(Number(amountBcpRaw)) || !Number.isInteger(Number(amountBcpRaw)) || amountBcp <= 0) {
+    return { ok: false, status: 400, message: "Conversion amount must be a positive whole BCP integer." };
+  }
+  const minBcp = Math.max(1, Math.floor(Number(config.minConversionBcp ?? 1)));
+  const maxBcp = Math.max(minBcp, Math.floor(Number(config.maxConversionBcp ?? 100_000)));
+  if (amountBcp < minBcp) {
+    return { ok: false, status: 400, message: `Minimum conversion is ${minBcp} BCP.` };
+  }
+  if (amountBcp > maxBcp) {
+    return { ok: false, status: 400, message: `Maximum conversion is ${maxBcp} BCP.` };
+  }
+  const rate = Number(config.conversionRateDiamondsPerBcp ?? 0);
+  if (!Number.isFinite(rate) || rate <= 0) {
+    return { ok: false, status: 400, message: "Conversion rate is not validly configured." };
+  }
+  const diamondsCredited = Math.floor(amountBcp * rate);
+  if (diamondsCredited <= 0) {
+    return { ok: false, status: 400, message: "Conversion amount is too small for the current rate." };
+  }
+  return { ok: true, amountBcp, diamondsCredited, rate };
+}
+
+// --- Task Marketplace Budget Lock, Settlement & Refund ---
+
+export function calculateTaskBudgetLock(input: {
+  requiredParticipants: number;
+  diamondCostPerParticipant: number;
+  legacyFlatFeeDiamonds: number;
+}): { totalBudgetLocked: number; costPerParticipant: number } {
+  const participants = Math.max(1, Math.min(1000, Math.floor(Number(input.requiredParticipants || 1))));
+  const per = Math.floor(Number(input.diamondCostPerParticipant || 0));
+  if (per > 0) {
+    return {
+      costPerParticipant: per,
+      totalBudgetLocked: Math.min(1_000_000, participants * per),
+    };
+  }
+  const flat = Math.max(1, Math.floor(Number(input.legacyFlatFeeDiamonds || 50)));
+  return {
+    costPerParticipant: Math.max(1, Math.floor(flat / participants)),
+    totalBudgetLocked: flat,
+  };
+}
+
+export function allocateDiamondBudgetLock(
+  current: Partial<DiamondWalletState> | null | undefined,
+  lockAmount: number
+): { ok: true; next: DiamondWalletState; locked: number } | { ok: false; status: number; message: string } {
+  const amt = Math.floor(Number(lockAmount));
+  if (!Number.isFinite(Number(lockAmount)) || amt <= 0 || amt > 1_000_000) {
+    return { ok: false, status: 400, message: "Task budget lock must be a positive integer." };
+  }
+  const bal = Math.max(0, Math.floor(Number(current?.balance ?? 0)));
+  const locked = Math.max(0, Math.floor(Number(current?.lockedBalance ?? 0)));
+  const earned = Math.max(0, Math.floor(Number(current?.totalEarned ?? 0)));
+  const spent = Math.max(0, Math.floor(Number(current?.totalSpent ?? 0)));
+  const refunded = Math.max(0, Math.floor(Number(current?.totalRefunded ?? 0)));
+  if (bal < amt) {
+    return {
+      ok: false,
+      status: 400,
+      message: `Insufficient Diamonds. Required budget: ${amt}, available: ${bal}.`,
+    };
+  }
+  return {
+    ok: true,
+    locked: amt,
+    next: {
+      balance: bal - amt,
+      lockedBalance: locked + amt,
+      totalEarned: earned,
+      totalSpent: spent + amt,
+      totalRefunded: refunded,
+    },
+  };
+}
+
+export function calculateUnusedTaskBudget(task: {
+  diamondBudgetLocked: number;
+  diamondBudgetSettled: number;
+  diamondBudgetRefunded: number;
+}): number {
+  const locked = Math.max(0, Math.floor(Number(task.diamondBudgetLocked || 0)));
+  const settled = Math.max(0, Math.floor(Number(task.diamondBudgetSettled || 0)));
+  const refunded = Math.max(0, Math.floor(Number(task.diamondBudgetRefunded || 0)));
+  return Math.max(0, locked - settled - refunded);
+}
+
+// --- Champion Milestone System ---
+
+export type ChampionClaimFrequency = "ONCE" | "DAILY" | "MONTHLY";
+
+export interface ChampionDefinition {
+  id: string;
+  name: string;
+  description: string;
+  imageUrl: string;
+  requiredTaskBcp: number;
+  requiredDiamonds: number;
+  bonusBcp: number;
+  startAtMillis: number;
+  endAtMillis: number;
+  active: boolean;
+  claimFrequency: ChampionClaimFrequency;
+  eligibilityRuleNote: string;
+}
+
+export function computeChampionPeriodKey(frequency: ChampionClaimFrequency, nowMs: number): string {
+  const dateStr = computeUtcDateKey(nowMs);
+  switch (frequency) {
+    case "DAILY":
+      return dateStr;
+    case "MONTHLY":
+      return dateStr.slice(0, 7);
+    case "ONCE":
+    default:
+      return "once";
+  }
+}
+
+export function evaluateChampionEligibility(input: {
+  champion: ChampionDefinition;
+  nowMs: number;
+  eligibleTaskBcpEarned: number;
+  heldDiamonds: number;
+  alreadyClaimedInPeriod: boolean;
+}): { eligible: boolean; reasons: string[] } {
+  const reasons: string[] = [];
+  const c = input.champion;
+  if (!c.active) reasons.push("This Champion milestone is currently inactive.");
+  if (c.startAtMillis > 0 && input.nowMs < c.startAtMillis) reasons.push("This Champion event has not started yet.");
+  if (c.endAtMillis > 0 && input.nowMs > c.endAtMillis) reasons.push("This Champion event has ended.");
+  if (input.alreadyClaimedInPeriod) {
+    reasons.push(
+      c.claimFrequency === "DAILY"
+        ? "Already claimed for today (UTC)."
+        : c.claimFrequency === "MONTHLY"
+          ? "Already claimed for this month (UTC)."
+          : "Already claimed once."
+    );
+  }
+  const reqTask = Math.max(0, Math.floor(c.requiredTaskBcp));
+  if (input.eligibleTaskBcpEarned < reqTask) {
+    reasons.push(`Need ${reqTask - input.eligibleTaskBcpEarned} more BCP from completed tasks (${input.eligibleTaskBcpEarned}/${reqTask}).`);
+  }
+  const reqDia = Math.max(0, Math.floor(c.requiredDiamonds));
+  if (input.heldDiamonds < reqDia) {
+    reasons.push(`Need ${reqDia - input.heldDiamonds} more Diamonds (${input.heldDiamonds}/${reqDia}).`);
+  }
+  return { eligible: reasons.length === 0, reasons };
+}
+
+// --- Redesigned Fixed-Amount Withdrawals & Period Eligibility ---
+
+export interface FixedWithdrawalAmountConfig {
+  id: string;
+  amountBcp: number;
+  enabled: boolean;
+  label: string;
+}
+
+export type WithdrawalEligibilityPeriod = "DAILY" | "LAST_7_DAYS" | "LAST_30_DAYS" | "LIFETIME";
+
+export interface WithdrawalEligibilityConfig {
+  enabled: boolean;
+  requiredTaskBcp: number;
+  requiredDiamondsEarned: number;
+  periodMode: WithdrawalEligibilityPeriod;
+  manualAdminApprovalRequired: boolean;
+  allowLegacyBalanceOnly: boolean;
+}
+
+export function validateFixedWithdrawalAmountSelection(
+  amountBcp: number,
+  fixedAmounts: FixedWithdrawalAmountConfig[],
+  requireFixedSelection: boolean
+): { ok: true } | { ok: false; status: number; message: string } {
+  if (!requireFixedSelection || fixedAmounts.length === 0) {
+    return { ok: true };
+  }
+  const enabled = fixedAmounts.filter((a) => a.enabled && a.amountBcp > 0);
+  if (enabled.length === 0) {
+    return { ok: false, status: 403, message: "No withdrawal amount boxes are currently enabled by Admin." };
+  }
+  const match = enabled.find((a) => Math.floor(a.amountBcp) === Math.floor(amountBcp));
+  if (!match) {
+    const allowed = enabled.map((a) => Math.floor(a.amountBcp)).sort((a, b) => a - b).join(", ");
+    return {
+      ok: false,
+      status: 400,
+      message: `Please select one of the enabled withdrawal amounts: ${allowed} BCP.`,
+    };
+  }
+  return { ok: true };
+}
+
+export function computeEligibilityWindowStartMs(periodMode: WithdrawalEligibilityPeriod, nowMs: number): number {
+  const dateStr = computeUtcDateKey(nowMs);
+  const startOfUtcDayMs = Date.parse(`${dateStr}T00:00:00.000Z`);
+  switch (periodMode) {
+    case "DAILY":
+      return startOfUtcDayMs;
+    case "LAST_7_DAYS":
+      return startOfUtcDayMs - 6 * 24 * 60 * 60 * 1000;
+    case "LAST_30_DAYS":
+      return startOfUtcDayMs - 29 * 24 * 60 * 60 * 1000;
+    case "LIFETIME":
+    default:
+      return 0;
+  }
+}
+
+export function evaluateWithdrawalCriteria(input: {
+  rules: WithdrawalEligibilityConfig;
+  taskBcpEarnedInPeriod: number;
+  bonusEarnedInPeriod: number;
+  platformBudgetRemainingBcp: number; // -1 = unlimited
+  requestedAmountBcp: number;
+}): { eligible: boolean; lockReasons: string[] } {
+  const lockReasons: string[] = [];
+  if (input.platformBudgetRemainingBcp >= 0 && input.requestedAmountBcp > input.platformBudgetRemainingBcp) {
+    lockReasons.push(
+      `Daily platform withdrawal budget exceeded. Remaining today: ${input.platformBudgetRemainingBcp} BCP.`
+    );
+  }
+  if (!input.rules.enabled) {
+    return { eligible: lockReasons.length === 0, lockReasons };
+  }
+  const reqTask = Math.max(0, Math.floor(input.rules.requiredTaskBcp));
+  if (reqTask > 0 && input.taskBcpEarnedInPeriod < reqTask) {
+    lockReasons.push(
+      `Earn ${reqTask - input.taskBcpEarnedInPeriod} more BCP from completed tasks in the ${input.rules.periodMode.replace(/_/g, " ")} window (${input.taskBcpEarnedInPeriod}/${reqTask}).`
+    );
+  }
+  const reqBonus = Math.max(0, Math.floor(input.rules.requiredDiamondsEarned));
+  if (reqBonus > 0 && input.bonusEarnedInPeriod < reqBonus) {
+    lockReasons.push(
+      `Earn ${reqBonus - input.bonusEarnedInPeriod} more Diamonds in the ${input.rules.periodMode.replace(/_/g, " ")} window (${input.bonusEarnedInPeriod}/${reqBonus}).`
+    );
+  }
+  return { eligible: lockReasons.length === 0, lockReasons };
+}
+
+// --- Admin Role-Based Access Control ---
+
+export type AdminPermissionArea =
+  | "DASHBOARD"
+  | "USERS"
+  | "ADS"
+  | "REWARDS"
+  | "CONVERSION"
+  | "TASKS"
+  | "YOUTUBE"
+  | "CHAMPIONS"
+  | "WITHDRAW_RULES"
+  | "WITHDRAW_PAYOUTS"
+  | "AUDIT_LOGS"
+  | "RBAC";
+
+export function canAdminRolePerform(roleRaw: string, area: AdminPermissionArea): boolean {
+  const role = String(roleRaw ?? "").trim().toUpperCase();
+  if (role === "SUPER_ADMIN") return true;
+  if (role === "MODERATOR") {
+    return area === "DASHBOARD" || area === "USERS" || area === "TASKS" || area === "YOUTUBE" || area === "AUDIT_LOGS";
+  }
+  if (role === "FINANCE_ADMIN") {
+    return (
+      area === "DASHBOARD" ||
+      area === "USERS" ||
+      area === "CONVERSION" ||
+      area === "CHAMPIONS" ||
+      area === "WITHDRAW_RULES" ||
+      area === "WITHDRAW_PAYOUTS" ||
+      area === "AUDIT_LOGS"
+    );
+  }
+  return false;
+}
+
+// --- Production-Readiness Audit Helpers ---
+
+/**
+ * Builds a deterministic Champion claim document ID containing the FULL user UID
+ * (never truncating userId to 16 chars) while respecting Firestore's 128-char ID limit.
+ */
+export function buildChampionClaimId(
+  championIdRaw: string,
+  userIdRaw: string,
+  periodKeyRaw: string
+): string {
+  const periodKey = sanitizeKey(periodKeyRaw, 16) || "once";
+  const fullUid = sanitizeKey(userIdRaw, 128);
+  const fullChamp = sanitizeKey(championIdRaw, 80);
+  const full = `chc_${fullChamp}_${fullUid}_${periodKey}`;
+  if (full.length <= 128) return full;
+  // Shrink championId prefix first so the full user UID and periodKey are always preserved.
+  const reserved = "chc_".length + 1 + fullUid.length + 1 + periodKey.length;
+  const maxChampLen = Math.max(1, 128 - reserved);
+  const trimmedChamp = fullChamp.slice(0, maxChampLen);
+  return `chc_${trimmedChamp}_${fullUid}_${periodKey}`.slice(0, 128);
+}
+
+/**
+ * Legacy pre-fix Champion claim ID format (truncated UID to 16 chars), checked read-only
+ * so users who claimed before the full-UID upgrade cannot double-claim.
+ */
+export function buildLegacyChampionClaimId(
+  championIdRaw: string,
+  userIdRaw: string,
+  periodKeyRaw: string
+): string {
+  return sanitizeKey(`chc_${championIdRaw}_${String(userIdRaw ?? "").slice(0, 16)}_${periodKeyRaw}`, 120);
+}
+
+export function filterActiveChampionsForUser<T extends { active: boolean }>(champions: T[]): T[] {
+  return champions.filter((c) => c.active === true);
+}
+
+/**
+ * Re-validates both the task submission and its parent task moderationStatus at claim time.
+ */
+export function evaluateTaskEligibilityForClaim(input: {
+  submissionStatus: string;
+  parentTaskExists: boolean;
+  parentTaskModerationStatus: string;
+  parentTaskPaidWithDiamonds: boolean;
+}): { ok: true } | { ok: false; status: number; message: string } {
+  const subStatus = String(input.submissionStatus ?? "").trim().toUpperCase();
+  if (subStatus !== "APPROVED") {
+    return { ok: false, status: 409, message: "Only APPROVED tasks can be claimed." };
+  }
+  if (!input.parentTaskExists) {
+    return { ok: false, status: 404, message: "Parent task is no longer available for reward claims." };
+  }
+  const modStatus = String(input.parentTaskModerationStatus ?? "").trim().toUpperCase();
+  if (input.parentTaskPaidWithDiamonds) {
+    if (modStatus !== "APPROVED") {
+      return {
+        ok: false,
+        status: 409,
+        message: "Parent task is not APPROVED for reward claims. Contact Admin if this appears incorrect.",
+      };
+    }
+  } else if (modStatus && modStatus !== "APPROVED") {
+    return {
+      ok: false,
+      status: 409,
+      message: `Parent task is currently ${modStatus} and cannot be claimed right now.`,
+    };
+  }
+  return { ok: true };
+}
+
+/**
+ * Counts a TASK_REWARD transaction toward withdrawal & Champion eligibility only if it is
+ * genuinely COMPLETED, withdrawable-eligible, BCP bucket (never GAME_POINTS), and verified.
+ */
+export function isEligibleVerifiedTaskRewardTx(input: {
+  status: string;
+  withdrawableEligible: boolean;
+  currencyBucket?: string;
+  ssvVerified?: boolean;
+  verificationMode?: string;
+}): boolean {
+  if (String(input.status ?? "").trim().toUpperCase() !== "COMPLETED") return false;
+  if (!input.withdrawableEligible) return false;
+  if (String(input.currencyBucket ?? "BCP").trim().toUpperCase() !== "BCP") return false;
+  const mode = String(input.verificationMode ?? "").trim().toUpperCase();
+  // Reject explicit unverified client-callback task rewards while accepting SSV and legacy server-approved records.
+  if (mode === "CLIENT_CALLBACK" && input.ssvVerified !== true) return false;
+  return true;
+}
+
+

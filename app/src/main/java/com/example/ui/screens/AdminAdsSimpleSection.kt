@@ -232,9 +232,7 @@ internal fun AdminAdsNetworksAndPlacementsContent(
             metaPlacementRewardedInterstitial = metaRewardedInterstitialId.trim(),
             metaPlacementNative = metaNativeId.trim(),
             metaPlacementNativeBanner = metaNativeBannerId.trim(),
-            placementConfigs = placementMap.mapValues { (_, cfg) ->
-                if (cfg.category == "REWARD" && cfg.key != AdPlacementKeys.APP_OPEN) cfg.copy(enabled = true) else cfg
-            }
+            placementConfigs = placementMap
         )
     }
 
@@ -651,9 +649,7 @@ internal fun AdminAdsNetworksAndPlacementsContent(
         isLoading = savingAdSettings,
         onClick = {
             val normalizedPriority = priorityOrder.map { it.name }.distinct()
-            val normalizedPlacements = placementMap.mapValues { (_, cfg) ->
-                if (cfg.category == "REWARD" && cfg.key != AdPlacementKeys.APP_OPEN) cfg.copy(enabled = true) else cfg
-            }
+            val normalizedPlacements = placementMap
             onSaveAdMob(
                 draftSettings.copy(
                     adsEnabled = true,
@@ -908,25 +904,30 @@ private fun PlacementConfigRow(
                     }
                 }
                 Spacer(Modifier.width(6.dp))
-                if (isCashReward) {
-                    val (badgeText, badgeColor) = when {
-                        !settings.isNetworkEnabled(selectedNetwork) ||
-                            !config.isNetworkEnabledForPlacement(selectedNetwork) -> "NET OFF" to MaterialTheme.colorScheme.onSurfaceVariant
-                        statusLabel == "Unsupported" -> "UNSUPPORTED" to CoralDanger
-                        statusLabel == "Missing ID" -> "MISSING ID" to CoralDanger
-                        statusLabel == "Test ID in Prod" -> "TEST ID" to CoralDanger
-                        needsNetworkSsv -> "NEEDS SSV" to GoldAccent
-                        networkLiveError?.status == AdRuntimeStatus.FAILED -> "SDK ERROR" to CoralDanger
-                        networkLiveError?.status == AdRuntimeStatus.NO_FILL -> "NO FILL" to GoldAccent
-                        isClientCallbackMode -> "CALLBACK" to IndigoAccent
-                        else -> "READY" to EmeraldPrimary
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (isCashReward) {
+                        val (badgeText, badgeColor) = when {
+                            !config.enabled -> "DISABLED" to MaterialTheme.colorScheme.onSurfaceVariant
+                            !settings.isNetworkEnabled(selectedNetwork) ||
+                                !config.isNetworkEnabledForPlacement(selectedNetwork) -> "NET OFF" to MaterialTheme.colorScheme.onSurfaceVariant
+                            statusLabel == "Unsupported" -> "UNSUPPORTED" to CoralDanger
+                            statusLabel == "Missing ID" -> "MISSING ID" to CoralDanger
+                            statusLabel == "Test ID in Prod" -> "TEST ID" to CoralDanger
+                            needsNetworkSsv -> "NEEDS SSV" to GoldAccent
+                            networkLiveError?.status == AdRuntimeStatus.FAILED -> "SDK ERROR" to CoralDanger
+                            networkLiveError?.status == AdRuntimeStatus.NO_FILL -> "NO FILL" to GoldAccent
+                            isClientCallbackMode -> "CALLBACK" to IndigoAccent
+                            else -> "READY" to EmeraldPrimary
+                        }
+                        StatusPill(
+                            text = badgeText,
+                            containerColor = badgeColor.copy(alpha = 0.14f),
+                            contentColor = badgeColor
+                        )
                     }
-                    StatusPill(
-                        text = badgeText,
-                        containerColor = badgeColor.copy(alpha = 0.14f),
-                        contentColor = badgeColor
-                    )
-                } else {
                     Switch(
                         checked = config.enabled,
                         onCheckedChange = { onUpdate(config.copy(enabled = it)) },

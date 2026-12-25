@@ -232,7 +232,7 @@ service cloud.firestore {
       function isValidTx(d) {
         return d.userId is string && d.userId.size() >= 1 && d.userId.size() <= 128 &&
                d.type in ['CREDIT', 'DEBIT', 'REVERSAL', 'ADJUSTMENT', 'WITHDRAWAL_RESERVE', 'WITHDRAWAL_RELEASE', 'WITHDRAWAL_PAID', 'LUDO_ENTRY', 'LUDO_REWARD', 'GAME_POINTS_CREDIT', 'GAME_POINTS_DEBIT'] &&
-               d.source in ['DAILY_CHECKIN', 'SCRATCH_CARD', 'SPIN_WHEEL', 'TASK_REWARD', 'ADMOB_REWARD', 'UNITY_AD_REWARD', 'META_AD_REWARD', 'WINNER_AD_BONUS', 'WITHDRAWAL', 'LUDO_MATCH', 'ADMIN_ADJUSTMENT', 'CAMPAIGN', 'REFERRAL_BONUS', 'REMOVE_ADS', 'GAME_POINTS_BONUS', 'MINI_GAME_REWARD', 'QUIZ_REWARD'] &&
+               d.source in ['DAILY_CHECKIN', 'SCRATCH_CARD', 'SPIN_WHEEL', 'TASK_REWARD', 'ADMOB_REWARD', 'UNITY_AD_REWARD', 'META_AD_REWARD', 'WINNER_AD_BONUS', 'WITHDRAWAL', 'LUDO_MATCH', 'ADMIN_ADJUSTMENT', 'CAMPAIGN', 'REFERRAL_BONUS', 'REMOVE_ADS', 'GAME_POINTS_BONUS', 'MINI_GAME_REWARD', 'QUIZ_REWARD', 'BCP_TO_DIAMOND_CONVERSION', 'CHAMPION_BONUS'] &&
                d.amount is int && d.amount > 0 && d.amount <= 10000000 &&
                d.withdrawableEligible is bool &&
                (!('currencyBucket' in d) || d.currencyBucket in ['BCP', 'GAME_POINTS']) &&
@@ -245,6 +245,8 @@ service cloud.firestore {
                (d.source != 'MINI_GAME_REWARD' || d.withdrawableEligible == false) &&
                (d.source != 'QUIZ_REWARD' || d.withdrawableEligible == false) &&
                (!('currencyBucket' in d) || d.currencyBucket != 'GAME_POINTS' || d.withdrawableEligible == false) &&
+               (!('ssvVerified' in d) || d.ssvVerified is bool) &&
+               (!('verificationMode' in d) || d.verificationMode in ['SSV', 'CLIENT_CALLBACK', 'ADMIN', 'SYSTEM']) &&
                d.status in ['PENDING', 'COMPLETED', 'REVERSED', 'FAILED'] &&
                d.description is string && d.description.size() >= 1 && d.description.size() <= 240 &&
                (!('referenceId' in d) || (d.referenceId is string && d.referenceId.size() <= 128)) &&
@@ -272,6 +274,7 @@ service cloud.firestore {
           txId.matches('^tx_ad_meta_' + request.auth.uid + '_[a-zA-Z0-9_\\-]+$') ||
           txId.matches('^tx_task_auto_' + request.auth.uid + '_[a-zA-Z0-9_\\-]+$') ||
           txId.matches('^tx_task_claim_' + request.auth.uid + '_[a-zA-Z0-9_\\-]+$') ||
+          txId.matches('^tx_chc_[a-zA-Z0-9_\\-]+_' + request.auth.uid + '_[a-zA-Z0-9_\\-]+$') ||
           txId.matches('^tx_mg_[a-zA-Z0-9_\\-]+_' + request.auth.uid + '_[a-zA-Z0-9_\\-]+$') ||
           txId.matches('^tx_qz_[a-zA-Z0-9_\\-]+_' + request.auth.uid + '_[a-zA-Z0-9_\\-]+$') ||
           txId.matches('^tx_ludo_win_[a-zA-Z0-9_\\-]+_' + request.auth.uid + '$') ||
@@ -289,7 +292,7 @@ service cloud.firestore {
       // Clients cannot fabricate arbitrary financial transaction records.
       allow create: if isValidId(txId) && isAdmin() && isValidTx(request.resource.data) &&
                        request.resource.data.keys().hasAll(['userId', 'type', 'source', 'amount', 'withdrawableEligible', 'status', 'description', 'idempotencyKey', 'balanceAfter', 'createdAt', 'updatedAt']) &&
-                       request.resource.data.keys().hasOnly(['userId', 'type', 'source', 'amount', 'withdrawableEligible', 'currencyBucket', 'status', 'description', 'referenceId', 'idempotencyKey', 'balanceAfter', 'amountFromEligible', 'amountFromNonCashable', 'adminReason', 'createdAt', 'updatedAt']);
+                       request.resource.data.keys().hasOnly(['userId', 'type', 'source', 'amount', 'withdrawableEligible', 'currencyBucket', 'status', 'description', 'referenceId', 'idempotencyKey', 'balanceAfter', 'amountFromEligible', 'amountFromNonCashable', 'adminReason', 'ssvVerified', 'verificationMode', 'createdAt', 'updatedAt']);
       allow update: if isValidId(txId) && isAdmin() && isValidTx(request.resource.data) &&
                        request.resource.data.userId == resource.data.userId &&
                        request.resource.data.createdAt == resource.data.createdAt &&
@@ -312,6 +315,16 @@ service cloud.firestore {
                (!('requiresReference' in d) || d.requiresReference is bool) &&
                (!('requiresUrl' in d) || d.requiresUrl is bool) &&
                (!('externalUrl' in d) || (d.externalUrl is string && d.externalUrl.size() <= 500)) &&
+               (!('moderationStatus' in d) || d.moderationStatus in ['PENDING_REVIEW', 'APPROVED', 'REJECTED', 'PAUSED', 'CLOSED']) &&
+               (!('rejectionReason' in d) || (d.rejectionReason is string && d.rejectionReason.size() <= 300)) &&
+               (!('requiredParticipants' in d) || (d.requiredParticipants is int && d.requiredParticipants >= 1 && d.requiredParticipants <= 10000)) &&
+               (!('completedParticipants' in d) || (d.completedParticipants is int && d.completedParticipants >= 0)) &&
+               (!('diamondBudgetLocked' in d) || (d.diamondBudgetLocked is int && d.diamondBudgetLocked >= 0)) &&
+               (!('diamondBudgetSettled' in d) || (d.diamondBudgetSettled is int && d.diamondBudgetSettled >= 0)) &&
+               (!('diamondBudgetRefunded' in d) || (d.diamondBudgetRefunded is int && d.diamondBudgetRefunded >= 0)) &&
+               (!('diamondCostPerParticipant' in d) || (d.diamondCostPerParticipant is int && d.diamondCostPerParticipant >= 0)) &&
+               (!('isYoutubeTask' in d) || d.isYoutubeTask is bool) &&
+               (!('youtubeVideoId' in d) || (d.youtubeVideoId is string && d.youtubeVideoId.size() <= 32)) &&
                d.active is bool &&
                d.createdAt is timestamp && d.createdAt <= request.time &&
                d.updatedAt is timestamp && d.updatedAt <= request.time;
@@ -321,10 +334,10 @@ service cloud.firestore {
       allow list: if request.auth != null;
       allow create: if isValidId(taskId) && isAdmin() && isValidTask(request.resource.data) &&
                        request.resource.data.keys().hasAll(['title', 'description', 'instructions', 'category', 'rewardBcp', 'withdrawableEligible', 'active', 'createdAt', 'updatedAt']) &&
-                       request.resource.data.keys().hasOnly(['title', 'description', 'instructions', 'category', 'rewardBcp', 'withdrawableEligible', 'verificationMode', 'requiresScreenshot', 'requiresText', 'requiresReference', 'requiresUrl', 'externalUrl', 'active', 'createdAt', 'updatedAt']);
+                       request.resource.data.keys().hasOnly(['title', 'description', 'instructions', 'category', 'rewardBcp', 'withdrawableEligible', 'verificationMode', 'requiresScreenshot', 'requiresText', 'requiresReference', 'requiresUrl', 'externalUrl', 'moderationStatus', 'rejectionReason', 'requiredParticipants', 'completedParticipants', 'diamondBudgetLocked', 'diamondBudgetSettled', 'diamondBudgetRefunded', 'diamondCostPerParticipant', 'isYoutubeTask', 'youtubeVideoId', 'active', 'createdAt', 'updatedAt']);
       allow update: if isValidId(taskId) && isAdmin() && isValidTask(request.resource.data) &&
                        request.resource.data.createdAt == resource.data.createdAt &&
-                       request.resource.data.diff(resource.data).affectedKeys().hasOnly(['title', 'description', 'instructions', 'category', 'rewardBcp', 'withdrawableEligible', 'verificationMode', 'requiresScreenshot', 'requiresText', 'requiresReference', 'requiresUrl', 'externalUrl', 'active', 'updatedAt']);
+                       request.resource.data.diff(resource.data).affectedKeys().hasOnly(['title', 'description', 'instructions', 'category', 'rewardBcp', 'withdrawableEligible', 'verificationMode', 'requiresScreenshot', 'requiresText', 'requiresReference', 'requiresUrl', 'externalUrl', 'moderationStatus', 'rejectionReason', 'requiredParticipants', 'isYoutubeTask', 'youtubeVideoId', 'active', 'updatedAt']);
       allow delete: if isValidId(taskId) && isAdmin();
     }
 
@@ -919,6 +932,27 @@ service cloud.firestore {
                     (isAdmin() || (resource != null && resource.data.userId == request.auth.uid));
       allow list: if request.auth != null &&
                     (isAdmin() || resource.data.userId == request.auth.uid);
+      allow create, update, delete: if false;
+    }
+
+    // Champion milestones: readable by authenticated users, mutated strictly via trusted Admin Worker endpoints.
+    match /champions/{championId} {
+      allow get, list: if request.auth != null;
+      allow create, update, delete: if false;
+    }
+
+    match /champion_claims/{claimId} {
+      allow get: if isValidId(claimId) && request.auth != null &&
+                    (isAdmin() || (resource != null && resource.data.userId == request.auth.uid));
+      allow list: if request.auth != null &&
+                    (isAdmin() || resource.data.userId == request.auth.uid);
+      allow create, update, delete: if false;
+    }
+
+    // Global daily withdrawal budget counters (UTC dateKey). Strictly server-authoritative.
+    match /platform_withdrawal_daily/{dateKey} {
+      allow get: if isValidId(dateKey) && isAdmin();
+      allow list: if isAdmin();
       allow create, update, delete: if false;
     }
   }

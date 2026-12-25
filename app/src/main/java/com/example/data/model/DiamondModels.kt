@@ -18,12 +18,14 @@ data class DiamondWallet(
     @DocumentId val id: String = "",
     val userId: String = "",
     val balance: Long = 0L,
+    val lockedBalance: Long = 0L,
     val totalEarned: Long = 0L,
     val totalSpent: Long = 0L,
     val totalRefunded: Long = 0L,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
     fun safeBalance(): Long = balance.coerceAtLeast(0L)
+    fun safeLockedBalance(): Long = lockedBalance.coerceAtLeast(0L)
     fun canAfford(feeDiamonds: Long): Boolean = feeDiamonds > 0L && safeBalance() >= feeDiamonds
     fun remainingAfter(feeDiamonds: Long): Long = (safeBalance() - feeDiamonds.coerceAtLeast(0L)).coerceAtLeast(0L)
 }
@@ -57,7 +59,11 @@ data class DiamondPlacementMeta(
 data class DiamondConfigPayload(
     val enabled: Boolean = true,
     val taskCreationFeeDiamonds: Long = 50L,
-    val rewardByPlacement: Map<String, Long> = defaultRewardMap()
+    val rewardByPlacement: Map<String, Long> = defaultRewardMap(),
+    val conversionEnabled: Boolean = true,
+    val conversionRateDiamondsPerBcp: Double = 2.0,
+    val minConversionBcp: Long = 10L,
+    val maxConversionBcp: Long = 100_000L
 ) {
     fun rewardFor(placementKey: String): Long {
         val normalized = placementKey.trim().lowercase()
@@ -68,16 +74,25 @@ data class DiamondConfigPayload(
         return (if (configured > 0L) configured else defaultAmt).coerceIn(0L, 10_000L)
     }
 
+    fun previewConversionDiamonds(amountBcp: Long): Long {
+        if (!conversionEnabled || amountBcp <= 0L || conversionRateDiamondsPerBcp <= 0.0) return 0L
+        return (amountBcp * conversionRateDiamondsPerBcp).toLong().coerceAtLeast(0L)
+    }
+
     fun normalized(): DiamondConfigPayload {
         val merged = LinkedHashMap<String, Long>()
         for (def in eligiblePlacements) {
             val raw = rewardByPlacement[def.key] ?: 0L
             merged[def.key] = (if (raw > 0L) raw else def.defaultReward).coerceIn(1L, 10_000L)
         }
+        val minConv = minConversionBcp.coerceIn(1L, 100_000L)
         return copy(
             enabled = true,
             taskCreationFeeDiamonds = taskCreationFeeDiamonds.coerceIn(1L, 100_000L),
-            rewardByPlacement = merged
+            rewardByPlacement = merged,
+            conversionRateDiamondsPerBcp = conversionRateDiamondsPerBcp.takeIf { it > 0.0 }?.coerceAtMost(1000.0) ?: 2.0,
+            minConversionBcp = minConv,
+            maxConversionBcp = maxConversionBcp.coerceIn(minConv, 1_000_000L)
         )
     }
 

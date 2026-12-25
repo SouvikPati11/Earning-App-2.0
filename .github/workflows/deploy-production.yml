@@ -91,6 +91,14 @@ jobs:
           assert.ok(Array.isArray(fb.firestore) && fb.firestore.length === 1, "firebase.json must declare exactly one Firestore database");
           assert.equal(fb.firestore[0].database, EXPECTED_DB, "firebase.json database ID mismatch");
           assert.equal(fb.firestore[0].rules, "firestore.rules", "firebase.json rules path mismatch");
+          assert.equal(fb.firestore[0].indexes, "firestore.indexes.json", "firebase.json indexes path mismatch");
+
+          const idxDoc = JSON.parse(fs.readFileSync("firestore.indexes.json", "utf8"));
+          assert.ok(Array.isArray(idxDoc.indexes) && idxDoc.indexes.length > 0, "firestore.indexes.json must define composite indexes");
+          const hasIndex = (col, fields) =>
+            idxDoc.indexes.some((i) => i.collectionGroup === col && Array.isArray(i.fields) && i.fields.map((f) => f.fieldPath).join(",") === fields.join(","));
+          assert.ok(hasIndex("transactions", ["userId", "source"]), "Missing transactions(userId,source) index");
+          assert.ok(hasIndex("diamond_ledger", ["userId", "type"]), "Missing diamond_ledger(userId,type) index");
 
           const toml = fs.readFileSync("backend/cloudflare-worker/wrangler.toml", "utf8");
           const readVar = (k) => (toml.match(new RegExp(`^${k}\\s*=\\s*"([^"]*)"`, "m")) || [])[1];
@@ -100,6 +108,19 @@ jobs:
           assert.equal(readVar("FIRESTORE_DATABASE_ID"), EXPECTED_DB, "wrangler.toml FIRESTORE_DATABASE_ID mismatch");
           assert.equal(readVar("BOOTSTRAP_ADMIN_EMAIL"), EXPECTED_ADMIN, "wrangler.toml BOOTSTRAP_ADMIN_EMAIL mismatch");
           assert.equal(readVar("ENFORCE_APP_CHECK"), "false", "ENFORCE_APP_CHECK must remain false");
+
+          const rules = fs.readFileSync("firestore.rules", "utf8");
+          const ruleAdminEmails = [...rules.matchAll(/request\.auth\.token\.email\s*==\s*'([^']+)'/g)].map((m) => m[1]);
+          assert.equal(ruleAdminEmails.length, 3, "firestore.rules must contain exactly 3 bootstrap admin email checks");
+          for (const email of ruleAdminEmails) {
+            assert.equal(email, EXPECTED_ADMIN, `firestore.rules bootstrap admin email mismatch: ${email}`);
+          }
+          const ruleGmails = [...new Set([...rules.matchAll(/[a-zA-Z0-9._%+-]+@gmail\.com/gi)].map((m) => m[0]))];
+          assert.deepEqual(ruleGmails, [EXPECTED_ADMIN], `firestore.rules must only authorize ${EXPECTED_ADMIN}`);
+
+          const domainLogic = fs.readFileSync("app/src/main/java/com/example/domain/RewardDomainLogic.kt", "utf8");
+          const ktAdmin = (domainLogic.match(/const\s+val\s+BOOTSTRAP_ADMIN_EMAIL\s*=\s*"([^"]+)"/) || [])[1];
+          assert.equal(ktAdmin, EXPECTED_ADMIN, "RewardDomainLogic.kt BOOTSTRAP_ADMIN_EMAIL mismatch");
 
           const xml = fs.readFileSync("app/src/main/res/values/firebase_applet_config.xml", "utf8");
           const xmlDb = (xml.match(/name="firestore_database_id"[^>]*>([^<]+)</) || [])[1];
@@ -115,6 +136,7 @@ jobs:
           console.log(`  Firebase Project Number: ${EXPECTED_NUMBER}`);
           console.log(`  Firestore Database ID: ${EXPECTED_DB}`);
           console.log(`  Cloudflare Worker: ${EXPECTED_WORKER}`);
+          console.log(`  BOOTSTRAP_ADMIN_EMAIL: ${EXPECTED_ADMIN}`);
           console.log("  ENFORCE_APP_CHECK: false");
           console.log("  Android Release: com.aistudio.bcparena.qzkmvx v1.1.0 (versionCode 3)");
           JS
@@ -139,7 +161,7 @@ jobs:
         run: rm -f firestore-debug.log firebase-debug.log
 
   deploy_production:
-    name: Deploy Firestore Rules & Cloudflare Worker
+    name: Deploy Firestore Rules, Indexes & Cloudflare Worker
     needs: validate_and_test
     if: ${{ inputs.mode != 'validate_only' && inputs.mode != 'check_iam_only' }}
     runs-on: ubuntu-latest
@@ -177,7 +199,7 @@ jobs:
           GCP_IAM_ADMIN_SA_JSON: ${{ secrets.GCP_IAM_ADMIN_SA_JSON }}
         run: node scripts/ci/firebase-iam-preflight.mjs
 
-      - name: Validate & Deploy Firestore Rules (lifereset-e709f)
+      - name: Validate & Deploy Firestore Rules & Indexes (lifereset-e709f)
         if: ${{ inputs.mode == 'deploy_all' || inputs.mode == 'deploy_rules_only' }}
         env:
           FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
@@ -215,8 +237,8 @@ jobs:
           PY
 
           export GOOGLE_APPLICATION_CREDENTIALS="$SA_PATH"
-          npx --yes firebase-tools@15.38.1 deploy --only firestore:rules --project lifereset-e709f --non-interactive
-          echo "Firestore Rules deployed to project 'lifereset-e709f' (database 'ai-studio-android-bcparena-88d38fd4-6367-42fe-8cde-0dc154b6ac64')."
+          npx --yes firebase-tools@15.38.1 deploy --only firestore:rules,firestore:indexes --project lifereset-e709f --non-interactive
+          echo "Firestore Rules & Indexes deployed to project 'lifereset-e709f' (database 'ai-studio-android-bcparena-88d38fd4-6367-42fe-8cde-0dc154b6ac64')."
 
       - name: Clean Up Temporary Firebase Service Account File
         if: always()

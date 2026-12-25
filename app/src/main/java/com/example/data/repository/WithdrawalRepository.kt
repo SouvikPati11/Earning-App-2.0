@@ -10,6 +10,7 @@ import com.example.data.model.WithdrawalSystemStatus
 import com.example.data.remote.BackendClientProvider
 import com.example.data.remote.CancelWithdrawalRequest
 import com.example.data.remote.TrustedWithdrawalRequest
+import com.example.data.remote.WithdrawalEligibilityResponse
 import com.example.data.remote.WithdrawalQuotaResponse
 import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuth
@@ -131,6 +132,33 @@ class WithdrawalRepository(
         }
     }
 
+    suspend fun fetchWithdrawalEligibility(): Result<WithdrawalEligibilityResponse> {
+        try {
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        val api = BackendClientProvider.createOrNull(auth)
+            ?: return Result.failure(IllegalStateException("Withdrawal backend service is not configured."))
+        return try {
+            val response = api.getWithdrawalEligibility()
+            val body = response.body()
+            if (response.isSuccessful && body != null && body.success) {
+                Result.success(body)
+            } else {
+                val msg = BackendClientProvider.parseErrorMessage(
+                    response,
+                    "Unable to load withdrawal eligibility (${response.code()})."
+                )
+                Result.failure(IllegalStateException(msg))
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
     companion object {
         fun utcDateKeyNow(nowMillis: Long = System.currentTimeMillis()): String {
             val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
@@ -167,7 +195,12 @@ class WithdrawalRepository(
         if (trimmedDetails.length < 3 || trimmedDetails.length > 300) {
             return Result.failure(IllegalArgumentException("Please enter valid payout details (3-300 characters)."))
         }
-        if (amountBcp < methodRule.minBcp || amountBcp > methodRule.maxBcp) {
+        if (settings.requireFixedAmountSelection && settings.fixedWithdrawalAmounts.isNotEmpty()) {
+            val enabledBoxes = settings.fixedWithdrawalAmounts.filter { it.enabled && it.amountBcp > 0L }
+            if (enabledBoxes.none { it.amountBcp == amountBcp }) {
+                return Result.failure(IllegalArgumentException("Please select one of the enabled withdrawal amount boxes."))
+            }
+        } else if (amountBcp < methodRule.minBcp || amountBcp > methodRule.maxBcp) {
             return Result.failure(IllegalArgumentException("Amount must be between ${methodRule.minBcp} and ${methodRule.maxBcp} BCP."))
         }
 

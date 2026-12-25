@@ -203,6 +203,10 @@ class AdminViewModel(
         .catch { unwrapFirestoreError(it); emit(emptyList()) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
+    val champions: StateFlow<List<com.example.data.model.ChampionMilestone>> = repo.observeAllChampions()
+        .catch { unwrapFirestoreError(it); emit(emptyList()) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
     val adMobSettings: StateFlow<AdMobSettingsPayload> = repo.observeAdMobSettings()
         .catch { unwrapFirestoreError(it); emit(AdMobSettingsPayload()) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), AdMobSettingsPayload())
@@ -567,6 +571,41 @@ class AdminViewModel(
         runLockedAction("cmp_del_$campaignId") {
             repo.deleteCampaign(campaignId)
                 .onSuccess { _adminEvents.tryEmit("Campaign deleted.") }
+                .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Delete failed.") }
+        }
+
+    fun moderateTask(taskId: String, action: String, rejectionReason: String = "") =
+        runLockedAction("mod_task_$taskId") {
+            repo.moderateTask(taskId, action, rejectionReason)
+                .onSuccess { _adminEvents.tryEmit(it) }
+                .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Moderation failed.") }
+        }
+
+    fun closeTaskAndRefund(taskId: String, reason: String = "") =
+        runLockedAction("close_task_$taskId") {
+            repo.closeTaskAndRefund(taskId, reason)
+                .onSuccess { _adminEvents.tryEmit(it) }
+                .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Close task failed.") }
+        }
+
+    fun saveChampion(req: com.example.data.remote.SaveChampionRequest) =
+        runLockedAction("save_champ_${req.id.ifBlank { "new" }}") {
+            repo.saveChampion(req)
+                .onSuccess { _adminEvents.tryEmit(it) }
+                .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Save Champion failed.") }
+        }
+
+    fun toggleChampion(id: String, active: Boolean) =
+        runLockedAction("toggle_champ_$id") {
+            repo.toggleChampion(id, active)
+                .onSuccess { _adminEvents.tryEmit(if (active) "Champion activated." else "Champion paused.") }
+                .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Toggle failed.") }
+        }
+
+    fun deleteChampion(id: String) =
+        runLockedAction("del_champ_$id") {
+            repo.deleteChampion(id)
+                .onSuccess { _adminEvents.tryEmit("Champion deleted.") }
                 .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Delete failed.") }
         }
 }

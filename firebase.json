@@ -2,7 +2,8 @@
   "firestore": [
     {
       "database": "ai-studio-android-bcparena-88d38fd4-6367-42fe-8cde-0dc154b6ac64",
-      "rules": "firestore.rules"
+      "rules": "firestore.rules",
+      "indexes": "firestore.indexes.json"
     }
   ],
   "emulators": {

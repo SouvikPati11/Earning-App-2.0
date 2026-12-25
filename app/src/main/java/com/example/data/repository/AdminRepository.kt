@@ -20,11 +20,18 @@ import com.example.data.model.AppSetting
 import com.example.data.model.AuditLog
 import com.example.data.model.BcpWallet
 import com.example.data.model.Campaign
+import com.example.data.model.ChampionMilestone
 import com.example.data.model.CheckinConfigPayload
 import com.example.data.model.CmsConfigPayload
 import com.example.data.model.DiamondConfigPayload
 import com.example.data.model.DiamondLedgerEntry
 import com.example.data.model.DiamondWallet
+import com.example.data.remote.BackendClientProvider
+import com.example.data.remote.CloseTaskRequest
+import com.example.data.remote.DeleteChampionRequest
+import com.example.data.remote.ModerateTaskRequest
+import com.example.data.remote.SaveChampionRequest
+import com.example.data.remote.ToggleChampionRequest
 import com.example.data.model.EarningTask
 import com.example.data.model.GameContestsPayload
 import com.example.data.model.LudoRoom
@@ -53,7 +60,6 @@ import com.example.data.model.WalletTransaction
 import com.example.data.model.WithdrawalRequest
 import com.example.data.model.WithdrawalSettingsPayload
 import com.example.data.model.WithdrawalStatus
-import com.example.data.remote.BackendClientProvider
 import com.example.data.remote.TrustedNotificationRequest
 import com.example.domain.AdCooldownPolicy
 import com.example.domain.AdsWaterfallPolicy
@@ -1999,7 +2005,95 @@ class AdminRepository(
         return saveSetting(
             "diamond_config",
             json.encodeToString(normalized),
-            "Updated Diamond config (enabled=${normalized.enabled}, taskFee=${normalized.taskCreationFeeDiamonds})"
+            "Updated Diamond config (enabled=${normalized.enabled}, taskFee=${normalized.taskCreationFeeDiamonds}, convEnabled=${normalized.conversionEnabled}, rate=${normalized.conversionRateDiamondsPerBcp})"
         )
+    }
+
+    fun observeAllChampions(): Flow<List<ChampionMilestone>> =
+        db.collection("champions").snapshots().map { snap ->
+            snap.toObjects(ChampionMilestone::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                .sortedByDescending { it.bonusBcp }
+        }
+
+    suspend fun moderateTask(taskId: String, action: String, rejectionReason: String = ""): Result<String> {
+        val api = BackendClientProvider.createOrNull(auth)
+            ?: return Result.failure(IllegalStateException("Backend service not configured."))
+        return try {
+            val resp = api.moderateTask(ModerateTaskRequest(taskId = taskId, action = action, rejectionReason = rejectionReason))
+            val body = resp.body()
+            if (resp.isSuccessful && body?.success == true) {
+                Result.success(body.message.ifBlank { "Task $action completed." })
+            } else {
+                Result.failure(IllegalStateException(BackendClientProvider.parseErrorMessage(resp, body?.message ?: "Moderation failed.")))
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(IllegalStateException(e.localizedMessage ?: "Network error moderating task."))
+        }
+    }
+
+    suspend fun closeTaskAndRefund(taskId: String, reason: String = ""): Result<String> {
+        val api = BackendClientProvider.createOrNull(auth)
+            ?: return Result.failure(IllegalStateException("Backend service not configured."))
+        return try {
+            val resp = api.closeTask(CloseTaskRequest(taskId = taskId, reason = reason))
+            val body = resp.body()
+            if (resp.isSuccessful && body?.success == true) {
+                Result.success(body.message.ifBlank { "Task closed." })
+            } else {
+                Result.failure(IllegalStateException(BackendClientProvider.parseErrorMessage(resp, body?.message ?: "Close failed.")))
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(IllegalStateException(e.localizedMessage ?: "Network error closing task."))
+        }
+    }
+
+    suspend fun saveChampion(req: SaveChampionRequest): Result<String> {
+        val api = BackendClientProvider.createOrNull(auth)
+            ?: return Result.failure(IllegalStateException("Backend service not configured."))
+        return try {
+            val resp = api.saveChampion(req)
+            val body = resp.body()
+            if (resp.isSuccessful && body?.success == true) {
+                Result.success(body.message.ifBlank { "Champion saved." })
+            } else {
+                Result.failure(IllegalStateException(BackendClientProvider.parseErrorMessage(resp, body?.message ?: "Failed to save Champion.")))
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(IllegalStateException(e.localizedMessage ?: "Network error saving Champion."))
+        }
+    }
+
+    suspend fun toggleChampion(id: String, active: Boolean): Result<Unit> {
+        val api = BackendClientProvider.createOrNull(auth)
+            ?: return Result.failure(IllegalStateException("Backend service not configured."))
+        return try {
+            val resp = api.toggleChampion(ToggleChampionRequest(id = id, active = active))
+            if (resp.isSuccessful && resp.body()?.success == true) Result.success(Unit)
+            else Result.failure(IllegalStateException(BackendClientProvider.parseErrorMessage(resp, "Toggle failed.")))
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(IllegalStateException(e.localizedMessage ?: "Network error."))
+        }
+    }
+
+    suspend fun deleteChampion(id: String): Result<Unit> {
+        val api = BackendClientProvider.createOrNull(auth)
+            ?: return Result.failure(IllegalStateException("Backend service not configured."))
+        return try {
+            val resp = api.deleteChampion(DeleteChampionRequest(id = id))
+            if (resp.isSuccessful && resp.body()?.success == true) Result.success(Unit)
+            else Result.failure(IllegalStateException(BackendClientProvider.parseErrorMessage(resp, "Delete failed.")))
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(IllegalStateException(e.localizedMessage ?: "Network error."))
+        }
     }
 }

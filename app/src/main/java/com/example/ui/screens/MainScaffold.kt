@@ -187,6 +187,9 @@ fun AuthenticatedAppScaffold(
     val withdrawalSettings by mainViewModel.withdrawalSettings.collectAsState()
     val withdrawals by mainViewModel.withdrawals.collectAsState()
     val todayWithdrawalDaily by mainViewModel.todayWithdrawalDaily.collectAsState()
+    val withdrawalEligibility by mainViewModel.withdrawalEligibility.collectAsState()
+    val championsProgress by mainViewModel.championsProgress.collectAsState()
+    val championsLoading by mainViewModel.championsLoading.collectAsState()
     val adMobSettings by mainViewModel.adMobSettings.collectAsState()
     val ludoSettings by mainViewModel.ludoSettings.collectAsState()
     val gameContests by mainViewModel.gameContests.collectAsState()
@@ -812,6 +815,9 @@ fun AuthenticatedAppScaffold(
                                     submissions = mySubmissions,
                                     diamondWallet = diamondWallet,
                                     diamondConfig = diamondConfig,
+                                    availableBcp = wallet.totalBalance,
+                                    champions = championsProgress,
+                                    championsLoading = championsLoading,
                                     cmsPage = cmsConfig.pages["tasks"] ?: CmsPageConfig(),
                                     tasksEnabled = appConfig.tasksEnabled,
                                     inFlightActions = inFlightActions,
@@ -819,9 +825,28 @@ fun AuthenticatedAppScaffold(
                                     onSubmitTask = { task, ans, ref, url, onDone ->
                                         mainViewModel.submitTask(task, ans, ref, url, onDone)
                                     },
-                                    onCreateTaskWithDiamond = { key, title, desc, instr, cat, reward, url, reqShot, reqText, reqRef, reqUrl, onResult ->
+                                    onConvertBcpToDiamond = { amountBcp, onResult ->
+                                        mainViewModel.convertBcpToDiamond(amountBcp, onResult)
+                                    },
+                                    onRefreshChampions = { mainViewModel.refreshChampions() },
+                                    onClaimChampion = { championId -> mainViewModel.claimChampionBonus(championId) },
+                                    onCreateTaskWithDiamond = { key, title, desc, instr, cat, reward, participants, costPer, url, isYt, reqShot, reqText, reqRef, reqUrl, onResult ->
                                         mainViewModel.createTaskWithDiamond(
-                                            key, title, desc, instr, cat, reward, url, reqShot, reqText, reqRef, reqUrl, onResult
+                                            idempotencyKey = key,
+                                            title = title,
+                                            description = desc,
+                                            instructions = instr,
+                                            category = cat,
+                                            rewardBcp = reward,
+                                            requiredParticipants = participants,
+                                            diamondCostPerParticipant = costPer,
+                                            externalUrl = url,
+                                            isYoutubeTask = isYt,
+                                            requiresScreenshot = reqShot,
+                                            requiresText = reqText,
+                                            requiresReference = reqRef,
+                                            requiresUrl = reqUrl,
+                                            onResult = onResult
                                         )
                                     },
                                     onClaimApprovedTask = { sub, onDone ->
@@ -913,8 +938,13 @@ fun AuthenticatedAppScaffold(
                                     withdrawalSettings = withdrawalSettings,
                                     withdrawals = withdrawals,
                                     todayWithdrawalDaily = todayWithdrawalDaily,
+                                    withdrawalEligibility = withdrawalEligibility,
                                     withdrawalsEnabled = appConfig.withdrawalsEnabled,
                                     isSubmittingWithdrawal = "withdraw" in inFlightActions,
+                                    isConverting = "convert_bcp_diamond" in inFlightActions,
+                                    onConvertBcpToDiamond = { amountBcp, onResult ->
+                                        mainViewModel.convertBcpToDiamond(amountBcp, onResult)
+                                    },
                                     onNavigateEarn = {
                                         selectedEarnTab = EarnTab.CHECKIN
                                         navigateTopLevel(AppRoute.Earn)
@@ -1117,6 +1147,7 @@ fun AuthenticatedAppScaffold(
                                         unifiedAdsManager = activeAdsManager,
                                         unityS2sVerified = unityS2sVerifiedOnServer,
                                         metaSsvVerified = metaSsvVerifiedOnServer,
+                                        currentAdminRole = if (mainViewModel.isBootstrapAdminEmail()) "SUPER_ADMIN" else (adminRole?.role?.ifBlank { "MODERATOR" } ?: "MODERATOR"),
                                         onBack = { navController.popBackStack() }
                                     )
                                 } else {

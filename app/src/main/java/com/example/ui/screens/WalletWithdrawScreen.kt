@@ -48,6 +48,7 @@ import androidx.compose.material.icons.filled.Tag
 import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -81,12 +82,14 @@ import com.example.data.model.WithdrawalSettingsPayload
 import com.example.data.model.WithdrawalStatus
 import com.example.data.model.WithdrawalSystemStatus
 import com.example.data.model.safeEnumValueOf
+import com.example.data.remote.WithdrawalEligibilityResponse
 import com.example.domain.WithdrawalPolicy
 import com.example.ui.components.Arena3dCard
 import com.example.ui.components.Arena3dCompactButton
 import com.example.ui.components.Arena3dIconBadge
 import com.example.ui.components.Arena3dPillTab
 import com.example.ui.components.Arena3dTextField
+import com.example.ui.components.BcpToDiamondConvertDialog
 import com.example.ui.components.BcpWalletHeroCard
 import com.example.ui.components.DiamondBalanceCard
 import com.example.ui.components.EmptyStateCard
@@ -130,8 +133,11 @@ fun WalletWithdrawScreen(
     withdrawalSettings: WithdrawalSettingsPayload,
     withdrawals: List<WithdrawalRequest>,
     todayWithdrawalDaily: com.example.data.repository.WithdrawalDailyUsage = com.example.data.repository.WithdrawalDailyUsage(),
+    withdrawalEligibility: WithdrawalEligibilityResponse? = null,
     withdrawalsEnabled: Boolean = true,
     isSubmittingWithdrawal: Boolean = false,
+    isConverting: Boolean = false,
+    onConvertBcpToDiamond: (Long, (Result<String>) -> Unit) -> Unit = { _, _ -> },
     onNavigateEarn: () -> Unit,
     onRequestWithdrawal: (PaymentMethodRule, Long, String, () -> Unit) -> Unit,
     onCancelWithdrawal: (WithdrawalRequest) -> Unit
@@ -139,6 +145,7 @@ fun WalletWithdrawScreen(
     var showWithdrawTab by remember { mutableStateOf(initialShowWithdraw) }
     var showDiamondLedgerTab by remember { mutableStateOf(false) }
     var isWithdrawalOpenFormVisible by remember { mutableStateOf(initialShowWithdraw) }
+    var showConvertDialog by remember { mutableStateOf(false) }
     var txFilter by remember { mutableStateOf("ALL") }
 
     LaunchedEffect(initialShowWithdraw, withdrawTrigger) {
@@ -181,7 +188,11 @@ fun WalletWithdrawScreen(
         item {
             DiamondBalanceCard(
                 diamondWallet = diamondWallet,
-                taskFeeDiamonds = diamondConfig.taskCreationFeeDiamonds
+                taskFeeDiamonds = diamondConfig.taskCreationFeeDiamonds,
+                secondaryActionLabel = if (diamondConfig.conversionEnabled) "Convert BCP → 💎" else null,
+                onSecondaryActionClick = if (diamondConfig.conversionEnabled) {
+                    { showConvertDialog = true }
+                } else null
             )
         }
 
@@ -359,7 +370,15 @@ fun WalletWithdrawScreen(
                                     )
                                     Spacer(Modifier.height(3.dp))
                                     Text(
-                                        text = "${formatUserTransactionSource(tx.source)} • ${formatTimestamp(tx.createdAt)}",
+                                        text = buildString {
+                                            append(formatUserTransactionSource(tx.source))
+                                            append(" • ")
+                                            append(formatTimestamp(tx.createdAt))
+                                            if (tx.verificationMode.isNotBlank()) {
+                                                append(" • ")
+                                                append(tx.verificationMode)
+                                            }
+                                        },
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,
@@ -521,12 +540,19 @@ fun WalletWithdrawScreen(
                 }
             }
 
+            if (withdrawalEligibility != null) {
+                item {
+                    WithdrawalEligibilityCard(eligibility = withdrawalEligibility)
+                }
+            }
+
             item {
                 AnimatedVisibility(visible = isWithdrawalOpenFormVisible) {
                     WithdrawalRequestForm(
                         totalBalance = wallet.totalBalance,
                         withdrawalSettings = withdrawalSettings,
                         todayWithdrawalDaily = todayWithdrawalDaily,
+                        withdrawalEligibility = withdrawalEligibility,
                         withdrawalsEnabled = withdrawalsEnabled,
                         isSubmitting = isSubmittingWithdrawal,
                         onRequestWithdrawal = { rule, amt, details, onDone ->
@@ -561,6 +587,143 @@ fun WalletWithdrawScreen(
             }
         }
     }
+
+    if (showConvertDialog) {
+        BcpToDiamondConvertDialog(
+            availableBcp = wallet.totalBalance,
+            diamondBalance = diamondWallet.balance,
+            diamondConfig = diamondConfig,
+            isSubmitting = isConverting,
+            onDismiss = { showConvertDialog = false },
+            onConfirm = { amountBcp ->
+                onConvertBcpToDiamond(amountBcp) { result ->
+                    if (result.isSuccess) showConvertDialog = false
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun WithdrawalEligibilityCard(eligibility: WithdrawalEligibilityResponse) {
+    val rules = eligibility.eligibilityRules
+    val isEligible = eligibility.eligible
+    val accent = if (isEligible) EmeraldPrimary else CoralDanger
+    Arena3dCard(
+        cornerRadius = 20.dp,
+        elevation = 2.dp,
+        accentColor = accent,
+        contentPadding = PaddingValues(16.dp),
+        modifier = Modifier.testTag("withdrawal_eligibility_card")
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Withdrawal Eligibility",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "Period: ${rules?.periodMode ?: "DAILY"} • UTC ${eligibility.utcDateKey}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                StatusPill(
+                    text = if (isEligible) "ELIGIBLE" else "LOCKED",
+                    containerColor = accent.copy(alpha = 0.14f),
+                    contentColor = accent
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Column(modifier = Modifier.padding(10.dp)) {
+                        Text("Your Daily Left", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(
+                            text = if (eligibility.userDailyRemainingCount < 0) "Unlimited" else "${eligibility.userDailyRemainingCount} / ${eligibility.userDailyLimitCount}",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Column(modifier = Modifier.padding(10.dp)) {
+                        Text("Platform Budget Left", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(
+                            text = if (eligibility.dailyTotalWithdrawalBudgetBcp <= 0L) "Unlimited" else "${formatBcp(eligibility.platformRemainingBudgetBcp.coerceAtLeast(0L))} BCP",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+
+            if (rules != null && rules.enabled) {
+                if (rules.requiredTaskBcp > 0L) {
+                    val prog = (eligibility.taskBcpEarnedInPeriod.toFloat() / rules.requiredTaskBcp.toFloat()).coerceIn(0f, 1f)
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("Task BCP Earned", style = MaterialTheme.typography.labelSmall)
+                            Text("${formatBcp(eligibility.taskBcpEarnedInPeriod)} / ${formatBcp(rules.requiredTaskBcp)} BCP", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
+                        }
+                        LinearProgressIndicator(
+                            progress = { prog },
+                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(999.dp))
+                        )
+                    }
+                }
+                if (rules.requiredDiamondsEarned > 0L) {
+                    val prog = (eligibility.diamondsEarnedInPeriod.toFloat() / rules.requiredDiamondsEarned.toFloat()).coerceIn(0f, 1f)
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("Diamonds Earned", style = MaterialTheme.typography.labelSmall)
+                            Text("💎 ${eligibility.diamondsEarnedInPeriod} / ${rules.requiredDiamondsEarned}", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
+                        }
+                        LinearProgressIndicator(
+                            progress = { prog },
+                            color = com.example.ui.theme.DiamondCyan,
+                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(999.dp))
+                        )
+                    }
+                }
+            }
+
+            if (!isEligible && eligibility.lockReasons.isNotEmpty()) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = CoralDanger.copy(alpha = 0.10f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        eligibility.lockReasons.forEach { reason ->
+                            Text(
+                                text = "• $reason",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = CoralDanger
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -568,6 +731,7 @@ private fun WithdrawalRequestForm(
     totalBalance: Long,
     withdrawalSettings: WithdrawalSettingsPayload,
     todayWithdrawalDaily: com.example.data.repository.WithdrawalDailyUsage,
+    withdrawalEligibility: WithdrawalEligibilityResponse? = null,
     withdrawalsEnabled: Boolean,
     isSubmitting: Boolean,
     onRequestWithdrawal: (PaymentMethodRule, Long, String, () -> Unit) -> Unit
@@ -933,7 +1097,8 @@ private fun WithdrawalRequestForm(
                         onAmountChange = { amountText = it },
                         minBcp = selectedMethod.minBcp,
                         maxBcp = selectedMethod.maxBcp,
-                        totalBalance = totalBalance
+                        totalBalance = totalBalance,
+                        withdrawalSettings = withdrawalSettings
                     )
                     Arena3dTextField(
                         value = upiName,
@@ -957,7 +1122,8 @@ private fun WithdrawalRequestForm(
                         onAmountChange = { amountText = it },
                         minBcp = selectedMethod.minBcp,
                         maxBcp = selectedMethod.maxBcp,
-                        totalBalance = totalBalance
+                        totalBalance = totalBalance,
+                        withdrawalSettings = withdrawalSettings
                     )
                     Arena3dTextField(
                         value = impsHolder,
@@ -1065,7 +1231,8 @@ private fun WithdrawalRequestForm(
                         onAmountChange = { amountText = it },
                         minBcp = selectedMethod.minBcp,
                         maxBcp = selectedMethod.maxBcp,
-                        totalBalance = totalBalance
+                        totalBalance = totalBalance,
+                        withdrawalSettings = withdrawalSettings
                     )
                     Arena3dTextField(
                         value = rawDetails,
@@ -1118,7 +1285,19 @@ private fun WithdrawalRequestForm(
                 }
             }
 
+            val enabledFixedAmounts = remember(withdrawalSettings) {
+                if (withdrawalSettings.requireFixedAmountSelection) {
+                    withdrawalSettings.fixedWithdrawalAmounts.filter { it.enabled && it.amountBcp > 0L }.map { it.amountBcp }
+                } else emptyList()
+            }
+            val fixedBoxOk = methodEnum == WithdrawalMethod.GIFT_CARD ||
+                enabledFixedAmounts.isEmpty() ||
+                effectiveAmountBcp in enabledFixedAmounts
+            val eligibilityOk = withdrawalEligibility?.eligible != false
+
             val canSubmit = systemAllowsWithdraw &&
+                eligibilityOk &&
+                fixedBoxOk &&
                 !isSubmitting &&
                 selectedMethod.enabled &&
                 effectiveAmountBcp in effectiveMinBcp..effectiveMaxBcp &&
@@ -1212,8 +1391,84 @@ private fun QuickAmountFieldBlock(
     onAmountChange: (String) -> Unit,
     minBcp: Long,
     maxBcp: Long,
-    totalBalance: Long
+    totalBalance: Long,
+    withdrawalSettings: WithdrawalSettingsPayload = WithdrawalSettingsPayload()
 ) {
+    val fixedBoxes = remember(withdrawalSettings) {
+        if (withdrawalSettings.requireFixedAmountSelection) {
+            withdrawalSettings.fixedWithdrawalAmounts.filter { it.enabled && it.amountBcp > 0L }
+                .sortedBy { it.amountBcp }
+        } else emptyList()
+    }
+
+    if (fixedBoxes.isNotEmpty()) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                text = "Select a Fixed Withdrawal Amount",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            fixedBoxes.chunked(3).forEach { rowItems ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    rowItems.forEach { opt ->
+                        val isSelected = amountText == opt.amountBcp.toString()
+                        val affordable = totalBalance >= opt.amountBcp
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = when {
+                                isSelected -> EmeraldPrimary.copy(alpha = 0.16f)
+                                affordable -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.60f)
+                                else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.28f)
+                            },
+                            border = BorderStroke(
+                                width = if (isSelected) 2.dp else 1.dp,
+                                color = if (isSelected) EmeraldPrimary else MaterialTheme.colorScheme.outlineVariant
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(54.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable { onAmountChange(opt.amountBcp.toString()) }
+                                .testTag("withdraw_box_${opt.amountBcp}")
+                        ) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp)
+                            ) {
+                                Text(
+                                    text = "${formatBcp(opt.amountBcp)} BCP",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isSelected) EmeraldPrimary else MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (opt.label.isNotBlank() && opt.label != "${opt.amountBcp} BCP") {
+                                    Text(
+                                        text = opt.label,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    repeat(3 - rowItems.size) {
+                        Spacer(modifier = Modifier.weight(1f))
+                    }
+                }
+            }
+        }
+        return
+    }
+
     Arena3dTextField(
         value = amountText,
         onValueChange = { if (it.all { ch -> ch.isDigit() }) onAmountChange(it) },
