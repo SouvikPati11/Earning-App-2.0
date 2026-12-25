@@ -19,12 +19,13 @@
 
 ### GitHub Actions Secrets (`Settings → Secrets and variables → Actions`)
 For **`.github/workflows/deploy-production.yml`** (Backend & Rules):
-- `FIREBASE_SERVICE_ACCOUNT_JSON` (Service account JSON for project `lifereset-e709f` with least-privilege roles below)
+- `FIREBASE_SERVICE_ACCOUNT_JSON` (Service account JSON for project `lifereset-e709f` with the four least-privilege roles below)
   - **`roles/serviceusage.serviceUsageConsumer`** *(exact fix for `HTTP Error 403: Permission denied to get service [firestore.googleapis.com]` — grants `serviceusage.services.get` and `serviceusage.services.use`)*
   - **`roles/firebaserules.admin`** *(grants `resourcemanager.projects.get` and `firebaserules.releases.*` / `firebaserules.rulesets.*`)*
   - **`roles/datastore.viewer`** *(grants `datastore.databases.getMetadata` required by `firebase-tools@15.38.1` to verify the named Firestore database exists; a custom role with only `datastore.databases.getMetadata` can be used if you want zero document-read access)*
+  - **`roles/datastore.indexAdmin`** *(grants `datastore.indexes.list`, `datastore.indexes.get`, `datastore.indexes.create`, `datastore.indexes.update`, and `datastore.indexes.delete` required to deploy `firestore.indexes.json` via `firebase deploy --only firestore:rules,firestore:indexes`)*
   - Also used by the workflow to auto-sync missing `GOOGLE_CLIENT_EMAIL` / `GOOGLE_PRIVATE_KEY` secrets to `bcp-arena-worker` safely via stdin.
-- `GCP_IAM_ADMIN_SA_JSON` *(Optional — only needed if you want the workflow to automatically add the three missing least-privilege roles above; requires `resourcemanager.projects.getIamPolicy` and `resourcemanager.projects.setIamPolicy`, e.g., `roles/resourcemanager.projectIamAdmin`. Without this secret or `setIamPolicy`, a service account cannot grant itself IAM roles.)*
+- `GCP_IAM_ADMIN_SA_JSON` *(Optional — only needed when explicitly running the preflight with `AUTO_GRANT_IAM=true` to add missing least-privilege roles automatically. `AUTO_GRANT_IAM` is disabled by default, so preflight fails closed without modifying IAM unless explicitly authorized; requires `resourcemanager.projects.getIamPolicy` and `resourcemanager.projects.setIamPolicy`, e.g., `roles/resourcemanager.projectIamAdmin`.)*
 - `CLOUDFLARE_API_TOKEN` (Cloudflare API token with Workers Scripts Edit permission)
 - `CLOUDFLARE_ACCOUNT_ID` (Your Cloudflare Account ID from Dashboard URL / Overview)
 - `REPO_CONFIG_TOKEN` *(Optional — fine-grained token with `Variables: Read and write` to also sync repository variable `BACKEND_BASE_URL`. Even without it, `deploy-production.yml` uploads the verified `bcp-reward-worker-url` artifact and `android-ci.yml` consumes it automatically.)*

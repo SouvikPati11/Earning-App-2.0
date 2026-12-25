@@ -3,8 +3,8 @@ import fs from "node:fs";
 
 export const EXPECTED_PROJECT_ID = "lifereset-e709f";
 
-// Exact permissions verified against firebase-tools@15.38.1 for:
-//   firebase deploy --only firestore:rules --project lifereset-e709f --non-interactive
+// Exact permissions verified for:
+//   firebase deploy --only firestore:rules,firestore:indexes --project lifereset-e709f --non-interactive
 // on named database ai-studio-android-bcparena-88d38fd4-6367-42fe-8cde-0dc154b6ac64.
 export const REQUIRED_PERMISSIONS = [
   // lib/ensureApiEnabled.js -> GET serviceusage.googleapis.com/v1/projects/{project}/services/firestore.googleapis.com
@@ -17,6 +17,12 @@ export const REQUIRED_PERMISSIONS = [
   "resourcemanager.projects.get",
   // lib/deploy/firestore/prepare.js -> FirestoreApi.getDatabase() -> projects.databases.get
   "datastore.databases.getMetadata",
+  // lib/deploy/firestore/deploy.js -> composite index management (firestore.indexes.json)
+  "datastore.indexes.list",
+  "datastore.indexes.get",
+  "datastore.indexes.create",
+  "datastore.indexes.update",
+  "datastore.indexes.delete",
   // lib/rulesDeploy.js -> gcp/rules.js
   "firebaserules.releases.get",
   "firebaserules.releases.list",
@@ -58,6 +64,17 @@ export const ROLE_PERMISSION_GROUPS = [
     role: "roles/datastore.viewer",
     permissions: ["datastore.databases.getMetadata"],
     reason: "Allows firebase-tools to verify the named Firestore database exists (projects.databases.get).",
+  },
+  {
+    role: "roles/datastore.indexAdmin",
+    permissions: [
+      "datastore.indexes.list",
+      "datastore.indexes.get",
+      "datastore.indexes.create",
+      "datastore.indexes.update",
+      "datastore.indexes.delete",
+    ],
+    reason: "Allows firebase-tools to list, inspect, create, update, and remove composite indexes from firestore.indexes.json.",
   },
 ];
 
@@ -239,7 +256,7 @@ export async function grantMissingRoles(projectId, adminToken, deploySaEmail, ro
 }
 
 function logManualRemediation(projectId, missingPermissions, rolesToAdd, logger) {
-  logger.error("Firebase Rules deployment IAM preflight FAILED (fail-closed).");
+  logger.error("Firebase Rules & Indexes deployment IAM preflight FAILED (fail-closed).");
   logger.error(`Project: ${projectId}`);
   logger.error(`Missing IAM permission(s): ${missingPermissions.join(", ")}`);
   logger.error(`Required least-privilege role(s): ${rolesToAdd.join(", ")}`);
@@ -269,7 +286,8 @@ export async function runPreflight({
   projectId = EXPECTED_PROJECT_ID,
   deploySaRaw,
   adminSaRaw = "",
-  autoGrant = true,
+  autoGrant = false,
+  checkOnly = false,
   fetchImpl = fetch,
   sleepImpl = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   maxRecheckAttempts = 6,
@@ -347,7 +365,7 @@ export async function runPreflight({
   );
   logger.warn(`Least-privilege role(s) required: ${rolesToAdd.join(", ")}`);
 
-  if (!autoGrant) {
+  if (checkOnly) {
     logger.log(
       `Read-only check complete (no IAM changes made). Automated IAM role assignment possible with current credentials: ${adminToken ? "YES" : "NO"}`
     );
@@ -358,6 +376,12 @@ export async function runPreflight({
       rolesToAdd,
       ...baseInfo,
     };
+  }
+
+  if (!autoGrant) {
+    logger.warn("AUTO_GRANT_IAM is disabled (default); refusing to modify IAM permissions automatically.");
+    logManualRemediation(projectId, missingPermissions, rolesToAdd, logger);
+    return { status: "missing_permissions", addedRoles: [], missingPermissions, rolesToAdd, ...baseInfo };
   }
 
   if (!adminToken) {
@@ -402,15 +426,17 @@ async function main() {
   const projectId = process.env.FIREBASE_PROJECT_ID?.trim() || EXPECTED_PROJECT_ID;
   const deploySaRaw = process.env.FIREBASE_SERVICE_ACCOUNT_JSON || "";
   const adminSaRaw = process.env.GCP_IAM_ADMIN_SA_JSON || "";
-  const autoGrant = process.env.AUTO_GRANT_IAM !== "false";
+  const autoGrant = process.env.AUTO_GRANT_IAM === "true";
+  const checkOnly = process.env.IAM_CHECK_ONLY === "true" || process.env.AUTO_GRANT_IAM === "false";
   const summaryPath = process.env.GITHUB_STEP_SUMMARY || "";
 
-  const result = await runPreflight({ projectId, deploySaRaw, adminSaRaw, autoGrant });
+  const result = await runPreflight({ projectId, deploySaRaw, adminSaRaw, autoGrant, checkOnly });
 
   if (summaryPath) {
-    const lines = ["### Firebase Rules IAM Authorization Check"];
+    const lines = ["### Firebase Rules & Indexes IAM Authorization Check"];
     lines.push(`- Project: \`${projectId}\``);
-    lines.push(`- Mode: \`${autoGrant ? "preflight_with_conditional_grant" : "read_only_check"}\``);
+    lines.push(`- Mode: \`${checkOnly ? "read_only_check" : autoGrant ? "preflight_with_explicit_auto_grant" : "fail_closed_no_auto_grant"}\``);
+    lines.push(`- \`AUTO_GRANT_IAM\`: **${autoGrant ? "ENABLED (explicit)" : "DISABLED (default)"}**`);
     lines.push(`- \`FIREBASE_SERVICE_ACCOUNT_JSON\` can grant IAM roles: **${result.deployCanManageIam ? "YES" : "NO"}**`);
     lines.push(
       `- \`GCP_IAM_ADMIN_SA_JSON\` configured: **${result.adminSecretConfigured ? "YES" : "NO"}**` +

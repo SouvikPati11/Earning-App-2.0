@@ -46,11 +46,17 @@ test("computeRequiredRoles maps serviceusage.services.get to roles/serviceusage.
     "roles/serviceusage.serviceUsageConsumer",
   ]);
   assert.deepEqual(
-    computeRequiredRoles(["serviceusage.services.get", "firebaserules.rulesets.create", "datastore.databases.getMetadata"]),
+    computeRequiredRoles([
+      "serviceusage.services.get",
+      "firebaserules.rulesets.create",
+      "datastore.databases.getMetadata",
+      "datastore.indexes.create",
+    ]),
     [
       "roles/serviceusage.serviceUsageConsumer",
       "roles/firebaserules.admin",
       "roles/datastore.viewer",
+      "roles/datastore.indexAdmin",
     ]
   );
 });
@@ -194,6 +200,7 @@ test("runPreflight auto-grants least-privilege role only when GCP_IAM_ADMIN_SA_J
   const result = await runPreflight({
     deploySaRaw: makeSaJson(),
     adminSaRaw: makeSaJson({ email: "iam-admin@lifereset-e709f.iam.gserviceaccount.com" }),
+    autoGrant: true,
     fetchImpl,
     logger,
     sleepImpl: async () => {},
@@ -232,6 +239,7 @@ test("runPreflight with autoGrant=false reports IAM authority accurately and nev
   const result = await runPreflight({
     deploySaRaw: makeSaJson(),
     autoGrant: false,
+    checkOnly: true,
     fetchImpl,
     logger,
     sleepImpl: async () => {},
@@ -244,5 +252,157 @@ test("runPreflight with autoGrant=false reports IAM authority accurately and nev
   const output = logger.lines.join("\n");
   assert.match(output, /Automated IAM role assignment possible with current credentials: NO/);
   assert.doesNotMatch(output, /deploy-token-secret|PRIVATE KEY|deployer@lifereset-e709f/);
+});
+
+test("runPreflight fails closed when datastore.indexes permissions are missing and never auto-grants by default", async () => {
+  const logger = makeLogger();
+  const calls = [];
+  const indexPerms = [
+    "datastore.indexes.list",
+    "datastore.indexes.get",
+    "datastore.indexes.create",
+    "datastore.indexes.update",
+    "datastore.indexes.delete",
+  ];
+  const fetchImpl = async (url, init) => {
+    const u = String(url);
+    calls.push(u);
+    if (u.includes("oauth2.googleapis.com")) {
+      const assertion = new URLSearchParams(init.body).get("assertion");
+      const payload = JSON.parse(Buffer.from(assertion.split(".")[1], "base64url").toString("utf8"));
+      return jsonResponse({
+        access_token: payload.iss.startsWith("iam-admin@") ? "admin-token-secret" : "deploy-token-secret",
+      });
+    }
+    if (u.endsWith(":testIamPermissions")) {
+      if (init.headers.Authorization === "Bearer admin-token-secret") {
+        return jsonResponse({ permissions: IAM_ADMIN_PERMISSIONS });
+      }
+      return jsonResponse({
+        permissions: REQUIRED_PERMISSIONS.filter((p) => !indexPerms.includes(p)),
+      });
+    }
+    throw new Error(`Unexpected mutation URL when autoGrant defaults to false: ${u}`);
+  };
+
+  // Even when an authorized admin SA is supplied, default autoGrant=false must NOT grant IAM roles.
+  const result = await runPreflight({
+    deploySaRaw: makeSaJson(),
+    adminSaRaw: makeSaJson({ email: "iam-admin@lifereset-e709f.iam.gserviceaccount.com" }),
+    fetchImpl,
+    logger,
+    sleepImpl: async () => {},
+  });
+
+  assert.equal(result.status, "missing_permissions");
+  assert.deepEqual(result.missingPermissions, indexPerms);
+  assert.deepEqual(result.rolesToAdd, ["roles/datastore.indexAdmin"]);
+  assert.equal(result.canAutoGrantIam, true);
+  assert.equal(calls.some((u) => u.includes("getIamPolicy") || u.includes("setIamPolicy")), false);
+  const output = logger.lines.join("\n");
+  assert.match(output, /AUTO_GRANT_IAM is disabled \(default\)/);
+  assert.match(output, /roles\/datastore\.indexAdmin/);
+  assert.doesNotMatch(output, /admin-token-secret|deploy-token-secret|PRIVATE KEY|deployer@lifereset-e709f|iam-admin@/);
+});
+
+test("runPreflight passes when all rules and datastore.indexes permissions are present and checklist lists all 4 roles", async () => {
+  const fs = await import("node:fs");
+  const path = await import("node:path");
+  const logger = makeLogger();
+  const fetchImpl = async (url) => {
+    if (String(url).includes("oauth2.googleapis.com")) {
+      return jsonResponse({ access_token: "deploy-token-secret" });
+    }
+    if (String(url).endsWith(":testIamPermissions")) {
+      return jsonResponse({ permissions: REQUIRED_PERMISSIONS });
+    }
+    throw new Error(`Unexpected URL: ${url}`);
+  };
+
+  const result = await runPreflight({
+    deploySaRaw: makeSaJson(),
+    fetchImpl,
+    logger,
+    sleepImpl: async () => {},
+  });
+  assert.equal(result.status, "ok");
+  assert.deepEqual(result.missingPermissions, []);
+  for (const p of [
+    "datastore.indexes.list",
+    "datastore.indexes.get",
+    "datastore.indexes.create",
+    "datastore.indexes.update",
+    "datastore.indexes.delete",
+  ]) {
+    assert.ok(REQUIRED_PERMISSIONS.includes(p), `Missing ${p} in REQUIRED_PERMISSIONS`);
+  }
+
+  const checklistPath = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../../docs/PRODUCTION_DEPLOY_CHECKLIST.md");
+  const checklist = fs.readFileSync(checklistPath, "utf8");
+  for (const role of [
+    "roles/serviceusage.serviceUsageConsumer",
+    "roles/firebaserules.admin",
+    "roles/datastore.viewer",
+    "roles/datastore.indexAdmin",
+  ]) {
+    assert.ok(checklist.includes(role), `Checklist missing ${role}`);
+  }
+  assert.ok(checklist.includes("AUTO_GRANT_IAM"));
+});
+
+test("runPreflight grants roles/datastore.indexAdmin only when autoGrant=true is explicitly passed", async () => {
+  const logger = makeLogger();
+  let setPolicyBody = null;
+  let deployChecks = 0;
+
+  const fetchImpl = async (url, init) => {
+    const u = String(url);
+    if (u.includes("oauth2.googleapis.com")) {
+      const assertion = new URLSearchParams(init.body).get("assertion");
+      const payload = JSON.parse(Buffer.from(assertion.split(".")[1], "base64url").toString("utf8"));
+      return jsonResponse({
+        access_token: payload.iss.startsWith("iam-admin@") ? "admin-token-secret" : "deploy-token-secret",
+      });
+    }
+    if (u.endsWith(":testIamPermissions")) {
+      if (init.headers.Authorization === "Bearer admin-token-secret") {
+        return jsonResponse({ permissions: IAM_ADMIN_PERMISSIONS });
+      }
+      deployChecks += 1;
+      if (deployChecks === 1) {
+        return jsonResponse({
+          permissions: REQUIRED_PERMISSIONS.filter((p) => p !== "datastore.indexes.create"),
+        });
+      }
+      return jsonResponse({ permissions: REQUIRED_PERMISSIONS });
+    }
+    if (u.endsWith(":getIamPolicy")) {
+      return jsonResponse({ version: 3, etag: "etag-idx", bindings: [] });
+    }
+    if (u.endsWith(":setIamPolicy")) {
+      setPolicyBody = JSON.parse(init.body);
+      return jsonResponse(setPolicyBody.policy);
+    }
+    throw new Error(`Unexpected URL: ${u}`);
+  };
+
+  const result = await runPreflight({
+    deploySaRaw: makeSaJson(),
+    adminSaRaw: makeSaJson({ email: "iam-admin@lifereset-e709f.iam.gserviceaccount.com" }),
+    autoGrant: true,
+    fetchImpl,
+    logger,
+    sleepImpl: async () => {},
+  });
+
+  assert.equal(result.status, "granted_and_verified");
+  assert.deepEqual(result.addedRoles, ["roles/datastore.indexAdmin"]);
+  assert.ok(
+    setPolicyBody.policy.bindings.some(
+      (b) =>
+        b.role === "roles/datastore.indexAdmin" &&
+        b.members.includes("serviceAccount:deployer@lifereset-e709f.iam.gserviceaccount.com")
+    )
+  );
 });
 
