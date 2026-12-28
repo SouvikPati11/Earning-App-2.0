@@ -17,6 +17,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -60,7 +61,6 @@ fun AdminWithdrawalRulesSection(
     settings: WithdrawalSettingsPayload,
     onSave: (WithdrawalSettingsPayload) -> Unit
 ) {
-    var requireFixed by remember { mutableStateOf(settings.requireFixedAmountSelection) }
     var platformBudgetText by remember { mutableStateOf(settings.dailyTotalWithdrawalBudgetBcp.toString()) }
     var perUserDailyCountText by remember { mutableStateOf(settings.dailyWithdrawalLimitCount.toString()) }
 
@@ -73,9 +73,9 @@ fun AdminWithdrawalRulesSection(
     val amountBoxes = remember { mutableStateListOf<FixedWithdrawalAmountOption>() }
     var newBoxAmountText by remember { mutableStateOf("") }
     var newBoxLabelText by remember { mutableStateOf("") }
+    var editingBoxIndex by remember { mutableStateOf<Int?>(null) }
 
     LaunchedEffect(settings) {
-        requireFixed = settings.requireFixedAmountSelection
         platformBudgetText = settings.dailyTotalWithdrawalBudgetBcp.toString()
         perUserDailyCountText = settings.dailyWithdrawalLimitCount.toString()
         eligEnabled = settings.eligibilityRules.enabled
@@ -85,6 +85,7 @@ fun AdminWithdrawalRulesSection(
         manualApproval = settings.eligibilityRules.manualAdminApprovalRequired
         amountBoxes.clear()
         amountBoxes.addAll(settings.fixedWithdrawalAmounts)
+        editingBoxIndex = null
     }
 
     Arena3dCard(
@@ -123,27 +124,31 @@ fun AdminWithdrawalRulesSection(
 
             HorizontalDivider()
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("Require Fixed Amount Boxes", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                    Text("When ON, users pick one enabled box instead of typing any amount", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                Switch(
-                    checked = requireFixed,
-                    onCheckedChange = { requireFixed = it },
-                    modifier = Modifier.testTag("admin_wd_require_fixed_switch")
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("Fixed Withdrawal Amount Boxes (Always Enforced)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                Text(
+                    "Users can only withdraw an enabled fixed box. If none are enabled, users see \"Withdrawal temporarily unavailable\".",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                if (amountBoxes.none { it.enabled && it.amountBcp > 0L }) {
+                    Text(
+                        "Warning: No enabled amount boxes — withdrawals are currently unavailable to users.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = CoralDanger,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
             }
 
             amountBoxes.forEachIndexed { idx, opt ->
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    border = BorderStroke(
+                        1.dp,
+                        if (editingBoxIndex == idx) EmeraldPrimary else MaterialTheme.colorScheme.outlineVariant
+                    ),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
@@ -158,6 +163,16 @@ fun AdminWithdrawalRulesSection(
                             }
                         }
                         Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(
+                                onClick = {
+                                    editingBoxIndex = idx
+                                    newBoxAmountText = opt.amountBcp.toString()
+                                    newBoxLabelText = opt.label
+                                },
+                                modifier = Modifier.testTag("admin_wd_edit_box_${opt.amountBcp}")
+                            ) {
+                                Icon(Icons.Filled.Edit, contentDescription = "Edit amount box", tint = EmeraldPrimary)
+                            }
                             Switch(
                                 checked = opt.enabled,
                                 onCheckedChange = { checked ->
@@ -165,7 +180,14 @@ fun AdminWithdrawalRulesSection(
                                 }
                             )
                             IconButton(
-                                onClick = { amountBoxes.removeAt(idx) },
+                                onClick = {
+                                    if (editingBoxIndex == idx) {
+                                        editingBoxIndex = null
+                                        newBoxAmountText = ""
+                                        newBoxLabelText = ""
+                                    }
+                                    amountBoxes.removeAt(idx)
+                                },
                                 modifier = Modifier.testTag("admin_wd_remove_box_${opt.amountBcp}")
                             ) {
                                 Icon(Icons.Filled.Delete, contentDescription = "Remove amount box", tint = CoralDanger)
@@ -196,23 +218,36 @@ fun AdminWithdrawalRulesSection(
                     modifier = Modifier.weight(1f)
                 )
                 Arena3dCompactButton(
-                    text = "Add",
-                    icon = Icons.Filled.Add,
+                    text = if (editingBoxIndex != null) "Update" else "Add",
+                    icon = if (editingBoxIndex != null) Icons.Filled.Save else Icons.Filled.Add,
                     filled = true,
                     containerColor = EmeraldPrimary,
                     onClick = {
                         val amt = newBoxAmountText.toLongOrNull() ?: 0L
-                        if (amt > 0L && amountBoxes.none { it.amountBcp == amt }) {
-                            amountBoxes.add(
-                                FixedWithdrawalAmountOption(
-                                    amountBcp = amt,
-                                    label = newBoxLabelText.trim().ifBlank { "$amt BCP" },
-                                    enabled = true
+                        val targetIdx = editingBoxIndex
+                        if (amt > 0L) {
+                            val label = newBoxLabelText.trim().ifBlank { "$amt BCP" }
+                            if (targetIdx != null && targetIdx in amountBoxes.indices) {
+                                val duplicateOther = amountBoxes.withIndex().any { (i, item) -> i != targetIdx && item.amountBcp == amt }
+                                if (!duplicateOther) {
+                                    amountBoxes[targetIdx] = amountBoxes[targetIdx].copy(amountBcp = amt, label = label)
+                                    amountBoxes.sortBy { it.amountBcp }
+                                    editingBoxIndex = null
+                                    newBoxAmountText = ""
+                                    newBoxLabelText = ""
+                                }
+                            } else if (amountBoxes.none { it.amountBcp == amt }) {
+                                amountBoxes.add(
+                                    FixedWithdrawalAmountOption(
+                                        amountBcp = amt,
+                                        label = label,
+                                        enabled = true
+                                    )
                                 )
-                            )
-                            amountBoxes.sortBy { it.amountBcp }
-                            newBoxAmountText = ""
-                            newBoxLabelText = ""
+                                amountBoxes.sortBy { it.amountBcp }
+                                newBoxAmountText = ""
+                                newBoxLabelText = ""
+                            }
                         }
                     },
                     modifier = Modifier.testTag("admin_wd_add_box_button")
@@ -292,7 +327,7 @@ fun AdminWithdrawalRulesSection(
                         settings.copy(
                             dailyTotalWithdrawalBudgetBcp = platformBudgetText.toLongOrNull() ?: 0L,
                             dailyWithdrawalLimitCount = perUserDailyCountText.toIntOrNull() ?: settings.dailyWithdrawalLimitCount,
-                            requireFixedAmountSelection = requireFixed,
+                            requireFixedAmountSelection = true,
                             fixedWithdrawalAmounts = amountBoxes.toList().sortedBy { it.amountBcp },
                             eligibilityRules = WithdrawalEligibilityRules(
                                 enabled = eligEnabled,

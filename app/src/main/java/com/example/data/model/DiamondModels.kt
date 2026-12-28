@@ -59,6 +59,7 @@ data class DiamondPlacementMeta(
 data class DiamondConfigPayload(
     val enabled: Boolean = true,
     val taskCreationFeeDiamonds: Long = 50L,
+    val defaultTaskRewardBcp: Long = 20L,
     val rewardByPlacement: Map<String, Long> = defaultRewardMap(),
     val conversionEnabled: Boolean = true,
     val conversionRateDiamondsPerBcp: Double = 2.0,
@@ -89,6 +90,7 @@ data class DiamondConfigPayload(
         return copy(
             enabled = true,
             taskCreationFeeDiamonds = taskCreationFeeDiamonds.coerceIn(1L, 100_000L),
+            defaultTaskRewardBcp = defaultTaskRewardBcp.coerceIn(1L, 500L),
             rewardByPlacement = merged,
             conversionRateDiamondsPerBcp = conversionRateDiamondsPerBcp.takeIf { it > 0.0 }?.coerceAtMost(1000.0) ?: 2.0,
             minConversionBcp = minConv,

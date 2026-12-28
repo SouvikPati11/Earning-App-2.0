@@ -65,6 +65,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -84,8 +85,11 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.NavGraph.Companion.findStartDestination
@@ -188,6 +192,10 @@ fun AuthenticatedAppScaffold(
     val withdrawals by mainViewModel.withdrawals.collectAsState()
     val todayWithdrawalDaily by mainViewModel.todayWithdrawalDaily.collectAsState()
     val withdrawalEligibility by mainViewModel.withdrawalEligibility.collectAsState()
+    val withdrawalEligibilityLoading by mainViewModel.withdrawalEligibilityLoading.collectAsState()
+    val withdrawalEligibilityError by mainViewModel.withdrawalEligibilityError.collectAsState()
+    val campaignsLoadError by mainViewModel.campaignsLoadError.collectAsState()
+    val pendingTaskClaims by mainViewModel.pendingTaskClaims.collectAsState()
     val championsProgress by mainViewModel.championsProgress.collectAsState()
     val championsLoading by mainViewModel.championsLoading.collectAsState()
     val adMobSettings by mainViewModel.adMobSettings.collectAsState()
@@ -219,6 +227,61 @@ fun AuthenticatedAppScaffold(
     val userProfile = (userProfileState as? UiState.Success)?.data
     val isAdmin = mainViewModel.isBootstrapAdminEmail() || (adminRole?.active == true)
     val wallet = (walletState as? UiState.Success)?.data ?: BcpWallet()
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val backInterstitialTracker = remember(currentUserId) {
+        com.example.domain.BackInterstitialSessionTracker(android.os.SystemClock.elapsedRealtime())
+    }
+    DisposableEffect(lifecycleOwner, backInterstitialTracker) {
+        val observer = LifecycleEventObserver { _, event ->
+            val now = android.os.SystemClock.elapsedRealtime()
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> backInterstitialTracker.onForegroundStart(now)
+                Lifecycle.Event.ON_PAUSE -> backInterstitialTracker.onForegroundPause(now)
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    val runEligibleBackWithInterstitial: (routeKey: String, isExitConfirmation: Boolean, onProceed: () -> Unit) -> Unit = { routeKey, isExitConfirmation, onProceed ->
+        val act = context.findActivity()
+        val cfg = com.example.domain.BackInterstitialConfig(
+            enabled = appConfig.adsEnabled && adMobSettings.adsEnabled && adMobSettings.interstitialEnabled && adMobSettings.backInterstitialEnabled,
+            minSessionSeconds = adMobSettings.backInterstitialMinSessionSeconds,
+            cooldownSeconds = adMobSettings.backInterstitialCooldownSeconds,
+            maxPerSession = adMobSettings.backInterstitialMaxPerSession,
+            showOnExit = adMobSettings.backInterstitialShowOnExit
+        )
+        val now = android.os.SystemClock.elapsedRealtime()
+        val decision = backInterstitialTracker.evaluate(
+            config = cfg,
+            request = com.example.domain.BackInterstitialRequest(
+                currentRoute = routeKey,
+                isExitConfirmation = isExitConfirmation,
+                removeAdsUnlocked = userProfile?.removeAdsUnlocked == true,
+                hasInFlightTransactionOrClaim = inFlightActions.isNotEmpty(),
+                nowMs = now
+            )
+        )
+        if (!decision.shouldShow || act == null) {
+            if (decision.reason != "ad_in_flight") {
+                onProceed()
+            }
+        } else {
+            backInterstitialTracker.markAdDisplayStarted()
+            activeAdsManager.showInterstitialIfReady(
+                activity = act,
+                settings = adMobSettings,
+                placementEnabled = cfg.enabled,
+                placementTag = "back_navigation",
+                userRemoveAdsUnlocked = userProfile?.removeAdsUnlocked == true,
+                onClosed = { onProceed() },
+                onShownResult = { shown ->
+                    backInterstitialTracker.markAdDisplayCompleted(android.os.SystemClock.elapsedRealtime(), shown)
+                }
+            )
+        }
+    }
     val unreadCount = notifications.count { !it.read }
     val today = mainViewModel.todayKey()
     val checkedInToday = checkins.any { it.dateKey == today }
@@ -684,6 +747,17 @@ fun AuthenticatedAppScaffold(
                             exitTransition = { fadeOut(tween(animDuration)) }
                         ) {
                             composable<AppRoute.Home> {
+                                BackHandler(
+                                    enabled = appConfig.adsEnabled &&
+                                        adMobSettings.adsEnabled &&
+                                        adMobSettings.interstitialEnabled &&
+                                        adMobSettings.backInterstitialEnabled &&
+                                        adMobSettings.backInterstitialShowOnExit
+                                ) {
+                                    runEligibleBackWithInterstitial("home", true) {
+                                        context.findActivity()?.finish()
+                                    }
+                                }
                                 HomeScreen(
                                     profileState = userProfileState,
                                     walletState = walletState,
@@ -735,7 +809,8 @@ fun AuthenticatedAppScaffold(
                                         } else {
                                             mainViewModel.claimDailyCheckin()
                                         }
-                                    }
+                                    },
+                                    campaignsError = campaignsLoadError
                                 )
                             }
 
@@ -822,22 +897,37 @@ fun AuthenticatedAppScaffold(
                                     tasksEnabled = appConfig.tasksEnabled,
                                     inFlightActions = inFlightActions,
                                     claimingSubmissionId = claimingSubmissionId,
+                                    pendingTaskClaims = pendingTaskClaims,
                                     onSubmitTask = { task, ans, ref, url, onDone ->
                                         mainViewModel.submitTask(task, ans, ref, url, onDone)
+                                    },
+                                    onRetryPendingTaskClaim = { sub, pending, onDone ->
+                                        claimingSubmissionId = sub.id
+                                        mainViewModel.claimApprovedTaskReward(
+                                            submission = sub,
+                                            adNetwork = pending.adNetwork,
+                                            verifiedAdClaimId = pending.claimId,
+                                            onDone = {
+                                                claimingSubmissionId = null
+                                                onDone()
+                                            },
+                                            onFinished = {
+                                                claimingSubmissionId = null
+                                            }
+                                        )
                                     },
                                     onConvertBcpToDiamond = { amountBcp, onResult ->
                                         mainViewModel.convertBcpToDiamond(amountBcp, onResult)
                                     },
                                     onRefreshChampions = { mainViewModel.refreshChampions() },
                                     onClaimChampion = { championId -> mainViewModel.claimChampionBonus(championId) },
-                                    onCreateTaskWithDiamond = { key, title, desc, instr, cat, reward, participants, costPer, url, isYt, reqShot, reqText, reqRef, reqUrl, onResult ->
+                                    onCreateTaskWithDiamond = { key, title, desc, instr, cat, participants, costPer, url, isYt, reqShot, reqText, reqRef, reqUrl, onResult ->
                                         mainViewModel.createTaskWithDiamond(
                                             idempotencyKey = key,
                                             title = title,
                                             description = desc,
                                             instructions = instr,
                                             category = cat,
-                                            rewardBcp = reward,
                                             requiredParticipants = participants,
                                             diamondCostPerParticipant = costPer,
                                             externalUrl = url,
@@ -906,7 +996,11 @@ fun AuthenticatedAppScaffold(
                             }
 
                             composable<AppRoute.Referral> {
-                                BackHandler { navController.popBackStack() }
+                                BackHandler {
+                                    runEligibleBackWithInterstitial("referral", false) {
+                                        navController.popBackStack()
+                                    }
+                                }
                                 ReferralScreen(
                                     profile = userProfile,
                                     cmsPage = cmsConfig.pages["referral"] ?: CmsPageConfig(),
@@ -939,6 +1033,9 @@ fun AuthenticatedAppScaffold(
                                     withdrawals = withdrawals,
                                     todayWithdrawalDaily = todayWithdrawalDaily,
                                     withdrawalEligibility = withdrawalEligibility,
+                                    withdrawalEligibilityLoading = withdrawalEligibilityLoading,
+                                    withdrawalEligibilityError = withdrawalEligibilityError,
+                                    onRefreshEligibility = { mainViewModel.refreshWithdrawalQuota() },
                                     withdrawalsEnabled = appConfig.withdrawalsEnabled,
                                     isSubmittingWithdrawal = "withdraw" in inFlightActions,
                                     isConverting = "convert_bcp_diamond" in inFlightActions,
@@ -1044,7 +1141,11 @@ fun AuthenticatedAppScaffold(
                             }
 
                             composable<AppRoute.Notifications> {
-                                BackHandler { navController.popBackStack() }
+                                BackHandler {
+                                    runEligibleBackWithInterstitial("notifications", false) {
+                                        navController.popBackStack()
+                                    }
+                                }
                                 NotificationsScreen(
                                     notifications = notifications,
                                     announcements = announcements,
@@ -1084,7 +1185,11 @@ fun AuthenticatedAppScaffold(
                             }
 
                             composable<AppRoute.Support> {
-                                BackHandler { navController.popBackStack() }
+                                BackHandler {
+                                    runEligibleBackWithInterstitial("support", false) {
+                                        navController.popBackStack()
+                                    }
+                                }
                                 SupportScreen(
                                     requests = supportRequests,
                                     cmsConfig = cmsConfig,
@@ -1115,11 +1220,19 @@ fun AuthenticatedAppScaffold(
                             composable<AppRoute.CustomCms> { entry ->
                                 val args = entry.toRoute<AppRoute.CustomCms>()
                                 val page = cmsConfig.customPages.firstOrNull { it.id == args.pageId && it.enabled }
-                                BackHandler { navController.popBackStack() }
+                                BackHandler {
+                                    runEligibleBackWithInterstitial("custom_cms", false) {
+                                        navController.popBackStack()
+                                    }
+                                }
                                 CustomCmsPageScreen(
                                     page = page,
                                     onActionRoute = navigateDeepLink,
-                                    onBack = { navController.popBackStack() }
+                                    onBack = {
+                                        runEligibleBackWithInterstitial("custom_cms", false) {
+                                            navController.popBackStack()
+                                        }
+                                    }
                                 )
                             }
 

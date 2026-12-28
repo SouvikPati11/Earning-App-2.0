@@ -1063,7 +1063,25 @@ fun AdminPanelScreen(
                         youtubeOnly = true,
                         inFlightActions = inFlightActions,
                         onModerate = { id, action, reason -> adminViewModel.moderateTask(id, action, reason) },
-                        onCloseAndRefund = { id, reason -> adminViewModel.closeTaskAndRefund(id, reason) }
+                        onCloseAndRefund = { id, reason -> adminViewModel.closeTaskAndRefund(id, reason) },
+                        onSaveYouTubeTask = { title, desc, instr, url, rewardBcp, withdrawable, reqText, active ->
+                            adminViewModel.saveTask(
+                                existingId = null,
+                                title = title,
+                                description = desc,
+                                instructions = instr,
+                                category = "YouTube Video",
+                                rewardBcp = rewardBcp,
+                                withdrawableEligible = withdrawable,
+                                verificationMode = "MANUAL",
+                                requiresScreenshot = false,
+                                requiresText = reqText,
+                                requiresReference = false,
+                                requiresUrl = false,
+                                externalUrl = url,
+                                active = active
+                            )
+                        }
                     )
                 }
             }
@@ -1370,7 +1388,9 @@ fun AdminPanelScreen(
                         onPublishAnnouncement = { t, b, p, onDone -> adminViewModel.publishAnnouncement(t, b, p, onDone) },
                         onToggleAnnouncementActive = { id, active -> adminViewModel.toggleAnnouncementActive(id, active) },
                         onDeleteAnnouncement = { id -> adminViewModel.deleteAnnouncement(id) },
-                        onSaveCampaign = { existingId, t, d, u, act -> adminViewModel.saveCampaign(existingId, t, d, u, act) },
+                        onSaveCampaign = { existingId, t, d, u, act, imgUrl, rewardInfo, startMs, endMs ->
+                            adminViewModel.saveCampaign(existingId, t, d, u, act, imgUrl, rewardInfo, startMs, endMs)
+                        },
                         onToggleCampaignActive = { id, active -> adminViewModel.toggleCampaignActive(id, active) },
                         onDeleteCampaign = { id -> adminViewModel.deleteCampaign(id) },
                         onReplySupport = { id, st, reply, onDone -> adminViewModel.replySupport(id, st, reply, onDone) },

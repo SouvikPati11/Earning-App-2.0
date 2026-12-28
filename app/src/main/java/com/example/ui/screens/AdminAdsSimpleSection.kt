@@ -141,6 +141,11 @@ internal fun AdminAdsNetworksAndPlacementsContent(
     var interstitialCooldownSec by remember(adMobSettings) { mutableStateOf(adMobSettings.interstitialCooldownSeconds.toString()) }
     var appOpenCooldownSec by remember(adMobSettings) { mutableStateOf(adMobSettings.appOpenCooldownSeconds.toString()) }
     var appOpenDailyLimit by remember(adMobSettings) { mutableStateOf(adMobSettings.appOpenDailyLimit.toString()) }
+    var backInterstitialEnabled by remember(adMobSettings) { mutableStateOf(adMobSettings.backInterstitialEnabled) }
+    var backInterstitialMinSessionSec by remember(adMobSettings) { mutableStateOf(adMobSettings.backInterstitialMinSessionSeconds.toString()) }
+    var backInterstitialCooldownSec by remember(adMobSettings) { mutableStateOf(adMobSettings.backInterstitialCooldownSeconds.toString()) }
+    var backInterstitialMaxPerSession by remember(adMobSettings) { mutableStateOf(adMobSettings.backInterstitialMaxPerSession.toString()) }
+    var backInterstitialShowOnExit by remember(adMobSettings) { mutableStateOf(adMobSettings.backInterstitialShowOnExit) }
 
     var unityGameId by remember(adMobSettings) { mutableStateOf(adMobSettings.unityGameId.ifBlank { ProductionAdDefaults.UNITY_GAME_ID }) }
     var unityBannerId by remember(adMobSettings) { mutableStateOf(adMobSettings.unityBannerPlacement.ifBlank { ProductionAdDefaults.UNITY_BANNER_PLACEMENT }) }
@@ -639,6 +644,69 @@ internal fun AdminAdsNetworksAndPlacementsContent(
                         modifier = Modifier.weight(1f)
                     )
                 }
+                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            "Back-Navigation Interstitials",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            "Never interrupts withdrawals, payments, claims, proofs, or auth",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = backInterstitialEnabled,
+                        onCheckedChange = { backInterstitialEnabled = it },
+                        modifier = Modifier.testTag("admin_back_interstitial_switch")
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Arena3dTextField(
+                        value = backInterstitialMinSessionSec,
+                        onValueChange = { backInterstitialMinSessionSec = it.filter(Char::isDigit).take(4) },
+                        label = "Min Usage (s)",
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.weight(1f)
+                    )
+                    Arena3dTextField(
+                        value = backInterstitialCooldownSec,
+                        onValueChange = { backInterstitialCooldownSec = it.filter(Char::isDigit).take(4) },
+                        label = "Back Cool (s)",
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.weight(1f)
+                    )
+                    Arena3dTextField(
+                        value = backInterstitialMaxPerSession,
+                        onValueChange = { backInterstitialMaxPerSession = it.filter(Char::isDigit).take(2) },
+                        label = "Max/Session",
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "Show on exit confirmation",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Switch(
+                        checked = backInterstitialShowOnExit,
+                        onCheckedChange = { backInterstitialShowOnExit = it },
+                        modifier = Modifier.testTag("admin_back_interstitial_exit_switch")
+                    )
+                }
             }
         }
     }
@@ -668,6 +736,11 @@ internal fun AdminAdsNetworksAndPlacementsContent(
                     interstitialCooldownSeconds = (interstitialCooldownSec.toLongOrNull() ?: adMobSettings.interstitialCooldownSeconds).coerceIn(0L, 600L),
                     appOpenCooldownSeconds = (appOpenCooldownSec.toLongOrNull() ?: adMobSettings.appOpenCooldownSeconds).coerceIn(30L, 3600L),
                     appOpenDailyLimit = (appOpenDailyLimit.toLongOrNull() ?: adMobSettings.appOpenDailyLimit).coerceIn(0L, 20L),
+                    backInterstitialEnabled = backInterstitialEnabled,
+                    backInterstitialMinSessionSeconds = (backInterstitialMinSessionSec.toLongOrNull() ?: adMobSettings.backInterstitialMinSessionSeconds).coerceIn(0L, 3600L),
+                    backInterstitialCooldownSeconds = (backInterstitialCooldownSec.toLongOrNull() ?: adMobSettings.backInterstitialCooldownSeconds).coerceIn(10L, 3600L),
+                    backInterstitialMaxPerSession = (backInterstitialMaxPerSession.toIntOrNull() ?: adMobSettings.backInterstitialMaxPerSession).coerceIn(0, 20),
+                    backInterstitialShowOnExit = backInterstitialShowOnExit,
                     placementConfigs = normalizedPlacements
                 )
             )

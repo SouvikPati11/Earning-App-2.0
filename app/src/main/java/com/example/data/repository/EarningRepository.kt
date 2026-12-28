@@ -259,8 +259,8 @@ class EarningRepository(
         db.collection("campaigns")
             .snapshots()
             .map { snap ->
-                snap.toObjects(Campaign::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                    .filter { it.active }
+                val all = snap.toObjects(Campaign::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                com.example.domain.CampaignVisibilityHelper.filterActive(all, System.currentTimeMillis())
             }
 
     private fun extractServerErrorMessage(rawError: String?, fallback: String): String {
@@ -999,7 +999,6 @@ class EarningRepository(
         description: String,
         instructions: String,
         category: String,
-        rewardBcp: Long,
         requiredParticipants: Long = 1L,
         diamondCostPerParticipant: Long = 0L,
         externalUrl: String,
@@ -1022,7 +1021,6 @@ class EarningRepository(
                         description = description.trim(),
                         instructions = instructions.trim(),
                         category = category.trim().ifBlank { "Education" },
-                        rewardBcp = rewardBcp,
                         requiredParticipants = requiredParticipants.coerceIn(1L, 1000L),
                         diamondCostPerParticipant = diamondCostPerParticipant.coerceIn(0L, 10_000L),
                         externalUrl = externalUrl.trim(),

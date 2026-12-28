@@ -210,7 +210,6 @@ fun CreateTaskWithDiamondDialog(
         description: String,
         instructions: String,
         category: String,
-        rewardBcp: Long,
         requiredParticipants: Long,
         diamondCostPerParticipant: Long,
         externalUrl: String,
@@ -228,7 +227,6 @@ fun CreateTaskWithDiamondDialog(
     var description by remember { mutableStateOf("") }
     var instructions by remember { mutableStateOf("") }
     var category by remember { mutableStateOf("Education") }
-    var rewardBcpText by remember { mutableStateOf("20") }
     var participantsText by remember { mutableStateOf("5") }
     var costPerParticipantText by remember { mutableStateOf("10") }
     var externalUrl by remember { mutableStateOf("") }
@@ -245,6 +243,9 @@ fun CreateTaskWithDiamondDialog(
     val canAfford = diamondConfig.enabled && available >= fee
     val remaining = (available - fee).coerceAtLeast(0L)
     val isYoutubeTask = category.equals("YouTube Video", ignoreCase = true)
+    val proofPolicy = remember(category, isYoutubeTask) {
+        com.example.data.model.TaskProofPolicies.forCategory(category, isYoutubeTask)
+    }
 
     val categories = com.example.data.model.TaskComplianceHelper.COMPLIANT_CATEGORIES
 
@@ -307,7 +308,7 @@ fun CreateTaskWithDiamondDialog(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Text("Required Fee", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("Required Budget Lock", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Text("💎 $fee", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold, color = DiamondCyan)
                         }
                         Row(
@@ -398,44 +399,68 @@ fun CreateTaskWithDiamondDialog(
                     modifier = Modifier.fillMaxWidth().testTag("create_task_instructions_input")
                 )
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ExposedDropdownMenuBox(
+                    expanded = categoryExpanded,
+                    onExpandedChange = { categoryExpanded = it },
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    ExposedDropdownMenuBox(
+                    OutlinedTextField(
+                        value = category,
+                        onValueChange = {},
+                        readOnly = true,
+                        label = { Text("Category") },
+                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = categoryExpanded) },
+                        modifier = Modifier.menuAnchor(MenuAnchorType.PrimaryNotEditable).fillMaxWidth()
+                            .testTag("create_task_category_input")
+                    )
+                    ExposedDropdownMenu(
                         expanded = categoryExpanded,
-                        onExpandedChange = { categoryExpanded = it },
-                        modifier = Modifier.weight(1f)
+                        onDismissRequest = { categoryExpanded = false }
                     ) {
-                        OutlinedTextField(
-                            value = category,
-                            onValueChange = {},
-                            readOnly = true,
-                            label = { Text("Category") },
-                            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = categoryExpanded) },
-                            modifier = Modifier.menuAnchor(MenuAnchorType.PrimaryNotEditable).fillMaxWidth()
-                        )
-                        ExposedDropdownMenu(
-                            expanded = categoryExpanded,
-                            onDismissRequest = { categoryExpanded = false }
-                        ) {
-                            categories.forEach { cat ->
-                                DropdownMenuItem(
-                                    text = { Text(cat) },
-                                    onClick = { category = cat; categoryExpanded = false }
-                                )
-                            }
+                        categories.forEach { cat ->
+                            DropdownMenuItem(
+                                text = { Text(cat) },
+                                onClick = {
+                                    category = cat
+                                    val nextPolicy = com.example.data.model.TaskProofPolicies.forCategory(
+                                        cat,
+                                        cat.equals("YouTube Video", ignoreCase = true)
+                                    )
+                                    requiresText = nextPolicy.defaultText
+                                    requiresScreenshot = nextPolicy.defaultScreenshot
+                                    requiresReference = nextPolicy.defaultReference
+                                    requiresUrl = nextPolicy.defaultUrl
+                                    categoryExpanded = false
+                                }
+                            )
                         }
                     }
+                }
 
-                    OutlinedTextField(
-                        value = rewardBcpText,
-                        onValueChange = { rewardBcpText = it.filter { c -> c.isDigit() }.take(3); validationError = null },
-                        label = { Text("Task BCP") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        singleLine = true,
-                        modifier = Modifier.weight(0.75f).testTag("create_task_reward_input")
-                    )
+                // Read-only Admin BCP reward policy notice (creators cannot set BCP rewards)
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth().testTag("create_task_reward_policy_notice")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        Icon(
+                            Icons.Filled.Info,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "Participant BCP reward (${diamondConfig.defaultTaskRewardBcp} BCP default) and payout eligibility are set exclusively by Admin policy — creators only control the Diamond budget.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
 
                 Row(
@@ -468,35 +493,50 @@ fun CreateTaskWithDiamondDialog(
                     modifier = Modifier.fillMaxWidth().testTag("create_task_url_input")
                 )
 
-                Text(
-                    text = if (isYoutubeTask) {
-                        "Note: YouTube tasks are reviewed by Admin. No fake views, likes, or subscriptions allowed."
-                    } else {
-                        "All user-created tasks lock the full Diamond budget until Admin approves or refunds unused budget."
-                    },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        "Required Proof",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(checked = requiresText, onCheckedChange = { requiresText = it })
-                        Text("Text Answer", style = MaterialTheme.typography.bodySmall)
-                        Spacer(Modifier.width(12.dp))
-                        Checkbox(checked = requiresScreenshot, onCheckedChange = { requiresScreenshot = it })
-                        Text("Screenshot", style = MaterialTheme.typography.bodySmall)
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(checked = requiresReference, onCheckedChange = { requiresReference = it })
-                        Text("Reference ID", style = MaterialTheme.typography.bodySmall)
-                        Spacer(Modifier.width(12.dp))
-                        Checkbox(checked = requiresUrl, onCheckedChange = { requiresUrl = it })
-                        Text("Proof URL", style = MaterialTheme.typography.bodySmall)
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            proofPolicy.title,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            proofPolicy.guidance,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (proofPolicy.supportsText) {
+                                Checkbox(checked = requiresText, onCheckedChange = { requiresText = it })
+                                Text("Text Answer", style = MaterialTheme.typography.bodySmall)
+                                Spacer(Modifier.width(12.dp))
+                            }
+                            if (proofPolicy.supportsScreenshot) {
+                                Checkbox(checked = requiresScreenshot, onCheckedChange = { requiresScreenshot = it })
+                                Text("Screenshot", style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                        if (proofPolicy.supportsReference || proofPolicy.supportsUrl) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (proofPolicy.supportsReference) {
+                                    Checkbox(checked = requiresReference, onCheckedChange = { requiresReference = it })
+                                    Text("Reference ID", style = MaterialTheme.typography.bodySmall)
+                                    Spacer(Modifier.width(12.dp))
+                                }
+                                if (proofPolicy.supportsUrl) {
+                                    Checkbox(checked = requiresUrl, onCheckedChange = { requiresUrl = it })
+                                    Text("Proof URL", style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -518,7 +558,6 @@ fun CreateTaskWithDiamondDialog(
                     height = 50.dp,
                     modifier = Modifier.fillMaxWidth().testTag("confirm_create_task_diamond_button"),
                     onClick = {
-                        val reward = rewardBcpText.toLongOrNull() ?: 0L
                         val cleanUrl = externalUrl.trim()
                         val complianceError = com.example.data.model.TaskComplianceHelper.validateTaskText(title, description, instructions)
                         val ytVideoId = if (isYoutubeTask) com.example.data.model.TaskComplianceHelper.extractYouTubeVideoId(cleanUrl) else ""
@@ -527,9 +566,8 @@ fun CreateTaskWithDiamondDialog(
                             description.trim().length < 2 -> validationError = "Enter a short description."
                             instructions.trim().length < 2 -> validationError = "Enter clear instructions."
                             complianceError != null -> validationError = complianceError
-                            reward !in 1L..500L -> validationError = "Task BCP reward must be between 1 and 500."
                             participants !in 1L..1000L -> validationError = "Participants must be between 1 and 1,000."
-                            isYoutubeTask && ytVideoId.isBlank() -> validationError = "Enter a valid YouTube video URL (youtube.com/watch?v=... or youtu.be/...)."
+                            isYoutubeTask && ytVideoId.isBlank() -> validationError = "Enter a valid YouTube video URL (youtube.com/watch?v=, youtu.be/, /shorts/, or /live/)."
                             cleanUrl.isNotBlank() && !cleanUrl.startsWith("http://") && !cleanUrl.startsWith("https://") ->
                                 validationError = "External URL must start with http:// or https://."
                             else -> {
@@ -540,15 +578,14 @@ fun CreateTaskWithDiamondDialog(
                                     description,
                                     instructions,
                                     category,
-                                    reward,
                                     participants,
                                     costPer,
                                     cleanUrl,
                                     isYoutubeTask,
-                                    requiresScreenshot,
-                                    requiresText,
-                                    requiresReference,
-                                    requiresUrl
+                                    requiresScreenshot && proofPolicy.supportsScreenshot,
+                                    requiresText && proofPolicy.supportsText,
+                                    requiresReference && proofPolicy.supportsReference,
+                                    requiresUrl && proofPolicy.supportsUrl
                                 )
                             }
                         }

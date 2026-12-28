@@ -69,7 +69,17 @@ fun AdminOpsSection(
     onPublishAnnouncement: (String, String, String, () -> Unit) -> Unit,
     onToggleAnnouncementActive: (String, Boolean) -> Unit,
     onDeleteAnnouncement: (String) -> Unit,
-    onSaveCampaign: (String?, String, String, String, Boolean) -> Unit,
+    onSaveCampaign: (
+        existingId: String?,
+        title: String,
+        description: String,
+        externalUrl: String,
+        active: Boolean,
+        imageUrl: String,
+        rewardInfo: String,
+        startAtMillis: Long,
+        endAtMillis: Long
+    ) -> Unit,
     onToggleCampaignActive: (String, Boolean) -> Unit,
     onDeleteCampaign: (String) -> Unit,
     onReplySupport: (String, SupportStatus, String, () -> Unit) -> Unit,
@@ -190,9 +200,22 @@ fun AdminOpsSection(
         val editingCampaign = remember(editingCampaignId, campaigns) {
             campaigns.firstOrNull { it.id == editingCampaignId }
         }
+        val dateFmt = remember {
+            java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).apply {
+                timeZone = java.util.TimeZone.getTimeZone("UTC")
+            }
+        }
         var campTitle by remember(editingCampaignId, editingCampaign) { mutableStateOf(editingCampaign?.title ?: "") }
         var campDesc by remember(editingCampaignId, editingCampaign) { mutableStateOf(editingCampaign?.description ?: "") }
         var campUrl by remember(editingCampaignId, editingCampaign) { mutableStateOf(editingCampaign?.externalUrl ?: "") }
+        var campImageUrl by remember(editingCampaignId, editingCampaign) { mutableStateOf(editingCampaign?.imageUrl ?: "") }
+        var campRewardInfo by remember(editingCampaignId, editingCampaign) { mutableStateOf(editingCampaign?.rewardInfo ?: "") }
+        var campStartDate by remember(editingCampaignId, editingCampaign) {
+            mutableStateOf(editingCampaign?.startAtMillis?.takeIf { it > 0L }?.let { dateFmt.format(java.util.Date(it)) } ?: "")
+        }
+        var campEndDate by remember(editingCampaignId, editingCampaign) {
+            mutableStateOf(editingCampaign?.endAtMillis?.takeIf { it > 0L }?.let { dateFmt.format(java.util.Date(it)) } ?: "")
+        }
         val savingCampaign = "save_campaign_${editingCampaignId ?: "new"}" in inFlightActions
 
         Arena3dCard(accentColor = GoldAccent, contentPadding = PaddingValues(16.dp)) {
@@ -201,7 +224,7 @@ fun AdminOpsSection(
                 Spacer(Modifier.width(12.dp))
                 SectionHeader(
                     title = if (editingCampaignId == null) "Sponsored Campaigns" else "Edit Campaign",
-                    subtitle = "Title, description & external link",
+                    subtitle = "Title, banner, reward info, dates & link",
                     actionText = if (editingCampaignId != null) "Cancel" else null,
                     onActionClick = if (editingCampaignId != null) { { editingCampaignId = null } } else null,
                     modifier = Modifier.weight(1f)
@@ -218,24 +241,60 @@ fun AdminOpsSection(
                 minLines = 2
             )
             Spacer(Modifier.height(8.dp))
-            Arena3dTextField(value = campUrl, onValueChange = { campUrl = it }, label = "External Link URL")
+            Arena3dTextField(value = campUrl, onValueChange = { campUrl = it }, label = "External Link URL (optional)")
+            Spacer(Modifier.height(8.dp))
+            Arena3dTextField(value = campImageUrl, onValueChange = { campImageUrl = it }, label = "Banner Image URL (optional)")
+            Spacer(Modifier.height(8.dp))
+            Arena3dTextField(value = campRewardInfo, onValueChange = { campRewardInfo = it }, label = "Reward Badge / Info (optional)")
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Arena3dTextField(
+                    value = campStartDate,
+                    onValueChange = { campStartDate = it.take(10) },
+                    label = "Start (YYYY-MM-DD)",
+                    modifier = Modifier.weight(1f)
+                )
+                Arena3dTextField(
+                    value = campEndDate,
+                    onValueChange = { campEndDate = it.take(10) },
+                    label = "End (YYYY-MM-DD)",
+                    modifier = Modifier.weight(1f)
+                )
+            }
             Spacer(Modifier.height(12.dp))
             Tactile3dButton(
                 text = if (editingCampaignId == null) "Publish Campaign" else "Update Campaign",
                 isLoading = savingCampaign,
                 onClick = {
                     if (campTitle.isNotBlank() && campDesc.isNotBlank()) {
+                        val startMs = campStartDate.trim().takeIf { it.length == 10 }?.let {
+                            runCatching { dateFmt.parse(it)?.time ?: 0L }.getOrDefault(0L)
+                        } ?: 0L
+                        val endMs = campEndDate.trim().takeIf { it.length == 10 }?.let {
+                            runCatching { (dateFmt.parse(it)?.time ?: 0L) + 86_399_999L }.getOrDefault(0L)
+                        } ?: 0L
                         onSaveCampaign(
                             editingCampaignId,
                             campTitle.trim(),
                             campDesc.trim(),
                             campUrl.trim(),
-                            editingCampaign?.active ?: true
+                            editingCampaign?.active ?: true,
+                            campImageUrl.trim(),
+                            campRewardInfo.trim(),
+                            startMs,
+                            endMs
                         )
                         editingCampaignId = null
                         campTitle = ""
                         campDesc = ""
                         campUrl = ""
+                        campImageUrl = ""
+                        campRewardInfo = ""
+                        campStartDate = ""
+                        campEndDate = ""
                     }
                 },
                 enabled = !savingCampaign && campTitle.isNotBlank() && campDesc.isNotBlank(),
@@ -243,7 +302,7 @@ fun AdminOpsSection(
                 contentColor = MaterialTheme.colorScheme.onPrimary,
                 skirtColor = GoldSkirt,
                 height = 46.dp,
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier.fillMaxWidth().testTag("admin_save_campaign_button")
             )
             if (campaigns.isNotEmpty()) {
                 Spacer(Modifier.height(12.dp))

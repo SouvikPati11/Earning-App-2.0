@@ -1561,7 +1561,10 @@ async function handleCreateTaskWithDiamond(
     return jsonResponse({ success: false, message: "Diamond task creation is currently paused by Admin." }, 403);
   }
 
-  const validated = validateUserTaskCreatePayload(body.payload);
+  const validated = validateUserTaskCreatePayload(body.payload, {
+    allowAdminRewardOverride: false,
+    serverRewardBcp: config.defaultTaskRewardBcp ?? 20,
+  });
   if (!validated.ok) {
     return jsonResponse({ success: false, message: validated.message }, validated.status);
   }
@@ -4700,7 +4703,7 @@ function parseWithdrawalConfig(rawPayload: string): {
   let globalDailyLimitCount = 1;
   let globalDailyLimitBcp = 0;
   let dailyTotalWithdrawalBudgetBcp = 0;
-  let requireFixedAmountSelection = false;
+  let requireFixedAmountSelection = true;
   let fixedWithdrawalAmounts: FixedWithdrawalAmountConfig[] = [];
   let eligibilityRules: WithdrawalEligibilityConfig = {
     enabled: false,
@@ -4748,7 +4751,7 @@ function parseWithdrawalConfig(rawPayload: string): {
         dailyTotalWithdrawalBudgetBcp = Math.max(0, Math.floor(parsed.dailyTotalWithdrawalBudgetBcp));
       }
       if (typeof parsed.requireFixedAmountSelection === "boolean") {
-        requireFixedAmountSelection = parsed.requireFixedAmountSelection;
+        requireFixedAmountSelection = true;
       }
       if (Array.isArray(parsed.fixedWithdrawalAmounts)) {
         fixedWithdrawalAmounts = parsed.fixedWithdrawalAmounts
@@ -5570,12 +5573,12 @@ async function handleWithdrawalRequest(
   const fixedCheck = validateFixedWithdrawalAmountSelection(
     amountBcp,
     cfg.fixedWithdrawalAmounts,
-    cfg.requireFixedAmountSelection
+    true
   );
   if (!fixedCheck.ok) {
     return jsonResponse({ success: false, message: fixedCheck.message }, fixedCheck.status);
   }
-  const calc = calculateWithdrawalBreakdown(amountBcp, rule);
+  const calc = calculateWithdrawalBreakdown(amountBcp, rule, false);
   if (!calc.ok) {
     return jsonResponse({ success: false, message: calc.message }, 400);
   }
@@ -7187,10 +7190,11 @@ async function handleWithdrawalEligibility(
 ): Promise<Response> {
   const nowMs = Date.now();
   const dateKey = computeUtcDateKey(nowMs);
-  const [wdSettingsDoc, userDailyDoc, platformDoc] = await Promise.all([
+  const [wdSettingsDoc, userDailyDoc, platformDoc, walletDoc] = await Promise.all([
     getFirestoreDoc(env, accessToken, "app_settings/withdrawal"),
     getFirestoreDoc(env, accessToken, `users/${user.uid}/withdrawal_daily/${dateKey}`),
     getFirestoreDoc(env, accessToken, `platform_withdrawal_daily/${dateKey}`),
+    getFirestoreDoc(env, accessToken, `wallets/${user.uid}`),
   ]);
   const cfg = parseWithdrawalConfig(readStringField(wdSettingsDoc, "payloadJson", ""));
   const userDaily = parseDailyCounterDoc(userDailyDoc);
@@ -7199,6 +7203,12 @@ async function handleWithdrawalEligibility(
     cfg.dailyTotalWithdrawalBudgetBcp > 0
       ? Math.max(0, cfg.dailyTotalWithdrawalBudgetBcp - usedPlatformBcp)
       : -1;
+  const eligibleBalance = Math.max(0, readIntField(walletDoc, "eligibleBalance", 0));
+  const nonCashableBalance = Math.max(0, readIntField(walletDoc, "nonCashableBalance", 0));
+  const totalBalance = Math.max(0, readIntField(walletDoc, "totalBalance", eligibleBalance + nonCashableBalance));
+  const pendingReserved = Math.max(0, readIntField(walletDoc, "pendingReserved", 0));
+  const enabledFixedAmounts = cfg.fixedWithdrawalAmounts.filter((a) => a.enabled && a.amountBcp > 0);
+  const withdrawalsAvailable = cfg.systemStatus === "ACTIVE" && enabledFixedAmounts.length > 0;
   const windowStartMs = computeEligibilityWindowStartMs(cfg.eligibilityRules.periodMode, nowMs);
   const metrics = cfg.eligibilityRules.enabled
     ? await computeUserEligibilityMetrics(env, accessToken, user.uid, windowStartMs)
@@ -7210,25 +7220,47 @@ async function handleWithdrawalEligibility(
     platformBudgetRemainingBcp: remainingPlatformBcp,
     requestedAmountBcp: 0,
   });
+  const combinedLockReasons = [...evalRes.lockReasons];
+  if (cfg.systemStatus === "HOLD") {
+    combinedLockReasons.unshift("Withdrawals are temporarily on HOLD by Admin.");
+  } else if (cfg.systemStatus === "DEACTIVATED") {
+    combinedLockReasons.unshift("Withdrawals are currently deactivated by Admin.");
+  } else if (enabledFixedAmounts.length === 0) {
+    combinedLockReasons.unshift("Withdrawal temporarily unavailable");
+  }
+  const userDailyRemainingCount = evaluateRemainingQuotaCount(cfg.globalDailyLimitCount, userDaily.count);
+  if (cfg.dailyEligibilityEnabled && userDailyRemainingCount === 0) {
+    combinedLockReasons.push(`Daily withdrawal limit reached (${userDaily.count}/${cfg.globalDailyLimitCount}).`);
+  }
+  const reqTask = cfg.eligibilityRules.enabled ? Math.max(0, cfg.eligibilityRules.requiredTaskBcp) : 0;
+  const reqDiamonds = cfg.eligibilityRules.enabled ? Math.max(0, cfg.eligibilityRules.requiredDiamondsEarned) : 0;
 
   return jsonResponse({
     success: true,
     utcDateKey: dateKey,
     serverTimeMillis: nowMs,
     systemStatus: cfg.systemStatus,
-    requireFixedAmountSelection: cfg.requireFixedAmountSelection,
+    requireFixedAmountSelection: true,
     fixedWithdrawalAmounts: cfg.fixedWithdrawalAmounts,
+    enabledFixedAmounts,
+    withdrawalsAvailable,
+    withdrawableBcpBalance: totalBalance,
+    eligibleBcpBalance: eligibleBalance,
+    nonCashableBcpBalance: nonCashableBalance,
+    pendingReservedBcp: pendingReserved,
     dailyTotalWithdrawalBudgetBcp: cfg.dailyTotalWithdrawalBudgetBcp,
     platformUsedBudgetBcp: usedPlatformBcp,
     platformRemainingBudgetBcp: remainingPlatformBcp,
     userDailyLimitCount: cfg.globalDailyLimitCount,
     userDailyUsedCount: userDaily.count,
-    userDailyRemainingCount: evaluateRemainingQuotaCount(cfg.globalDailyLimitCount, userDaily.count),
+    userDailyRemainingCount,
     eligibilityRules: cfg.eligibilityRules,
     taskBcpEarnedInPeriod: metrics.taskBcpEarned,
     diamondsEarnedInPeriod: metrics.diamondsEarned,
-    eligible: evalRes.eligible,
-    lockReasons: evalRes.lockReasons,
+    remainingTaskBcpRequired: Math.max(0, reqTask - metrics.taskBcpEarned),
+    remainingDiamondsRequired: Math.max(0, reqDiamonds - metrics.diamondsEarned),
+    eligible: evalRes.eligible && withdrawalsAvailable && !(cfg.dailyEligibilityEnabled && userDailyRemainingCount === 0),
+    lockReasons: combinedLockReasons,
   });
 }
 

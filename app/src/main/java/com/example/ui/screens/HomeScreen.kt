@@ -38,12 +38,17 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Quiz
 import androidx.compose.material.icons.filled.TouchApp
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -156,9 +161,11 @@ fun HomeScreen(
     onNavigateWallet: () -> Unit,
     onNavigateNotifications: () -> Unit,
     onOpenCustomPage: (String) -> Unit = {},
-    onQuickCheckin: () -> Unit
+    onQuickCheckin: () -> Unit,
+    campaignsError: String? = null
 ) {
     val uriHandler = LocalUriHandler.current
+    var selectedCampaign by remember { mutableStateOf<Campaign?>(null) }
     val profile = (profileState as? UiState.Success)?.data
     val wallet = (walletState as? UiState.Success)?.data ?: BcpWallet()
     val recentTx = ((transactionsState as? UiState.Success)?.data ?: emptyList()).take(4)
@@ -659,49 +666,98 @@ fun HomeScreen(
             }
         }
 
-        // Featured Campaigns Carousel (Title, Description, Link only — no BCP rewards)
-        if (campaigns.isNotEmpty()) {
+        // Active Campaigns Section (Firestore-backed, non-expired only)
+        if (!campaignsError.isNullOrBlank() || campaigns.isNotEmpty()) {
             item {
-                SectionHeader(title = "Featured Opportunities", subtitle = "Student partner links")
+                val dateFmt = remember {
+                    java.text.SimpleDateFormat("MMM d, yyyy", java.util.Locale.US).apply {
+                        timeZone = java.util.TimeZone.getTimeZone("UTC")
+                    }
+                }
+                SectionHeader(title = "Active Campaigns", subtitle = "Tap any campaign to view full details")
                 Spacer(Modifier.height(10.dp))
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    items(campaigns, key = { it.id }) { cmp ->
-                        Arena3dCard(
-                            modifier = Modifier.width(264.dp),
-                            cornerRadius = 20.dp,
-                            elevation = 4.dp,
-                            accentColor = MaterialTheme.colorScheme.primary,
-                            contentPadding = PaddingValues(14.dp),
-                            onClick = if (cmp.externalUrl.isNotBlank()) {
-                                {
-                                    try { uriHandler.openUri(cmp.externalUrl) } catch (_: Exception) { }
+                if (!campaignsError.isNullOrBlank() && campaigns.isEmpty()) {
+                    EmptyStateCard(
+                        title = "Campaigns Unavailable",
+                        message = campaignsError
+                    )
+                } else {
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.testTag("home_campaigns_carousel")
+                    ) {
+                        items(campaigns, key = { it.id }) { cmp ->
+                            val rewardBadge = cmp.rewardInfo.ifBlank {
+                                if (cmp.rewardPerUserBcp > 0L) "+${cmp.rewardPerUserBcp} BCP" else ""
+                            }
+                            Arena3dCard(
+                                modifier = Modifier.width(272.dp).testTag("home_campaign_card_${cmp.id}"),
+                                cornerRadius = 20.dp,
+                                elevation = 4.dp,
+                                accentColor = MaterialTheme.colorScheme.primary,
+                                contentPadding = PaddingValues(14.dp),
+                                onClick = { selectedCampaign = cmp }
+                            ) {
+                                if (cmp.imageUrl.isNotBlank()) {
+                                    coil.compose.AsyncImage(
+                                        model = cmp.imageUrl,
+                                        contentDescription = cmp.title,
+                                        contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(110.dp)
+                                            .clip(RoundedCornerShape(12.dp))
+                                    )
+                                    Spacer(Modifier.height(10.dp))
                                 }
-                            } else null
-                        ) {
-                            Text(
-                                text = cmp.title,
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                text = cmp.description,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            if (cmp.externalUrl.isNotBlank()) {
-                                Spacer(Modifier.height(10.dp))
-                                Arena3dCompactButton(
-                                    text = "Open Link",
-                                    icon = Icons.AutoMirrored.Filled.OpenInNew,
-                                    filled = false,
-                                    onClick = {
-                                        try { uriHandler.openUri(cmp.externalUrl) } catch (_: Exception) { }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    StatusPill(
+                                        text = "ACTIVE",
+                                        containerColor = EmeraldPrimary.copy(alpha = 0.14f),
+                                        contentColor = EmeraldPrimary
+                                    )
+                                    if (rewardBadge.isNotBlank()) {
+                                        StatusPill(
+                                            text = rewardBadge,
+                                            containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                        )
                                     }
+                                }
+                                Spacer(Modifier.height(8.dp))
+                                Text(
+                                    text = cmp.title,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    text = cmp.description,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (cmp.endAtMillis > 0L) {
+                                    Spacer(Modifier.height(6.dp))
+                                    Text(
+                                        text = "Ends ${dateFmt.format(java.util.Date(cmp.endAtMillis))}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Spacer(Modifier.height(8.dp))
+                                Text(
+                                    text = "View Details →",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.primary
                                 )
                             }
                         }
@@ -976,6 +1032,96 @@ fun HomeScreen(
                 )
             }
         }
+    }
+
+    selectedCampaign?.let { cmp ->
+        val dateFmt = remember {
+            java.text.SimpleDateFormat("MMM d, yyyy", java.util.Locale.US).apply {
+                timeZone = java.util.TimeZone.getTimeZone("UTC")
+            }
+        }
+        val rewardBadge = cmp.rewardInfo.ifBlank {
+            if (cmp.rewardPerUserBcp > 0L) "+${cmp.rewardPerUserBcp} BCP" else ""
+        }
+        AlertDialog(
+            onDismissRequest = { selectedCampaign = null },
+            title = {
+                Text(
+                    text = cmp.title,
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (cmp.imageUrl.isNotBlank()) {
+                        AsyncImage(
+                            model = cmp.imageUrl,
+                            contentDescription = cmp.title,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(150.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        StatusPill(
+                            text = "ACTIVE",
+                            containerColor = EmeraldPrimary.copy(alpha = 0.14f),
+                            contentColor = EmeraldPrimary
+                        )
+                        if (rewardBadge.isNotBlank()) {
+                            StatusPill(
+                                text = rewardBadge,
+                                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                        }
+                    }
+                    if (cmp.description.isNotBlank()) {
+                        Text(
+                            text = cmp.description,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                    val scheduleText = buildString {
+                        if (cmp.startAtMillis > 0L) append("Starts ${dateFmt.format(java.util.Date(cmp.startAtMillis))}")
+                        if (cmp.startAtMillis > 0L && cmp.endAtMillis > 0L) append(" • ")
+                        if (cmp.endAtMillis > 0L) append("Ends ${dateFmt.format(java.util.Date(cmp.endAtMillis))}")
+                    }
+                    if (scheduleText.isNotBlank()) {
+                        Text(
+                            text = scheduleText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                if (cmp.externalUrl.isNotBlank() && (cmp.externalUrl.startsWith("https://") || cmp.externalUrl.startsWith("http://"))) {
+                    TextButton(
+                        onClick = {
+                            try { uriHandler.openUri(cmp.externalUrl) } catch (_: Exception) { }
+                            selectedCampaign = null
+                        },
+                        modifier = Modifier.testTag("campaign_detail_open_link")
+                    ) {
+                        Text("Open Link")
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { selectedCampaign = null },
+                    modifier = Modifier.testTag("campaign_detail_close")
+                ) {
+                    Text("Close")
+                }
+            }
+        )
     }
 }
 

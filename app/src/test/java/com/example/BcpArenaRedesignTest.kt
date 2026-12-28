@@ -97,7 +97,7 @@ class BcpArenaRedesignTest {
         assertEquals("dQw4w9WgXcQ", TaskComplianceHelper.extractYouTubeVideoId("https://www.youtube.com/shorts/dQw4w9WgXcQ"))
         assertEquals("", TaskComplianceHelper.extractYouTubeVideoId("https://example.com/not-youtube"))
         assertEquals(
-            "https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ?rel=0&modestbranding=1",
+            "https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ?rel=0&modestbranding=1&playsinline=1",
             TaskComplianceHelper.privacyEnhancedEmbedUrl("dQw4w9WgXcQ")
         )
     }

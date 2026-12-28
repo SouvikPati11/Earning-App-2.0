@@ -1502,26 +1502,52 @@ test("Diamond wallet credit, debit, insufficient-balance block, and auto-refund 
   assert.equal(allocateDiamondRefund(rf.next, -5).ok, false);
 });
 
-test("User task creation payload validation enforces bounds and safe URL schemes", () => {
-  const valid = validateUserTaskCreatePayload({
-    title: "Follow Channel",
-    description: "Follow our official community channel.",
-    instructions: "Open link, follow, and submit username.",
-    category: "Social",
-    rewardBcp: 25,
-    externalUrl: "https://example.com/community",
-    requiresText: true,
-  });
+test("User task creation payload validation enforces bounds, rejects non-admin rewardBcp, and enforces safe URL schemes", () => {
+  // Non-admin creator payload omitting rewardBcp derives reward from Admin/server default
+  const valid = validateUserTaskCreatePayload(
+    {
+      title: "Follow Channel",
+      description: "Follow our official community channel.",
+      instructions: "Open link, follow, and submit username.",
+      category: "Social",
+      externalUrl: "https://example.com/community",
+      requiresText: true,
+    },
+    { serverRewardBcp: 25 }
+  );
   assert.equal(valid.ok, true);
   if (valid.ok) {
     assert.equal(valid.task.rewardBcp, 25);
     assert.equal(valid.task.requiresText, true);
   }
 
-  // Reject short title, excessive BCP reward, unsafe javascript: URL
+  // Non-admin creators MUST be rejected (HTTP 403) if they supply rewardBcp
+  const unauthorizedReward = validateUserTaskCreatePayload(
+    {
+      title: "Follow Channel",
+      description: "Follow our official community channel.",
+      instructions: "Open link, follow, and submit username.",
+      category: "Social",
+      rewardBcp: 25,
+    },
+    { serverRewardBcp: 20 }
+  );
+  assert.equal(unauthorizedReward.ok, false);
+  if (!unauthorizedReward.ok) {
+    assert.equal(unauthorizedReward.status, 403);
+  }
+
+  // Admin override remains bounded (1..500)
+  const adminValid = validateUserTaskCreatePayload(
+    { title: "Valid", description: "Valid desc", instructions: "Valid instr", rewardBcp: 50 },
+    { allowAdminRewardOverride: true }
+  );
+  assert.equal(adminValid.ok, true);
+  assert.equal(validateUserTaskCreatePayload({ title: "Valid", description: "Valid desc", instructions: "Valid instr", rewardBcp: 501 }, { allowAdminRewardOverride: true }).ok, false);
+  assert.equal(validateUserTaskCreatePayload({ title: "Valid", description: "Valid desc", instructions: "Valid instr", rewardBcp: 0 }, { allowAdminRewardOverride: true }).ok, false);
+
+  // Reject short title and unsafe javascript: URL
   assert.equal(validateUserTaskCreatePayload({ title: "A", description: "Valid desc", instructions: "Valid instr" }).ok, false);
-  assert.equal(validateUserTaskCreatePayload({ title: "Valid", description: "Valid desc", instructions: "Valid instr", rewardBcp: 501 }).ok, false);
-  assert.equal(validateUserTaskCreatePayload({ title: "Valid", description: "Valid desc", instructions: "Valid instr", rewardBcp: 0 }).ok, false);
   assert.equal(validateUserTaskCreatePayload({ title: "Valid", description: "Valid desc", instructions: "Valid instr", externalUrl: "javascript:alert(1)" }).ok, false);
 });
 
@@ -1619,18 +1645,21 @@ test("BCP Arena Redesign: task compliance filter blocks fake engagement and YouT
   assert.equal(extractYouTubeVideoId("https://evil.example.com/watch?v=dQw4w9WgXcQ"), "");
   assert.equal(extractYouTubeVideoId("javascript:alert(1)"), "");
 
-  const ytOk = validateUserTaskCreatePayload({
-    title: "Review tutorial pacing",
-    description: "Share constructive feedback on this coding tutorial",
-    instructions: "Write 2 suggestions about clarity",
-    category: "YouTube Video",
-    rewardBcp: 15,
-    requiredParticipants: 10,
-    diamondCostPerParticipant: 5,
-    externalUrl: "https://youtu.be/dQw4w9WgXcQ",
-    isYoutubeTask: true,
-  });
+  const ytOk = validateUserTaskCreatePayload(
+    {
+      title: "Review tutorial pacing",
+      description: "Share constructive feedback on this coding tutorial",
+      instructions: "Write 2 suggestions about clarity",
+      category: "YouTube Video",
+      requiredParticipants: 10,
+      diamondCostPerParticipant: 5,
+      externalUrl: "https://youtu.be/dQw4w9WgXcQ",
+      isYoutubeTask: true,
+    },
+    { serverRewardBcp: 15 }
+  );
   assert.equal(ytOk.ok, true);
+  assert.equal(ytOk.task.rewardBcp, 15);
   assert.equal(ytOk.task.youtubeVideoId, "dQw4w9WgXcQ");
   assert.equal(ytOk.task.category, "YouTube Video");
 
@@ -1719,7 +1748,8 @@ test("BCP Arena Redesign: fixed withdrawal amount boxes, period window math, pla
   assert.equal(validateFixedWithdrawalAmountSelection(100, boxes, true).ok, true);
   assert.equal(validateFixedWithdrawalAmountSelection(50, boxes, true).ok, false);
   assert.equal(validateFixedWithdrawalAmountSelection(500, boxes, true).ok, false);
-  assert.equal(validateFixedWithdrawalAmountSelection(50, boxes, false).ok, true);
+  // Fixed withdrawal boxes are always enforced regardless of legacy requireFixedSelection flag
+  assert.equal(validateFixedWithdrawalAmountSelection(50, boxes, false).ok, false);
 
   const nowMs = Date.parse("2026-12-24T15:30:00.000Z");
   assert.equal(computeEligibilityWindowStartMs("DAILY", nowMs), Date.parse("2026-12-24T00:00:00.000Z"));
@@ -2084,3 +2114,84 @@ test("Super Admin BOOTSTRAP_ADMIN_EMAIL is synchronized to souvikpati22@gmail.co
   assert.ok(workerSrc.includes('return { authorized: true, role: "SUPER_ADMIN" };'));
   assert.ok(workerSrc.includes('return { authorized: false, role: "NONE" };'));
 });
+
+test("Regression: fixed-only withdrawals fail closed when empty and ignore legacy min/max bounds", () => {
+  const emptyRes = validateFixedWithdrawalAmountSelection(100, [], true);
+  assert.equal(emptyRes.ok, false);
+  if (!emptyRes.ok) {
+    assert.equal(emptyRes.status, 403);
+    assert.equal(emptyRes.message, "Withdrawal temporarily unavailable");
+  }
+
+  const allDisabled = validateFixedWithdrawalAmountSelection(
+    100,
+    [{ id: "b100", amountBcp: 100, enabled: false, label: "100 BCP" }],
+    false
+  );
+  assert.equal(allDisabled.ok, false);
+  if (!allDisabled.ok) {
+    assert.equal(allDisabled.status, 403);
+    assert.equal(allDisabled.message, "Withdrawal temporarily unavailable");
+  }
+
+  // Fixed box amount (e.g. 5 BCP or 2000 BCP) outside legacy min/max still computes breakdown when enforceRuleBounds = false
+  const baseRule = DEFAULT_WITHDRAWAL_RULES.UPI ?? {
+    method: "UPI",
+    enabled: true,
+    exchangeRatePerBcp: 0.1,
+    currencyCode: "INR",
+    minBcp: 100,
+    maxBcp: 500,
+    feePercent: 10,
+    fixedFeeBcp: 0,
+  };
+  const rule = { ...baseRule, enabled: true, minBcp: 100, maxBcp: 500, feePercent: 10, fixedFeeBcp: 0 };
+  assert.equal(calculateWithdrawalBreakdown(50, rule, true).ok, false);
+  const fixedBypass = calculateWithdrawalBreakdown(50, rule, false);
+  assert.equal(fixedBypass.ok, true);
+  if (fixedBypass.ok) {
+    assert.equal(fixedBypass.breakdown.amountBcp, 50);
+    assert.equal(fixedBypass.breakdown.feeBcp, 5);
+    assert.equal(fixedBypass.breakdown.netBcp, 45);
+  }
+});
+
+test("Regression: extractYouTubeVideoId parses all 5 URL formats and scheme-less links while blocking unsafe schemes", () => {
+  const id = "dQw4w9WgXcQ";
+  assert.equal(extractYouTubeVideoId(`https://www.youtube.com/watch?v=${id}`), id);
+  assert.equal(extractYouTubeVideoId(`https://youtu.be/${id}?t=12`), id);
+  assert.equal(extractYouTubeVideoId(`https://www.youtube.com/shorts/${id}`), id);
+  assert.equal(extractYouTubeVideoId(`https://www.youtube.com/embed/${id}`), id);
+  assert.equal(extractYouTubeVideoId(`https://www.youtube.com/live/${id}?feature=share`), id);
+  assert.equal(extractYouTubeVideoId(`youtube.com/watch?v=${id}`), id);
+  assert.equal(extractYouTubeVideoId(`youtu.be/${id}`), id);
+  assert.equal(extractYouTubeVideoId(`javascript:alert('${id}')`), "");
+  assert.equal(extractYouTubeVideoId(`https://evil.example/watch?v=${id}`), "");
+});
+
+test("Regression: task claim eligibility accepts approved Admin-created tasks (empty moderationStatus) and blocks unapproved user tasks", () => {
+  const adminYtTask = evaluateTaskEligibilityForClaim({
+    submissionStatus: "APPROVED",
+    parentTaskExists: true,
+    parentTaskModerationStatus: "",
+    parentTaskPaidWithDiamonds: false,
+  });
+  assert.equal(adminYtTask.ok, true);
+
+  const approvedUserTask = evaluateTaskEligibilityForClaim({
+    submissionStatus: "APPROVED",
+    parentTaskExists: true,
+    parentTaskModerationStatus: "APPROVED",
+    parentTaskPaidWithDiamonds: true,
+  });
+  assert.equal(approvedUserTask.ok, true);
+
+  const pendingUserTask = evaluateTaskEligibilityForClaim({
+    submissionStatus: "APPROVED",
+    parentTaskExists: true,
+    parentTaskModerationStatus: "PENDING_REVIEW",
+    parentTaskPaidWithDiamonds: true,
+  });
+  assert.equal(pendingUserTask.ok, false);
+});
+

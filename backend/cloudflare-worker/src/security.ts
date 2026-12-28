@@ -346,7 +346,8 @@ export function isSsvTimestampFresh(
  */
 export function calculateWithdrawalBreakdown(
   amountBcp: number,
-  rule: WithdrawalRuleConfig
+  rule: WithdrawalRuleConfig,
+  enforceRuleBounds = true
 ): { ok: true; breakdown: WithdrawalBreakdownResult } | { ok: false; message: string } {
   const safeBcp = Math.floor(amountBcp);
   if (!Number.isFinite(amountBcp) || safeBcp <= 0) {
@@ -355,11 +356,13 @@ export function calculateWithdrawalBreakdown(
   if (!rule.enabled) {
     return { ok: false, message: "Selected withdrawal method is currently disabled." };
   }
-  if (safeBcp < rule.minBcp) {
-    return { ok: false, message: `Minimum withdrawal is ${rule.minBcp} BCP.` };
-  }
-  if (rule.maxBcp > 0 && safeBcp > rule.maxBcp) {
-    return { ok: false, message: `Maximum withdrawal is ${rule.maxBcp} BCP.` };
+  if (enforceRuleBounds) {
+    if (safeBcp < rule.minBcp) {
+      return { ok: false, message: `Minimum withdrawal is ${rule.minBcp} BCP.` };
+    }
+    if (rule.maxBcp > 0 && safeBcp > rule.maxBcp) {
+      return { ok: false, message: `Maximum withdrawal is ${rule.maxBcp} BCP.` };
+    }
   }
   const safeRate = Number(rule.exchangeRatePerBcp);
   if (!Number.isFinite(safeRate) || safeRate <= 0) {
@@ -1412,6 +1415,7 @@ export type DiamondEligiblePlacement = (typeof DIAMOND_ELIGIBLE_PLACEMENTS)[numb
 export interface DiamondConfig {
   enabled: boolean;
   taskCreationFeeDiamonds: number;
+  defaultTaskRewardBcp?: number;
   rewardByPlacement: Record<string, number>;
   conversionEnabled?: boolean;
   conversionRateDiamondsPerBcp?: number;
@@ -1430,6 +1434,7 @@ export interface DiamondWalletState {
 export const DEFAULT_DIAMOND_CONFIG: DiamondConfig = {
   enabled: true,
   taskCreationFeeDiamonds: 50,
+  defaultTaskRewardBcp: 20,
   conversionEnabled: true,
   conversionRateDiamondsPerBcp: 2,
   minConversionBcp: 10,
@@ -1451,6 +1456,7 @@ export function normalizeDiamondConfig(raw: Partial<DiamondConfig> | null | unde
     return {
       enabled: true,
       taskCreationFeeDiamonds: DEFAULT_DIAMOND_CONFIG.taskCreationFeeDiamonds,
+      defaultTaskRewardBcp: DEFAULT_DIAMOND_CONFIG.defaultTaskRewardBcp,
       conversionEnabled: DEFAULT_DIAMOND_CONFIG.conversionEnabled,
       conversionRateDiamondsPerBcp: DEFAULT_DIAMOND_CONFIG.conversionRateDiamondsPerBcp,
       minConversionBcp: DEFAULT_DIAMOND_CONFIG.minConversionBcp,
@@ -1464,6 +1470,10 @@ export function normalizeDiamondConfig(raw: Partial<DiamondConfig> | null | unde
   const taskCreationFeeDiamonds = Number.isFinite(rawFee)
     ? Math.max(1, Math.min(100_000, Math.floor(rawFee)))
     : DEFAULT_DIAMOND_CONFIG.taskCreationFeeDiamonds;
+  const rawTaskRewardBcp = Number(raw.defaultTaskRewardBcp);
+  const defaultTaskRewardBcp = Number.isFinite(rawTaskRewardBcp)
+    ? Math.max(1, Math.min(500, Math.floor(rawTaskRewardBcp)))
+    : (DEFAULT_DIAMOND_CONFIG.defaultTaskRewardBcp ?? 20);
   const conversionEnabled = typeof raw.conversionEnabled === "boolean" ? raw.conversionEnabled : true;
   const rawRate = Number(raw.conversionRateDiamondsPerBcp);
   const conversionRateDiamondsPerBcp = Number.isFinite(rawRate) && rawRate > 0
@@ -1491,6 +1501,7 @@ export function normalizeDiamondConfig(raw: Partial<DiamondConfig> | null | unde
   return {
     enabled,
     taskCreationFeeDiamonds,
+    defaultTaskRewardBcp,
     conversionEnabled,
     conversionRateDiamondsPerBcp,
     minConversionBcp,
@@ -1851,8 +1862,13 @@ export function validateCompliantTaskContent(input: {
 export function extractYouTubeVideoId(rawUrl: string): string {
   const trimmed = String(rawUrl ?? "").trim();
   if (!trimmed) return "";
+  const candidate =
+    !/^https?:\/\//i.test(trimmed) && /^(www\.|m\.)?(youtube\.com|youtube-nocookie\.com|youtu\.be)\//i.test(trimmed)
+      ? `https://${trimmed}`
+      : trimmed;
   try {
-    const parsed = new URL(trimmed);
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return "";
     const host = parsed.hostname.toLowerCase().replace(/^www\./, "").replace(/^m\./, "");
     let id = "";
     if (host === "youtu.be") {
@@ -1874,7 +1890,10 @@ export function extractYouTubeVideoId(rawUrl: string): string {
   }
 }
 
-export function validateUserTaskCreatePayload(input: UserTaskCreateInput | null | undefined):
+export function validateUserTaskCreatePayload(
+  input: UserTaskCreateInput | null | undefined,
+  options?: { allowAdminRewardOverride?: boolean; serverRewardBcp?: number }
+):
   | {
       ok: true;
       task: {
@@ -1898,12 +1917,27 @@ export function validateUserTaskCreatePayload(input: UserTaskCreateInput | null 
   if (!input || typeof input !== "object") {
     return { ok: false, status: 400, message: "Task payload is required." };
   }
+  const allowAdminRewardOverride = Boolean(options?.allowAdminRewardOverride);
+  const hasClientRewardBcp =
+    input.rewardBcp !== undefined && input.rewardBcp !== null && String(input.rewardBcp).trim() !== "";
+  if (hasClientRewardBcp && !allowAdminRewardOverride) {
+    return {
+      ok: false,
+      status: 403,
+      message: "Creators cannot set or modify task BCP rewards. Reward amount is controlled by Admin policy.",
+    };
+  }
   const title = String(input.title ?? "").trim();
   const description = String(input.description ?? "").trim();
   const instructions = String(input.instructions ?? "").trim();
   const category = String(input.category ?? "Education").trim();
   const externalUrl = String(input.externalUrl ?? "").trim();
-  const rewardBcp = Math.floor(Number(input.rewardBcp ?? 20));
+  const authoritativeDefault = Number.isFinite(Number(options?.serverRewardBcp))
+    ? Math.max(1, Math.min(500, Math.floor(Number(options?.serverRewardBcp))))
+    : 20;
+  const rewardBcp = allowAdminRewardOverride && hasClientRewardBcp
+    ? Math.floor(Number(input.rewardBcp))
+    : authoritativeDefault;
   const rawParticipants = input.requiredParticipants;
   const requiredParticipants = rawParticipants === undefined ? 1 : Math.floor(Number(rawParticipants));
   const rawCostPer = input.diamondCostPerParticipant;
@@ -1923,7 +1957,7 @@ export function validateUserTaskCreatePayload(input: UserTaskCreateInput | null 
   if (category.length < 2 || category.length > 40) {
     return { ok: false, status: 400, message: "Task category must be between 2 and 40 characters." };
   }
-  if (!Number.isFinite(Number(input.rewardBcp ?? 20)) || rewardBcp < 1 || rewardBcp > 500) {
+  if (!Number.isFinite(rewardBcp) || rewardBcp < 1 || rewardBcp > 500) {
     return { ok: false, status: 400, message: "Task BCP reward must be between 1 and 500." };
   }
   if (!Number.isFinite(Number(requiredParticipants)) || requiredParticipants < 1 || requiredParticipants > 1000) {
@@ -2159,18 +2193,15 @@ export interface WithdrawalEligibilityConfig {
 export function validateFixedWithdrawalAmountSelection(
   amountBcp: number,
   fixedAmounts: FixedWithdrawalAmountConfig[],
-  requireFixedSelection: boolean
+  _requireFixedSelection = true
 ): { ok: true } | { ok: false; status: number; message: string } {
-  if (!requireFixedSelection || fixedAmounts.length === 0) {
-    return { ok: true };
-  }
-  const enabled = fixedAmounts.filter((a) => a.enabled && a.amountBcp > 0);
+  const enabled = (fixedAmounts ?? []).filter((a) => a && a.enabled && Number.isFinite(Number(a.amountBcp)) && Math.floor(Number(a.amountBcp)) > 0);
   if (enabled.length === 0) {
-    return { ok: false, status: 403, message: "No withdrawal amount boxes are currently enabled by Admin." };
+    return { ok: false, status: 403, message: "Withdrawal temporarily unavailable" };
   }
-  const match = enabled.find((a) => Math.floor(a.amountBcp) === Math.floor(amountBcp));
+  const match = enabled.find((a) => Math.floor(Number(a.amountBcp)) === Math.floor(amountBcp));
   if (!match) {
-    const allowed = enabled.map((a) => Math.floor(a.amountBcp)).sort((a, b) => a - b).join(", ");
+    const allowed = enabled.map((a) => Math.floor(Number(a.amountBcp))).sort((a, b) => a - b).join(", ");
     return {
       ok: false,
       status: 400,

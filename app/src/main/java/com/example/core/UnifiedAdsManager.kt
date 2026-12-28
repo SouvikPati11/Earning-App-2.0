@@ -619,9 +619,12 @@ class UnifiedAdsManager(
                     gameId = effectiveSettings.unityGameId,
                     testMode = unityTest,
                     onInitialized = {
-                        // Unity Rewarded Ads preload normally via official Unity Ads SDK without requiring S2S callbacks.
                         if (effectiveSettings.rewardedEnabled && effectiveSettings.unityRewardedPlacement.isNotBlank()) {
                             loadUnityRewarded(effectiveSettings.unityRewardedPlacement, forceReload = false)
+                        }
+                        val tasksUnityPlacement = effectiveSettings.placementConfigFor(AdPlacementKeys.TASKS).adUnitId.trim()
+                        if (effectiveSettings.rewardedEnabled && tasksUnityPlacement.isNotBlank() && tasksUnityPlacement != effectiveSettings.unityRewardedPlacement.trim()) {
+                            loadUnityRewarded(tasksUnityPlacement, forceReload = false)
                         }
                         if (effectiveSettings.interstitialEnabled && !userRemoveAdsUnlocked) {
                             loadUnityInterstitial(effectiveSettings.unityInterstitialPlacement, forceReload = false)
@@ -649,6 +652,15 @@ class UnifiedAdsManager(
                 useTestIds = forceDebugTest,
                 placementTag = "preload"
             )
+            val tasksPlacementUnitId = effectiveSettings.placementConfigFor(AdPlacementKeys.TASKS).adUnitId.trim()
+            if (tasksPlacementUnitId.isNotBlank() && tasksPlacementUnitId != effectiveSettings.rewardedUnitId.trim()) {
+                adMobManager.loadRewardedAd(
+                    configuredUnitId = tasksPlacementUnitId,
+                    forceReload = false,
+                    useTestIds = forceDebugTest,
+                    placementTag = AdPlacementKeys.TASKS
+                )
+            }
             if (effectiveSettings.interstitialEnabled && !userRemoveAdsUnlocked) {
                 adMobManager.loadInterstitialAd(
                     configuredUnitId = effectiveSettings.interstitialUnitId,
@@ -1081,9 +1093,8 @@ class UnifiedAdsManager(
         }
 
         val customClaimData = if (requireVerifiedSsv && !submissionId.isNullOrBlank()) {
-            val safeSubId = submissionId.trim().replace(Regex("[^a-zA-Z0-9_-]"), "_").take(120)
             val nonce = UUID.randomUUID().toString().replace("-", "").take(12)
-            "tc|$safeSubId|$nonce"
+            buildTaskClaimCustomData(submissionId, nonce)
         } else {
             null
         }
@@ -1767,22 +1778,26 @@ class UnifiedAdsManager(
         placementEnabled: Boolean = settings.interstitialEnabled,
         placementTag: String = "interstitial",
         userRemoveAdsUnlocked: Boolean = false,
-        onClosed: () -> Unit = {}
+        onClosed: () -> Unit = {},
+        onShownResult: ((shown: Boolean) -> Unit)? = null
     ) {
         val normalizedKey = AdMobSettingsPayload.normalizePlacementKey(placementTag)
         val closedGuard = AtomicBoolean(false)
-        val notifyClosed: () -> Unit = {
+        val notifyClosed: (Boolean) -> Unit = { shown ->
             if (closedGuard.compareAndSet(false, true)) {
-                runOnMain { onClosed() }
+                runOnMain {
+                    onShownResult?.invoke(shown)
+                    onClosed()
+                }
             }
         }
         if (!placementEnabled || !context.isNetworkAvailable()) {
-            notifyClosed()
+            notifyClosed(false)
             return
         }
         val now = System.currentTimeMillis()
         if (isPlacementInterstitialCooldownActive(settings, normalizedKey, now)) {
-            notifyClosed()
+            notifyClosed(false)
             return
         }
 
@@ -1795,7 +1810,7 @@ class UnifiedAdsManager(
             forceTestMode = BuildConfig.DEBUG
         )
         if (candidates.isEmpty()) {
-            notifyClosed()
+            notifyClosed(false)
             return
         }
 
@@ -1809,7 +1824,7 @@ class UnifiedAdsManager(
                             configuredUnitId = candidate.unitId,
                             useTestIds = candidate.useTestMode,
                             placementTag = normalizedKey,
-                            onClosed = notifyClosed
+                            onClosed = { notifyClosed(true) }
                         )
                         return
                     } else {
@@ -1824,7 +1839,7 @@ class UnifiedAdsManager(
                             placementId = metaUnit,
                             testMode = candidate.useTestMode,
                             placementTag = normalizedKey,
-                            onClosed = notifyClosed
+                            onClosed = { notifyClosed(true) }
                         )
                         if (shown) return
                     } else if (metaUnit.isNotBlank()) {
@@ -1875,7 +1890,7 @@ class UnifiedAdsManager(
                                                 errCode,
                                                 errMsg
                                             )
-                                            notifyClosed()
+                                            notifyClosed(false)
                                         }
                                     }
                                     override fun onUnityAdsShowStart(id: String?) {
@@ -1887,7 +1902,7 @@ class UnifiedAdsManager(
                                             _unityInterstitialReady.value = false
                                             coordinator.onAdDismissed(slotKey, AdLoadCoordinator.DEFAULT_MIN_RELOAD_MS)
                                             updateUnityStatus(AdRuntimeStatus.READY, AdFormatType.INTERSTITIAL, normalizedKey, testMode = unityTest)
-                                            notifyClosed()
+                                            notifyClosed(true)
                                         }
                                     }
                                 }
@@ -1904,7 +1919,7 @@ class UnifiedAdsManager(
                 }
             }
         }
-        notifyClosed()
+        notifyClosed(false)
     }
 
     /**
@@ -1998,6 +2013,17 @@ class UnifiedAdsManager(
         const val DEFAULT_UNITY_BANNER_PLACEMENT = "BP_Banner_Android"
         const val DEFAULT_UNITY_INTERSTITIAL_PLACEMENT = "BP_Interstitial_Android"
         const val DEFAULT_UNITY_REWARDED_PLACEMENT = "BP_Rewarded_Android"
+
+        /**
+         * Builds the SSV custom_data payload ("tc|<submissionId>|<nonce>") guaranteed to stay
+         * strictly within the backend's 120-character sanitizeKey bound so nonces never collide.
+         */
+        fun buildTaskClaimCustomData(submissionId: String, nonce: String): String {
+            val safeNonce = nonce.trim().replace(Regex("[^a-zA-Z0-9_-]"), "").take(12)
+            val maxSubLen = (120 - 4 - safeNonce.length).coerceAtLeast(1)
+            val safeSubId = submissionId.trim().replace(Regex("[^a-zA-Z0-9_-]"), "_").take(maxSubLen)
+            return "tc|$safeSubId|$safeNonce"
+        }
     }
 }
 

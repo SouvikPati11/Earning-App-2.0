@@ -134,6 +134,9 @@ fun WalletWithdrawScreen(
     withdrawals: List<WithdrawalRequest>,
     todayWithdrawalDaily: com.example.data.repository.WithdrawalDailyUsage = com.example.data.repository.WithdrawalDailyUsage(),
     withdrawalEligibility: WithdrawalEligibilityResponse? = null,
+    withdrawalEligibilityLoading: Boolean = false,
+    withdrawalEligibilityError: String? = null,
+    onRefreshEligibility: () -> Unit = {},
     withdrawalsEnabled: Boolean = true,
     isSubmittingWithdrawal: Boolean = false,
     isConverting: Boolean = false,
@@ -540,10 +543,15 @@ fun WalletWithdrawScreen(
                 }
             }
 
-            if (withdrawalEligibility != null) {
-                item {
-                    WithdrawalEligibilityCard(eligibility = withdrawalEligibility)
-                }
+            item {
+                WithdrawalEligibilityCard(
+                    eligibility = withdrawalEligibility,
+                    walletTotalBalance = wallet.totalBalance,
+                    configuredFixedAmounts = withdrawalSettings.fixedWithdrawalAmounts,
+                    isLoading = withdrawalEligibilityLoading,
+                    errorMessage = withdrawalEligibilityError,
+                    onRefresh = onRefreshEligibility
+                )
             }
 
             item {
@@ -605,10 +613,30 @@ fun WalletWithdrawScreen(
 }
 
 @Composable
-private fun WithdrawalEligibilityCard(eligibility: WithdrawalEligibilityResponse) {
-    val rules = eligibility.eligibilityRules
-    val isEligible = eligibility.eligible
-    val accent = if (isEligible) EmeraldPrimary else CoralDanger
+private fun WithdrawalEligibilityCard(
+    eligibility: WithdrawalEligibilityResponse?,
+    walletTotalBalance: Long,
+    configuredFixedAmounts: List<com.example.data.model.FixedWithdrawalAmountOption>,
+    isLoading: Boolean,
+    errorMessage: String?,
+    onRefresh: () -> Unit
+) {
+    val rules = eligibility?.eligibilityRules
+    val enabledBoxes = remember(eligibility, configuredFixedAmounts) {
+        val fromServer = eligibility?.enabledFixedAmounts.orEmpty()
+        if (fromServer.isNotEmpty()) fromServer.map { it.amountBcp }.sorted()
+        else configuredFixedAmounts.filter { it.enabled && it.amountBcp > 0L }.map { it.amountBcp }.sorted()
+    }
+    val hasFixedBoxes = enabledBoxes.isNotEmpty()
+    val isEligible = (eligibility?.eligible == true) && hasFixedBoxes
+    val accent = when {
+        eligibility == null && isLoading -> MaterialTheme.colorScheme.primary
+        isEligible -> EmeraldPrimary
+        else -> CoralDanger
+    }
+    val withdrawableDisplay = eligibility?.withdrawableBcpBalance?.takeIf { it > 0L || walletTotalBalance == 0L }
+        ?: walletTotalBalance
+
     Arena3dCard(
         cornerRadius = 20.dp,
         elevation = 2.dp,
@@ -629,16 +657,52 @@ private fun WithdrawalEligibilityCard(eligibility: WithdrawalEligibilityResponse
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "Period: ${rules?.periodMode ?: "DAILY"} • UTC ${eligibility.utcDateKey}",
+                        text = if (eligibility != null) {
+                            "Period: ${(rules?.periodMode ?: "DAILY").replace('_', ' ')} • UTC ${eligibility.utcDateKey}"
+                        } else {
+                            "Server-verified eligibility & daily limits"
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                StatusPill(
-                    text = if (isEligible) "ELIGIBLE" else "LOCKED",
-                    containerColor = accent.copy(alpha = 0.14f),
-                    contentColor = accent
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    StatusPill(
+                        text = when {
+                            eligibility == null && isLoading -> "CHECKING"
+                            eligibility == null -> "UNVERIFIED"
+                            isEligible -> "ELIGIBLE"
+                            else -> "NOT ELIGIBLE"
+                        },
+                        containerColor = accent.copy(alpha = 0.14f),
+                        contentColor = accent
+                    )
+                    Arena3dCompactButton(
+                        text = "Refresh",
+                        filled = false,
+                        enabled = !isLoading,
+                        onClick = onRefresh,
+                        modifier = Modifier.testTag("withdrawal_eligibility_refresh_button")
+                    )
+                }
+            }
+
+            if (!errorMessage.isNullOrBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = CoralDanger.copy(alpha = 0.10f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = errorMessage,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = CoralDanger,
+                        modifier = Modifier.padding(10.dp)
+                    )
+                }
             }
 
             Row(
@@ -651,9 +715,9 @@ private fun WithdrawalEligibilityCard(eligibility: WithdrawalEligibilityResponse
                     modifier = Modifier.weight(1f)
                 ) {
                     Column(modifier = Modifier.padding(10.dp)) {
-                        Text("Your Daily Left", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("Withdrawable BCP", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Text(
-                            text = if (eligibility.userDailyRemainingCount < 0) "Unlimited" else "${eligibility.userDailyRemainingCount} / ${eligibility.userDailyLimitCount}",
+                            text = "${formatBcp(withdrawableDisplay)} BCP",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold
                         )
@@ -665,9 +729,31 @@ private fun WithdrawalEligibilityCard(eligibility: WithdrawalEligibilityResponse
                     modifier = Modifier.weight(1f)
                 ) {
                     Column(modifier = Modifier.padding(10.dp)) {
-                        Text("Platform Budget Left", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("Your Daily Left", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Text(
-                            text = if (eligibility.dailyTotalWithdrawalBudgetBcp <= 0L) "Unlimited" else "${formatBcp(eligibility.platformRemainingBudgetBcp.coerceAtLeast(0L))} BCP",
+                            text = when {
+                                eligibility == null -> "—"
+                                eligibility.userDailyRemainingCount < 0 -> "Unlimited"
+                                else -> "${eligibility.userDailyRemainingCount} / ${eligibility.userDailyLimitCount}"
+                            },
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Column(modifier = Modifier.padding(10.dp)) {
+                        Text("Platform Budget", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(
+                            text = when {
+                                eligibility == null -> "—"
+                                eligibility.dailyTotalWithdrawalBudgetBcp <= 0L -> "Unlimited"
+                                else -> "${formatBcp(eligibility.platformRemainingBudgetBcp.coerceAtLeast(0L))} BCP"
+                            },
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold
                         )
@@ -675,13 +761,43 @@ private fun WithdrawalEligibilityCard(eligibility: WithdrawalEligibilityResponse
                 }
             }
 
-            if (rules != null && rules.enabled) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "Available Fixed Amounts",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = if (hasFixedBoxes) {
+                            enabledBoxes.joinToString(" • ") { "${formatBcp(it)} BCP" }
+                        } else {
+                            "Withdrawal temporarily unavailable"
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (hasFixedBoxes) MaterialTheme.colorScheme.onSurface else CoralDanger
+                    )
+                }
+            }
+
+            if (eligibility != null && rules != null && rules.enabled) {
                 if (rules.requiredTaskBcp > 0L) {
                     val prog = (eligibility.taskBcpEarnedInPeriod.toFloat() / rules.requiredTaskBcp.toFloat()).coerceIn(0f, 1f)
+                    val remaining = (rules.requiredTaskBcp - eligibility.taskBcpEarnedInPeriod).coerceAtLeast(0L)
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("Task BCP Earned", style = MaterialTheme.typography.labelSmall)
-                            Text("${formatBcp(eligibility.taskBcpEarnedInPeriod)} / ${formatBcp(rules.requiredTaskBcp)} BCP", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
+                            Text("Task BCP Required", style = MaterialTheme.typography.labelSmall)
+                            Text(
+                                text = if (remaining == 0L) "Done (${formatBcp(eligibility.taskBcpEarnedInPeriod)}/${formatBcp(rules.requiredTaskBcp)})"
+                                else "${formatBcp(eligibility.taskBcpEarnedInPeriod)}/${formatBcp(rules.requiredTaskBcp)} (${formatBcp(remaining)} more)",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
                         }
                         LinearProgressIndicator(
                             progress = { prog },
@@ -691,10 +807,16 @@ private fun WithdrawalEligibilityCard(eligibility: WithdrawalEligibilityResponse
                 }
                 if (rules.requiredDiamondsEarned > 0L) {
                     val prog = (eligibility.diamondsEarnedInPeriod.toFloat() / rules.requiredDiamondsEarned.toFloat()).coerceIn(0f, 1f)
+                    val remainingDia = (rules.requiredDiamondsEarned - eligibility.diamondsEarnedInPeriod).coerceAtLeast(0L)
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("Diamonds Earned", style = MaterialTheme.typography.labelSmall)
-                            Text("💎 ${eligibility.diamondsEarnedInPeriod} / ${rules.requiredDiamondsEarned}", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
+                            Text("Diamonds Earned Required", style = MaterialTheme.typography.labelSmall)
+                            Text(
+                                text = if (remainingDia == 0L) "Done (${eligibility.diamondsEarnedInPeriod}/${rules.requiredDiamondsEarned})"
+                                else "${eligibility.diamondsEarnedInPeriod}/${rules.requiredDiamondsEarned} ($remainingDia more)",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
                         }
                         LinearProgressIndicator(
                             progress = { prog },
@@ -703,16 +825,27 @@ private fun WithdrawalEligibilityCard(eligibility: WithdrawalEligibilityResponse
                         )
                     }
                 }
+                if (rules.manualAdminApprovalRequired) {
+                    Text(
+                        text = "• Payouts require manual Admin review and approval before settlement.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
 
-            if (!isEligible && eligibility.lockReasons.isNotEmpty()) {
+            val reasons = buildList {
+                if (!hasFixedBoxes) add("Withdrawal temporarily unavailable")
+                eligibility?.lockReasons?.forEach { if (it !in this) add(it) }
+            }
+            if (!isEligible && reasons.isNotEmpty()) {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = CoralDanger.copy(alpha = 0.10f),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        eligibility.lockReasons.forEach { reason ->
+                        reasons.forEach { reason ->
                             Text(
                                 text = "• $reason",
                                 style = MaterialTheme.typography.labelSmall,
@@ -929,13 +1062,12 @@ private fun WithdrawalRequestForm(
                 } else {
                     withdrawalSettings.bcpToInrRate.takeIf { it > 0.0 } ?: rule.exchangeRatePerBcp
                 }
+                val fixedCount = withdrawalSettings.fixedWithdrawalAmounts.count { it.enabled && it.amountBcp > 0L }
                 return if (isUsd) {
-                    val minUsd = rule.minBcp * rate
                     val ptsPerDollar = if (rate > 0.0) (1.0 / rate).toLong() else 10000L
-                    val minLabel = if (minUsd % 1.0 == 0.0) "$${minUsd.toInt()}" else String.format(Locale.US, "$%.2f", minUsd)
-                    "Min $minLabel • ${formatBcp(ptsPerDollar)} pts = $1"
+                    "${formatBcp(ptsPerDollar)} pts = $1 • Fixed boxes"
                 } else {
-                    "Min ${formatBcp(rule.minBcp)} • Max ${formatBcp(rule.maxBcp)} pts"
+                    if (fixedCount > 0) "$fixedCount fixed amount${if (fixedCount == 1) "" else "s"}" else "Unavailable"
                 }
             }
 
@@ -1069,8 +1201,11 @@ private fun WithdrawalRequestForm(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    LimitStatColumn("Min", "${formatBcp(effectiveMinBcp)} pts")
-                    LimitStatColumn("Max", "${formatBcp(effectiveMaxBcp)} pts")
+                    LimitStatColumn(
+                        "Amounts",
+                        withdrawalSettings.fixedWithdrawalAmounts.count { it.enabled && it.amountBcp > 0L }
+                            .let { if (it > 0) "$it fixed box${if (it == 1) "" else "es"}" else "Unavailable" }
+                    )
                     LimitStatColumn("Fee", selectedFeeSummary)
                     if (selectedMethod.dailyLimitCount > 0) {
                         val methodUsed = todayWithdrawalDaily.methodCounts[selectedMethod.method.uppercase()] ?: 0
@@ -1286,13 +1421,12 @@ private fun WithdrawalRequestForm(
             }
 
             val enabledFixedAmounts = remember(withdrawalSettings) {
-                if (withdrawalSettings.requireFixedAmountSelection) {
-                    withdrawalSettings.fixedWithdrawalAmounts.filter { it.enabled && it.amountBcp > 0L }.map { it.amountBcp }
-                } else emptyList()
+                withdrawalSettings.fixedWithdrawalAmounts
+                    .filter { it.enabled && it.amountBcp > 0L }
+                    .map { it.amountBcp }
             }
-            val fixedBoxOk = methodEnum == WithdrawalMethod.GIFT_CARD ||
-                enabledFixedAmounts.isEmpty() ||
-                effectiveAmountBcp in enabledFixedAmounts
+            val fixedBoxesAvailable = enabledFixedAmounts.isNotEmpty()
+            val fixedBoxOk = fixedBoxesAvailable && effectiveAmountBcp in enabledFixedAmounts
             val eligibilityOk = withdrawalEligibility?.eligible != false
 
             val canSubmit = systemAllowsWithdraw &&
@@ -1300,11 +1434,25 @@ private fun WithdrawalRequestForm(
                 fixedBoxOk &&
                 !isSubmitting &&
                 selectedMethod.enabled &&
-                effectiveAmountBcp in effectiveMinBcp..effectiveMaxBcp &&
+                effectiveAmountBcp > 0L &&
                 effectiveAmountBcp <= totalBalance &&
                 detailsValidation.isSuccess
 
-            if (effectiveAmountBcp > 0L && effectiveAmountBcp > totalBalance) {
+            if (!fixedBoxesAvailable) {
+                Surface(
+                    color = CoralDanger.copy(alpha = 0.12f),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth().testTag("withdrawal_unavailable_banner")
+                ) {
+                    Text(
+                        text = "Withdrawal temporarily unavailable",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = CoralDanger,
+                        modifier = Modifier.padding(12.dp)
+                    )
+                }
+            } else if (effectiveAmountBcp > 0L && effectiveAmountBcp > totalBalance) {
                 Surface(
                     color = CoralDanger.copy(alpha = 0.12f),
                     shape = RoundedCornerShape(12.dp),
@@ -1317,27 +1465,14 @@ private fun WithdrawalRequestForm(
                         modifier = Modifier.padding(10.dp)
                     )
                 }
-            } else if (effectiveAmountBcp > 0L && effectiveAmountBcp < effectiveMinBcp) {
+            } else if (effectiveAmountBcp > 0L && effectiveAmountBcp !in enabledFixedAmounts) {
                 Surface(
                     color = CoralDanger.copy(alpha = 0.12f),
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = "Minimum required for ${selectedMethod.displayName} is ${formatBcp(effectiveMinBcp)} BCP.",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = CoralDanger,
-                        modifier = Modifier.padding(10.dp)
-                    )
-                }
-            } else if (effectiveAmountBcp > effectiveMaxBcp) {
-                Surface(
-                    color = CoralDanger.copy(alpha = 0.12f),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = "Maximum allowed per request for ${selectedMethod.displayName} is ${formatBcp(effectiveMaxBcp)} BCP.",
+                        text = "Please select one of the enabled fixed withdrawal amount boxes.",
                         style = MaterialTheme.typography.labelMedium,
                         color = CoralDanger,
                         modifier = Modifier.padding(10.dp)
@@ -1348,6 +1483,7 @@ private fun WithdrawalRequestForm(
             Tactile3dButton(
                 text = when {
                     !systemAllowsWithdraw -> "Withdrawals Unavailable (${systemStatus.label})"
+                    !fixedBoxesAvailable -> "Withdrawal temporarily unavailable"
                     isSubmitting -> "Submitting..."
                     else -> "Submit Withdrawal Request"
                 },
@@ -1395,10 +1531,9 @@ private fun QuickAmountFieldBlock(
     withdrawalSettings: WithdrawalSettingsPayload = WithdrawalSettingsPayload()
 ) {
     val fixedBoxes = remember(withdrawalSettings) {
-        if (withdrawalSettings.requireFixedAmountSelection) {
-            withdrawalSettings.fixedWithdrawalAmounts.filter { it.enabled && it.amountBcp > 0L }
-                .sortedBy { it.amountBcp }
-        } else emptyList()
+        withdrawalSettings.fixedWithdrawalAmounts
+            .filter { it.enabled && it.amountBcp > 0L }
+            .sortedBy { it.amountBcp }
     }
 
     if (fixedBoxes.isNotEmpty()) {
@@ -1469,46 +1604,19 @@ private fun QuickAmountFieldBlock(
         return
     }
 
-    Arena3dTextField(
-        value = amountText,
-        onValueChange = { if (it.all { ch -> ch.isDigit() }) onAmountChange(it) },
-        label = "Amount in BCP (Min ${formatBcp(minBcp)})",
-        leadingIcon = Icons.Filled.AccountBalanceWallet,
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-        modifier = Modifier.testTag("withdraw_amount_input")
-    )
-
-    val presets = remember(minBcp, maxBcp, totalBalance) {
-        buildList {
-            if (minBcp > 0L) add("Min (${formatBcp(minBcp)})" to minBcp)
-            val mid = (minBcp * 2L).coerceAtMost(maxBcp)
-            if (mid > minBcp && mid <= totalBalance) add("${formatBcp(mid)} BCP" to mid)
-            val maxUse = totalBalance.coerceAtMost(maxBcp)
-            if (maxUse >= minBcp && maxUse > mid) add("Max (${formatBcp(maxUse)})" to maxUse)
-        }
-    }
-
-    if (presets.isNotEmpty()) {
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(presets) { (label, valBcp) ->
-                val isSelected = amountText == valBcp.toString()
-                Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(999.dp))
-                        .clickable { onAmountChange(valBcp.toString()) }
-                ) {
-                    Text(
-                        text = label,
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
-                    )
-                }
-            }
-        }
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = CoralDanger.copy(alpha = 0.10f),
+        border = BorderStroke(1.dp, CoralDanger.copy(alpha = 0.35f)),
+        modifier = Modifier.fillMaxWidth().testTag("withdraw_no_fixed_boxes_card")
+    ) {
+        Text(
+            text = "Withdrawal temporarily unavailable",
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = CoralDanger,
+            modifier = Modifier.padding(14.dp)
+        )
     }
 }
 

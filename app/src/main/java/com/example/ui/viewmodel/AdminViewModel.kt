@@ -553,9 +553,19 @@ class AdminViewModel(
                 .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Role update failed.") }
         }
 
-    fun saveCampaign(existingId: String?, title: String, description: String, externalUrl: String, active: Boolean) =
+    fun saveCampaign(
+        existingId: String?,
+        title: String,
+        description: String,
+        externalUrl: String,
+        active: Boolean,
+        imageUrl: String = "",
+        rewardInfo: String = "",
+        startAtMillis: Long = 0L,
+        endAtMillis: Long = 0L
+    ) =
         runLockedAction("save_campaign_${existingId ?: "new"}") {
-            repo.saveCampaign(existingId, title, description, externalUrl, active)
+            repo.saveCampaign(existingId, title, description, externalUrl, active, imageUrl, rewardInfo, startAtMillis, endAtMillis)
                 .onSuccess { _adminEvents.tryEmit(if (existingId == null) "Campaign created." else "Campaign updated.") }
                 .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Campaign error.") }
         }

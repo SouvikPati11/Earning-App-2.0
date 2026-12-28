@@ -672,6 +672,10 @@ service cloud.firestore {
         return d.title is string && d.title.size() >= 2 && d.title.size() <= 120 &&
                d.description is string && d.description.size() >= 2 && d.description.size() <= 500 &&
                (!('externalUrl' in d) || (d.externalUrl is string && d.externalUrl.size() <= 500)) &&
+               (!('imageUrl' in d) || (d.imageUrl is string && d.imageUrl.size() <= 500)) &&
+               (!('rewardInfo' in d) || (d.rewardInfo is string && d.rewardInfo.size() <= 120)) &&
+               (!('startAtMillis' in d) || (d.startAtMillis is int && d.startAtMillis >= 0)) &&
+               (!('endAtMillis' in d) || (d.endAtMillis is int && d.endAtMillis >= 0)) &&
                (!('sponsorName' in d) || (d.sponsorName is string && d.sponsorName.size() <= 80)) &&
                (!('budgetBcp' in d) || (d.budgetBcp is int && d.budgetBcp >= 0)) &&
                (!('rewardPerUserBcp' in d) || (d.rewardPerUserBcp is int && d.rewardPerUserBcp >= 0)) &&
@@ -685,10 +689,10 @@ service cloud.firestore {
       allow list: if request.auth != null;
       allow create: if isValidId(campaignId) && isAdmin() && isValidCampaign(request.resource.data) &&
                        request.resource.data.keys().hasAll(['title', 'description', 'active', 'createdAt', 'updatedAt']) &&
-                       request.resource.data.keys().hasOnly(['title', 'description', 'externalUrl', 'sponsorName', 'budgetBcp', 'rewardPerUserBcp', 'withdrawableEligible', 'active', 'createdAt', 'updatedAt']);
+                       request.resource.data.keys().hasOnly(['title', 'description', 'externalUrl', 'imageUrl', 'rewardInfo', 'startAtMillis', 'endAtMillis', 'sponsorName', 'budgetBcp', 'rewardPerUserBcp', 'withdrawableEligible', 'active', 'createdAt', 'updatedAt']);
       allow update: if isValidId(campaignId) && isAdmin() && isValidCampaign(request.resource.data) &&
                        request.resource.data.createdAt == resource.data.createdAt &&
-                       request.resource.data.diff(resource.data).affectedKeys().hasOnly(['title', 'description', 'externalUrl', 'sponsorName', 'budgetBcp', 'rewardPerUserBcp', 'withdrawableEligible', 'active', 'updatedAt']);
+                       request.resource.data.diff(resource.data).affectedKeys().hasOnly(['title', 'description', 'externalUrl', 'imageUrl', 'rewardInfo', 'startAtMillis', 'endAtMillis', 'sponsorName', 'budgetBcp', 'rewardPerUserBcp', 'withdrawableEligible', 'active', 'updatedAt']);
       allow delete: if isValidId(campaignId) && isAdmin();
     }
 

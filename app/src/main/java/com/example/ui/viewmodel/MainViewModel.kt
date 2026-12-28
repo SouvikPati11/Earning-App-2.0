@@ -309,7 +309,11 @@ class MainViewModel(
 
     val campaigns: StateFlow<List<Campaign>> =
         earningRepo.observeCampaigns()
-            .catch { unwrapFirestoreError(it); emit(emptyList()) }
+            .catch {
+                unwrapFirestoreError(it)
+                _campaignsLoadError.value = it.localizedMessage ?: "Unable to load campaigns."
+                emit(emptyList())
+            }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_MS), emptyList())
 
     val withdrawalSettings: StateFlow<WithdrawalSettingsPayload> =
@@ -346,6 +350,25 @@ class MainViewModel(
     private val _withdrawalEligibility = MutableStateFlow<com.example.data.remote.WithdrawalEligibilityResponse?>(null)
     val withdrawalEligibility: StateFlow<com.example.data.remote.WithdrawalEligibilityResponse?> = _withdrawalEligibility.asStateFlow()
 
+    private val _withdrawalEligibilityLoading = MutableStateFlow(false)
+    val withdrawalEligibilityLoading: StateFlow<Boolean> = _withdrawalEligibilityLoading.asStateFlow()
+
+    private val _withdrawalEligibilityError = MutableStateFlow<String?>(null)
+    val withdrawalEligibilityError: StateFlow<String?> = _withdrawalEligibilityError.asStateFlow()
+
+    private val _campaignsLoadError = MutableStateFlow<String?>(null)
+    val campaignsLoadError: StateFlow<String?> = _campaignsLoadError.asStateFlow()
+
+    data class PendingTaskClaim(
+        val submissionId: String,
+        val adNetwork: String,
+        val claimId: String,
+        val message: String
+    )
+
+    private val _pendingTaskClaims = MutableStateFlow<Map<String, PendingTaskClaim>>(emptyMap())
+    val pendingTaskClaims: StateFlow<Map<String, PendingTaskClaim>> = _pendingTaskClaims.asStateFlow()
+
     private val _championsProgress = MutableStateFlow<List<com.example.data.model.ChampionProgressItem>>(emptyList())
     val championsProgress: StateFlow<List<com.example.data.model.ChampionProgressItem>> = _championsProgress.asStateFlow()
 
@@ -353,17 +376,29 @@ class MainViewModel(
     val championsLoading: StateFlow<Boolean> = _championsLoading.asStateFlow()
 
     fun refreshWithdrawalQuota() = viewModelScope.launch {
-        withdrawalRepo.fetchWithdrawalQuota().onSuccess { q ->
-            _authoritativeQuotaUsage.value = com.example.data.repository.WithdrawalDailyUsage(
-                dateKey = q.utcDateKey.ifBlank { com.example.data.repository.WithdrawalRepository.utcDateKeyNow() },
-                count = q.globalUsedCount.coerceAtLeast(0),
-                totalBcp = q.globalUsedBcp.coerceAtLeast(0L),
-                methodCounts = q.methodCounts,
-                methodBcp = q.methodBcp
-            )
-        }
-        withdrawalRepo.fetchWithdrawalEligibility().onSuccess { elig ->
-            _withdrawalEligibility.value = elig
+        _withdrawalEligibilityLoading.value = true
+        _withdrawalEligibilityError.value = null
+        try {
+            withdrawalRepo.fetchWithdrawalQuota().onSuccess { q ->
+                _authoritativeQuotaUsage.value = com.example.data.repository.WithdrawalDailyUsage(
+                    dateKey = q.utcDateKey.ifBlank { com.example.data.repository.WithdrawalRepository.utcDateKeyNow() },
+                    count = q.globalUsedCount.coerceAtLeast(0),
+                    totalBcp = q.globalUsedBcp.coerceAtLeast(0L),
+                    methodCounts = q.methodCounts,
+                    methodBcp = q.methodBcp
+                )
+            }
+            withdrawalRepo.fetchWithdrawalEligibility()
+                .onSuccess { elig ->
+                    _withdrawalEligibility.value = elig
+                    _withdrawalEligibilityError.value = null
+                }
+                .onFailure { err ->
+                    _withdrawalEligibilityError.value =
+                        err.localizedMessage ?: "Could not verify withdrawal eligibility."
+                }
+        } finally {
+            _withdrawalEligibilityLoading.value = false
         }
     }
 
@@ -1319,6 +1354,7 @@ class MainViewModel(
                 allowUnityS2s = _unityS2sVerifiedOnServer.value,
                 onDiamondCredited = { diamonds, _ -> creditedDiamonds = diamonds }
             ).onSuccess { credited ->
+                _pendingTaskClaims.update { it - submission.id }
                 recordCreditedDiamonds("task_${submission.id}", creditedDiamonds)
                 refreshWalletsAfterRewardCredit()
                 emitMessage(
@@ -1330,7 +1366,21 @@ class MainViewModel(
                 )
                 onDone()
             }.onFailure { err ->
-                emitMessage(err.localizedMessage ?: "Could not claim task reward. Please retry.")
+                if (err is com.example.data.repository.EarningRepository.AdRewardVerificationPendingException) {
+                    val pendingMsg = err.localizedMessage
+                        ?: "Ad verification is still processing. Tap Verify Again shortly."
+                    _pendingTaskClaims.update {
+                        it + (submission.id to PendingTaskClaim(
+                            submissionId = submission.id,
+                            adNetwork = adNetwork,
+                            claimId = verifiedAdClaimId,
+                            message = pendingMsg
+                        ))
+                    }
+                    emitMessage(pendingMsg)
+                } else {
+                    emitMessage(err.localizedMessage ?: "Could not claim task reward. Please retry.")
+                }
             }
         } finally {
             releaseActionLock(lockKey)
@@ -1911,7 +1961,6 @@ class MainViewModel(
         description: String,
         instructions: String,
         category: String,
-        rewardBcp: Long,
         requiredParticipants: Long = 1L,
         diamondCostPerParticipant: Long = 0L,
         externalUrl: String,
@@ -1933,7 +1982,6 @@ class MainViewModel(
                     description = description,
                     instructions = instructions,
                     category = category,
-                    rewardBcp = rewardBcp,
                     requiredParticipants = requiredParticipants,
                     diamondCostPerParticipant = diamondCostPerParticipant,
                     externalUrl = externalUrl,

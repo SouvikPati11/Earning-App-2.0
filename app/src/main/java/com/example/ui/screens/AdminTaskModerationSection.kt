@@ -18,6 +18,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -31,6 +32,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.model.EarningTask
+import com.example.data.model.TaskComplianceHelper
 import com.example.ui.components.Arena3dCompactButton
 import com.example.ui.components.Arena3dPillTab
 import com.example.ui.components.EmptyStateCard
@@ -51,7 +53,17 @@ fun AdminTaskModerationSection(
     youtubeOnly: Boolean,
     inFlightActions: Set<String>,
     onModerate: (taskId: String, action: String, rejectionReason: String) -> Unit,
-    onCloseAndRefund: (taskId: String, reason: String) -> Unit
+    onCloseAndRefund: (taskId: String, reason: String) -> Unit,
+    onSaveYouTubeTask: ((
+        title: String,
+        description: String,
+        instructions: String,
+        youtubeUrl: String,
+        rewardBcp: Long,
+        withdrawableEligible: Boolean,
+        requiresTextReflection: Boolean,
+        active: Boolean
+    ) -> Unit)? = null
 ) {
     var statusFilter by remember { mutableStateOf("ALL") }
     var rejectTarget by remember { mutableStateOf<EarningTask?>(null) }
@@ -84,11 +96,18 @@ fun AdminTaskModerationSection(
                 "Task Marketplace Moderation ($pendingCount pending)"
             },
             subtitle = if (youtubeOnly) {
-                "Official privacy-enhanced embeds only • 60s timer is never proof of a genuine view"
+                "Official privacy-enhanced embeds only • Timer is never proof of a genuine view"
             } else {
                 "Approve compliant tasks or reject/close to atomically refund unused Diamonds"
             }
         )
+
+        if (youtubeOnly && onSaveYouTubeTask != null) {
+            AdminYouTubeTaskFormCard(
+                isSaving = "save_task" in inFlightActions,
+                onSave = onSaveYouTubeTask
+            )
+        }
 
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             items(listOf("ALL", "PENDING_REVIEW", "APPROVED", "REJECTED", "CLOSED")) { st ->
@@ -131,6 +150,7 @@ fun AdminTaskModerationSection(
                         modifier = Modifier.padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
+                        val isUserTask = task.paidWithDiamonds || task.createdByUserId.isNotBlank()
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -144,11 +164,18 @@ fun AdminTaskModerationSection(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
-                            StatusPill(
-                                text = modStatus.replace('_', ' '),
-                                containerColor = statusColor.copy(alpha = 0.14f),
-                                contentColor = statusColor
-                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                StatusPill(
+                                    text = if (isUserTask) "USER" else "ADMIN",
+                                    containerColor = if (isUserTask) DiamondCyan.copy(alpha = 0.14f) else MaterialTheme.colorScheme.primaryContainer,
+                                    contentColor = if (isUserTask) DiamondCyan else MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                                StatusPill(
+                                    text = modStatus.replace('_', ' '),
+                                    containerColor = statusColor.copy(alpha = 0.14f),
+                                    contentColor = statusColor
+                                )
+                            }
                         }
 
                         if (task.description.isNotBlank()) {
@@ -316,3 +343,175 @@ fun AdminTaskModerationSection(
         )
     }
 }
+
+@Composable
+private fun AdminYouTubeTaskFormCard(
+    isSaving: Boolean,
+    onSave: (
+        title: String,
+        description: String,
+        instructions: String,
+        youtubeUrl: String,
+        rewardBcp: Long,
+        withdrawableEligible: Boolean,
+        requiresTextReflection: Boolean,
+        active: Boolean
+    ) -> Unit
+) {
+    var title by remember { mutableStateOf("") }
+    var description by remember { mutableStateOf("") }
+    var instructions by remember { mutableStateOf("Watch the video and submit a short summary reflection.") }
+    var youtubeUrl by remember { mutableStateOf("") }
+    var rewardText by remember { mutableStateOf("20") }
+    var withdrawable by remember { mutableStateOf(false) }
+    var reqTextReflection by remember { mutableStateOf(true) }
+    var active by remember { mutableStateOf(true) }
+
+    val parsedVideoId = remember(youtubeUrl) { TaskComplianceHelper.extractYouTubeVideoId(youtubeUrl) }
+    val rewardBcp = rewardText.toLongOrNull() ?: 0L
+    val canSave = title.trim().length >= 3 && parsedVideoId.isNotBlank() && rewardBcp in 1L..10000L && !isSaving
+
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, CoralDanger.copy(alpha = 0.35f)),
+        modifier = Modifier.fillMaxWidth().testTag("admin_youtube_task_form")
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                androidx.compose.material3.Icon(
+                    imageVector = Icons.Filled.OndemandVideo,
+                    contentDescription = null,
+                    tint = CoralDanger
+                )
+                Column {
+                    Text(
+                        text = "Create YouTube Video Task",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "Admin-created • Auto-approved for users • No fake view/like/sub rewards",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            OutlinedTextField(
+                value = youtubeUrl,
+                onValueChange = { youtubeUrl = it },
+                label = { Text("YouTube URL * (watch, youtu.be, shorts, embed, live)") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().testTag("admin_yt_url_input")
+            )
+            if (youtubeUrl.isNotBlank()) {
+                Text(
+                    text = if (parsedVideoId.isNotBlank()) {
+                        "Parsed Video ID: $parsedVideoId"
+                    } else {
+                        "Invalid YouTube URL — enter a valid watch?v=, youtu.be/, /shorts/, /embed/, or /live/ link."
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (parsedVideoId.isNotBlank()) EmeraldPrimary else CoralDanger
+                )
+            }
+            OutlinedTextField(
+                value = title,
+                onValueChange = { title = it },
+                label = { Text("Task Title *") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().testTag("admin_yt_title_input")
+            )
+            OutlinedTextField(
+                value = description,
+                onValueChange = { description = it },
+                label = { Text("Description") },
+                minLines = 2,
+                modifier = Modifier.fillMaxWidth().testTag("admin_yt_desc_input")
+            )
+            OutlinedTextField(
+                value = instructions,
+                onValueChange = { instructions = it },
+                label = { Text("Participant Instructions") },
+                minLines = 2,
+                modifier = Modifier.fillMaxWidth().testTag("admin_yt_instructions_input")
+            )
+            OutlinedTextField(
+                value = rewardText,
+                onValueChange = { rewardText = it.filter(Char::isDigit).take(5) },
+                label = { Text("Reward BCP (Admin-controlled) *") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().testTag("admin_yt_reward_input")
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Require Text Reflection Proof", style = MaterialTheme.typography.bodySmall)
+                Switch(
+                    checked = reqTextReflection,
+                    onCheckedChange = { reqTextReflection = it },
+                    modifier = Modifier.testTag("admin_yt_req_text_switch")
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Withdrawable-Eligible BCP", style = MaterialTheme.typography.bodySmall)
+                Switch(
+                    checked = withdrawable,
+                    onCheckedChange = { withdrawable = it },
+                    modifier = Modifier.testTag("admin_yt_withdrawable_switch")
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Publish Active Immediately", style = MaterialTheme.typography.bodySmall)
+                Switch(
+                    checked = active,
+                    onCheckedChange = { active = it },
+                    modifier = Modifier.testTag("admin_yt_active_switch")
+                )
+            }
+
+            Arena3dCompactButton(
+                text = if (isSaving) "Creating..." else "Create YouTube Task",
+                icon = Icons.Filled.OndemandVideo,
+                filled = true,
+                containerColor = EmeraldPrimary,
+                enabled = canSave,
+                onClick = {
+                    onSave(
+                        title.trim(),
+                        description.trim(),
+                        instructions.trim(),
+                        youtubeUrl.trim(),
+                        rewardBcp,
+                        withdrawable,
+                        reqTextReflection,
+                        active
+                    )
+                    title = ""
+                    description = ""
+                    youtubeUrl = ""
+                },
+                modifier = Modifier.fillMaxWidth().testTag("admin_yt_create_button")
+            )
+        }
+    }
+}
+

@@ -618,13 +618,22 @@ class AdminRepository(
         return try {
             val (actorUid, actorEmail) = requireAdminActor()
             val cleanedUrl = externalUrl.trim().take(500)
+            val resolvedCategory = category.trim().ifBlank { "GENERAL" }.take(40)
+            val extractedVideoId = com.example.data.model.TaskComplianceHelper.extractYouTubeVideoId(cleanedUrl)
+            val isYoutube = resolvedCategory.equals("YouTube Video", ignoreCase = true) ||
+                resolvedCategory.contains("youtube", ignoreCase = true)
+            if (isYoutube && extractedVideoId.isBlank()) {
+                return Result.failure(
+                    IllegalArgumentException("YouTube Video tasks require a valid YouTube URL (watch?v=, youtu.be/, /shorts/, or /live/).")
+                )
+            }
             val batch = db.batch()
             if (existingId == null) {
                 val payload = mapOf(
                     "title" to title.trim().take(120),
                     "description" to description.trim().take(500),
                     "instructions" to resolvedInstructions.take(1500),
-                    "category" to category.trim().ifBlank { "GENERAL" }.take(40),
+                    "category" to if (isYoutube) "YouTube Video" else resolvedCategory,
                     "rewardBcp" to rewardBcp,
                     "withdrawableEligible" to withdrawableEligible,
                     "verificationMode" to normalizedMode,
@@ -633,6 +642,10 @@ class AdminRepository(
                     "requiresReference" to requiresReference,
                     "requiresUrl" to requiresUrl,
                     "externalUrl" to cleanedUrl,
+                    "isYoutubeTask" to isYoutube,
+                    "youtubeVideoId" to if (isYoutube) extractedVideoId else "",
+                    "moderationStatus" to "APPROVED",
+                    "rejectionReason" to "",
                     "active" to active,
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
@@ -641,7 +654,7 @@ class AdminRepository(
                 batch.appendAuditLog(
                     actorUid,
                     actorEmail,
-                    "TASK_CREATE",
+                    if (isYoutube) "YOUTUBE_TASK_CREATE" else "TASK_CREATE",
                     "TASK",
                     taskId,
                     "Created task ${title.trim()} ($rewardBcp BCP, $normalizedMode)"
@@ -651,7 +664,7 @@ class AdminRepository(
                     "title" to title.trim().take(120),
                     "description" to description.trim().take(500),
                     "instructions" to resolvedInstructions.take(1500),
-                    "category" to category.trim().ifBlank { "GENERAL" }.take(40),
+                    "category" to if (isYoutube) "YouTube Video" else resolvedCategory,
                     "rewardBcp" to rewardBcp,
                     "withdrawableEligible" to withdrawableEligible,
                     "verificationMode" to normalizedMode,
@@ -660,6 +673,8 @@ class AdminRepository(
                     "requiresReference" to requiresReference,
                     "requiresUrl" to requiresUrl,
                     "externalUrl" to cleanedUrl,
+                    "isYoutubeTask" to isYoutube,
+                    "youtubeVideoId" to if (isYoutube) extractedVideoId else "",
                     "active" to active,
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
@@ -1880,13 +1895,24 @@ class AdminRepository(
         title: String,
         description: String,
         externalUrl: String,
-        active: Boolean
+        active: Boolean,
+        imageUrl: String = "",
+        rewardInfo: String = "",
+        startAtMillis: Long = 0L,
+        endAtMillis: Long = 0L
     ): Result<Unit> {
         val cleanTitle = title.trim()
         val cleanDesc = description.trim()
         val cleanUrl = externalUrl.trim().take(500)
+        val cleanImageUrl = imageUrl.trim().take(500)
+        val cleanRewardInfo = rewardInfo.trim().take(120)
+        val safeStart = startAtMillis.coerceAtLeast(0L)
+        val safeEnd = endAtMillis.coerceAtLeast(0L)
         if (cleanTitle.length < 2) return Result.failure(IllegalArgumentException("Campaign title too short."))
         if (cleanDesc.length < 2) return Result.failure(IllegalArgumentException("Campaign description too short."))
+        if (safeStart > 0L && safeEnd > 0L && safeEnd < safeStart) {
+            return Result.failure(IllegalArgumentException("Campaign end date must be after start date."))
+        }
         val id = existingId ?: "cmp_${UUID.randomUUID().toString().replace("-", "").take(12)}"
         val ref = db.collection("campaigns").document(id)
         return try {
@@ -1899,6 +1925,10 @@ class AdminRepository(
                         "title" to cleanTitle.take(120),
                         "description" to cleanDesc.take(500),
                         "externalUrl" to cleanUrl,
+                        "imageUrl" to cleanImageUrl,
+                        "rewardInfo" to cleanRewardInfo,
+                        "startAtMillis" to safeStart,
+                        "endAtMillis" to safeEnd,
                         "sponsorName" to "",
                         "budgetBcp" to 0L,
                         "rewardPerUserBcp" to 0L,
@@ -1916,6 +1946,10 @@ class AdminRepository(
                         "title" to cleanTitle.take(120),
                         "description" to cleanDesc.take(500),
                         "externalUrl" to cleanUrl,
+                        "imageUrl" to cleanImageUrl,
+                        "rewardInfo" to cleanRewardInfo,
+                        "startAtMillis" to safeStart,
+                        "endAtMillis" to safeEnd,
                         "active" to active,
                         "updatedAt" to FieldValue.serverTimestamp()
                     )

@@ -195,13 +195,12 @@ class WithdrawalRepository(
         if (trimmedDetails.length < 3 || trimmedDetails.length > 300) {
             return Result.failure(IllegalArgumentException("Please enter valid payout details (3-300 characters)."))
         }
-        if (settings.requireFixedAmountSelection && settings.fixedWithdrawalAmounts.isNotEmpty()) {
-            val enabledBoxes = settings.fixedWithdrawalAmounts.filter { it.enabled && it.amountBcp > 0L }
-            if (enabledBoxes.none { it.amountBcp == amountBcp }) {
-                return Result.failure(IllegalArgumentException("Please select one of the enabled withdrawal amount boxes."))
-            }
-        } else if (amountBcp < methodRule.minBcp || amountBcp > methodRule.maxBcp) {
-            return Result.failure(IllegalArgumentException("Amount must be between ${methodRule.minBcp} and ${methodRule.maxBcp} BCP."))
+        val enabledBoxes = settings.fixedWithdrawalAmounts.filter { it.enabled && it.amountBcp > 0L }
+        if (enabledBoxes.isEmpty()) {
+            return Result.failure(IllegalStateException("Withdrawal temporarily unavailable"))
+        }
+        if (enabledBoxes.none { it.amountBcp == amountBcp }) {
+            return Result.failure(IllegalArgumentException("Please select one of the enabled withdrawal amount boxes."))
         }
 
         val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }

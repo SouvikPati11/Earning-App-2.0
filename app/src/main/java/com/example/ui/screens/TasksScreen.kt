@@ -159,8 +159,10 @@ fun TasksScreen(
     tasksEnabled: Boolean = true,
     inFlightActions: Set<String> = emptySet(),
     claimingSubmissionId: String? = null,
+    pendingTaskClaims: Map<String, com.example.ui.viewmodel.MainViewModel.PendingTaskClaim> = emptyMap(),
     onSubmitTask: (EarningTask, String, String, String, () -> Unit) -> Unit,
     onClaimApprovedTask: (TaskSubmission, () -> Unit) -> Unit = { _, _ -> },
+    onRetryPendingTaskClaim: (TaskSubmission, com.example.ui.viewmodel.MainViewModel.PendingTaskClaim, () -> Unit) -> Unit = { _, _, _ -> },
     onConvertBcpToDiamond: (Long, (Result<String>) -> Unit) -> Unit = { _, _ -> },
     onRefreshChampions: () -> Unit = {},
     onClaimChampion: (String) -> Unit = {},
@@ -170,7 +172,6 @@ fun TasksScreen(
         description: String,
         instructions: String,
         category: String,
-        rewardBcp: Long,
         requiredParticipants: Long,
         diamondCostPerParticipant: Long,
         externalUrl: String,
@@ -180,7 +181,7 @@ fun TasksScreen(
         requiresReference: Boolean,
         requiresUrl: Boolean,
         onResult: (Result<String>) -> Unit
-    ) -> Unit = { _, _, _, _, _, _, _, _, _, _, _, _, _, _, _ -> }
+    ) -> Unit = { _, _, _, _, _, _, _, _, _, _, _, _, _, _ -> }
 ) {
     var selectedFilter by remember { mutableStateOf(TaskFilter.AVAILABLE) }
     var activeTask by remember { mutableStateOf<EarningTask?>(null) }
@@ -327,6 +328,12 @@ fun TasksScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    val isUserCreated = task.paidWithDiamonds || task.createdByUserId.isNotBlank()
+                                    StatusPill(
+                                        text = if (isUserCreated) "USER TASK" else "ADMIN TASK",
+                                        containerColor = if (isUserCreated) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.primaryContainer,
+                                        contentColor = if (isUserCreated) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onPrimaryContainer
+                                    )
                                     StatusPill(
                                         text = when {
                                             isYoutube -> "YOUTUBE"
@@ -432,11 +439,20 @@ fun TasksScreen(
                 } else {
                     items(filteredSubmissions, key = { it.id }) { sub ->
                         val matchingTask = allTasks.firstOrNull { it.id == sub.taskId }
+                        val pendingClaim = pendingTaskClaims[sub.id]
                         val isClaiming = claimingSubmissionId == sub.id || "task_claim_${sub.id}" in inFlightActions
                         SubmissionCard(
                             sub = sub,
                             completedBanner = sub.status == SubmissionStatus.CLAIMED.name,
                             isClaiming = isClaiming,
+                            pendingClaimMessage = pendingClaim?.message,
+                            onRetryPendingClaim = if (sub.status == SubmissionStatus.APPROVED.name && pendingClaim != null) {
+                                {
+                                    onRetryPendingTaskClaim(sub, pendingClaim) {
+                                        selectedFilter = TaskFilter.COMPLETED
+                                    }
+                                }
+                            } else null,
                             onClaimReward = if (sub.status == SubmissionStatus.APPROVED.name) {
                                 {
                                     com.example.core.AnalyticsManager.logTaskEvent(
@@ -540,6 +556,33 @@ fun TasksScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+            val isUserCreated = task.paidWithDiamonds || task.createdByUserId.isNotBlank()
+            Surface(
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth().testTag("task_reward_terms_card")
+            ) {
+                Column(
+                    modifier = Modifier.padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = "Reward Terms • ${if (isUserCreated) "User Task" else "Admin Task"}",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                    Text(
+                        text = if (isAuto) {
+                            "Credits +${task.rewardBcp} BCP automatically once completed."
+                        } else {
+                            "Reward: +${task.rewardBcp} BCP (${if (task.withdrawableEligible) "withdrawable-eligible" else "non-withdrawable bonus"}). Credits only after Admin approval and a server-verified rewarded ad."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                }
+            }
             val resolvedYtId = task.resolvedYouTubeVideoId()
             if ((task.isYoutubeTask || task.category.equals("YouTube Video", ignoreCase = true)) && resolvedYtId.isNotBlank()) {
                 YouTubeTaskPlayerCard(
@@ -624,9 +667,9 @@ fun TasksScreen(
             diamondConfig = diamondConfig,
             isSubmitting = "create_task_diamond" in inFlightActions,
             onDismiss = { showCreateTaskDialog = false },
-            onSubmit = { key, title, desc, instr, cat, reward, participants, costPer, url, isYt, reqShot, reqText, reqRef, reqUrl ->
+            onSubmit = { key, title, desc, instr, cat, participants, costPer, url, isYt, reqShot, reqText, reqRef, reqUrl ->
                 onCreateTaskWithDiamond(
-                    key, title, desc, instr, cat, reward, participants, costPer, url, isYt, reqShot, reqText, reqRef, reqUrl
+                    key, title, desc, instr, cat, participants, costPer, url, isYt, reqShot, reqText, reqRef, reqUrl
                 ) { result ->
                     if (result.isSuccess) {
                         showCreateTaskDialog = false
@@ -657,6 +700,8 @@ private fun SubmissionCard(
     sub: TaskSubmission,
     completedBanner: Boolean,
     isClaiming: Boolean = false,
+    pendingClaimMessage: String? = null,
+    onRetryPendingClaim: (() -> Unit)? = null,
     onClaimReward: (() -> Unit)? = null,
     onRetryRejected: (() -> Unit)? = null
 ) {
@@ -761,9 +806,37 @@ private fun SubmissionCard(
                     }
                 }
             }
+            if (!pendingClaimMessage.isNullOrBlank()) {
+                Surface(
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth().testTag("pending_claim_banner_${sub.id}")
+                ) {
+                    Text(
+                        text = pendingClaimMessage,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.padding(10.dp)
+                    )
+                }
+            }
+            if (onRetryPendingClaim != null) {
+                Arena3dSecondaryButton(
+                    text = if (isClaiming) "Checking Verification..." else "Verify Reward Again (No Ad Rewatch)",
+                    onClick = onRetryPendingClaim,
+                    enabled = !isClaiming,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("retry_pending_claim_${sub.id}")
+                )
+            }
             if (onClaimReward != null) {
                 Tactile3dButton(
-                    text = if (isClaiming) "Verifying..." else "Claim Reward (+${sub.rewardBcp} BCP)",
+                    text = when {
+                        isClaiming -> "Verifying..."
+                        onRetryPendingClaim != null -> "Watch New Ad (+${sub.rewardBcp} BCP)"
+                        else -> "Claim Reward (+${sub.rewardBcp} BCP)"
+                    },
                     onClick = onClaimReward,
                     enabled = !isClaiming,
                     isLoading = isClaiming,

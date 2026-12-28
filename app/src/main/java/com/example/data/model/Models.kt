@@ -503,6 +503,10 @@ data class Campaign(
     val title: String = "",
     val description: String = "",
     val externalUrl: String = "",
+    val imageUrl: String = "",
+    val rewardInfo: String = "",
+    val startAtMillis: Long = 0L,
+    val endAtMillis: Long = 0L,
     val sponsorName: String = "",
     val budgetBcp: Long = 0L,
     val rewardPerUserBcp: Long = 0L,
@@ -672,7 +676,7 @@ data class WithdrawalSettingsPayload(
     val dailyWithdrawalLimitBcp: Long = 0L,
     val dailyTotalWithdrawalBudgetBcp: Long = 0L,
     val dailyWithdrawalEligibilityEnabled: Boolean = true,
-    val requireFixedAmountSelection: Boolean = false,
+    val requireFixedAmountSelection: Boolean = true,
     val fixedWithdrawalAmounts: List<FixedWithdrawalAmountOption> = emptyList(),
     val eligibilityRules: WithdrawalEligibilityRules = WithdrawalEligibilityRules(),
     val giftVouchers: List<GiftVoucherOption> = defaultGiftVouchers(),
@@ -887,7 +891,12 @@ data class AdMobSettingsPayload(
     val placementConfigs: Map<String, AdPlacementConfig> = emptyMap(),
     val metaPlacementNative: String = ProductionAdDefaults.META_NATIVE_PLACEMENT_ID,
     val metaPlacementNativeBanner: String = ProductionAdDefaults.META_NATIVE_BANNER_PLACEMENT_ID,
-    val admobNativeUnitId: String = ProductionAdDefaults.ADMOB_NATIVE_UNIT_ID
+    val admobNativeUnitId: String = ProductionAdDefaults.ADMOB_NATIVE_UNIT_ID,
+    val backInterstitialEnabled: Boolean = false,
+    val backInterstitialMinSessionSeconds: Long = 60L,
+    val backInterstitialCooldownSeconds: Long = 120L,
+    val backInterstitialMaxPerSession: Int = 3,
+    val backInterstitialShowOnExit: Boolean = false
 ) {
     /**
      * Fills blank legacy Firestore unit/placement fields from [ProductionAdDefaults] and prevents the
@@ -1900,8 +1909,20 @@ object TaskComplianceHelper {
     fun extractYouTubeVideoId(rawUrl: String): String {
         val trimmed = rawUrl.trim()
         if (trimmed.isBlank()) return ""
+        val candidate = if (
+            !trimmed.startsWith("http://", ignoreCase = true) &&
+            !trimmed.startsWith("https://", ignoreCase = true) &&
+            Regex("^(www\\.|m\\.)?(youtube\\.com|youtube-nocookie\\.com|youtu\\.be)/", RegexOption.IGNORE_CASE)
+                .containsMatchIn(trimmed)
+        ) {
+            "https://$trimmed"
+        } else {
+            trimmed
+        }
         return try {
-            val uri = java.net.URI(trimmed)
+            val uri = java.net.URI(candidate)
+            val scheme = (uri.scheme ?: "").lowercase()
+            if (scheme != "http" && scheme != "https") return ""
             val host = (uri.host ?: "").lowercase().removePrefix("www.").removePrefix("m.")
             val path = uri.path ?: ""
             val query = uri.rawQuery ?: ""
@@ -1928,7 +1949,94 @@ object TaskComplianceHelper {
     fun privacyEnhancedEmbedUrl(videoId: String): String {
         val safe = videoId.trim()
         if (!Regex("^[a-zA-Z0-9_-]{11}$").matches(safe)) return ""
-        return "https://www.youtube-nocookie.com/embed/$safe?rel=0&modestbranding=1"
+        return "https://www.youtube-nocookie.com/embed/$safe?rel=0&modestbranding=1&playsinline=1"
+    }
+
+    fun watchUrl(videoId: String): String {
+        val safe = videoId.trim()
+        if (!Regex("^[a-zA-Z0-9_-]{11}$").matches(safe)) return ""
+        return "https://www.youtube.com/watch?v=$safe"
+    }
+}
+
+data class TaskProofPolicy(
+    val title: String,
+    val guidance: String,
+    val supportsScreenshot: Boolean,
+    val supportsText: Boolean,
+    val supportsReference: Boolean,
+    val supportsUrl: Boolean,
+    val defaultScreenshot: Boolean,
+    val defaultText: Boolean,
+    val defaultReference: Boolean,
+    val defaultUrl: Boolean
+)
+
+object TaskProofPolicies {
+    fun forCategory(category: String, isYoutubeTask: Boolean = false): TaskProofPolicy {
+        val normalized = category.trim().lowercase()
+        return when {
+            isYoutubeTask || normalized.contains("youtube") -> TaskProofPolicy(
+                title = "YouTube Video Verification Policy",
+                guidance = "Only genuine, policy-compliant review or reflection proofs are accepted. Timers are never proof of a real view, and fake views, likes, or subscriptions are prohibited.",
+                supportsScreenshot = false,
+                supportsText = true,
+                supportsReference = false,
+                supportsUrl = false,
+                defaultScreenshot = false,
+                defaultText = true,
+                defaultReference = false,
+                defaultUrl = false
+            )
+            normalized.contains("social") || normalized.contains("community") -> TaskProofPolicy(
+                title = "Social / Community Manual Proof",
+                guidance = "Admin manually reviews submitted proof (screenshot, handle/reference, or link) and records approval or rejection reason.",
+                supportsScreenshot = true,
+                supportsText = true,
+                supportsReference = true,
+                supportsUrl = true,
+                defaultScreenshot = true,
+                defaultText = true,
+                defaultReference = false,
+                defaultUrl = false
+            )
+            normalized.contains("app") || normalized.contains("testing") -> TaskProofPolicy(
+                title = "App Testing Proof",
+                guidance = "Ask participants for constructive feedback notes and an optional screenshot or reference ID for Admin review.",
+                supportsScreenshot = true,
+                supportsText = true,
+                supportsReference = true,
+                supportsUrl = false,
+                defaultScreenshot = true,
+                defaultText = true,
+                defaultReference = false,
+                defaultUrl = false
+            )
+            normalized.contains("research") || normalized.contains("content") || normalized.contains("review") -> TaskProofPolicy(
+                title = "Review / Research Proof",
+                guidance = "Collect written summary notes or a supporting URL/reference for Admin verification.",
+                supportsScreenshot = true,
+                supportsText = true,
+                supportsReference = true,
+                supportsUrl = true,
+                defaultScreenshot = false,
+                defaultText = true,
+                defaultReference = false,
+                defaultUrl = true
+            )
+            else -> TaskProofPolicy(
+                title = "Manual Proof Requirements",
+                guidance = "Select the proof items participants must provide. All submissions are reviewed before reward claiming.",
+                supportsScreenshot = true,
+                supportsText = true,
+                supportsReference = true,
+                supportsUrl = true,
+                defaultScreenshot = false,
+                defaultText = true,
+                defaultReference = false,
+                defaultUrl = false
+            )
+        }
     }
 }
 
