@@ -33,8 +33,11 @@ import {
   buildDataOnlyFcmMessage,
   buildDiamondWalletWrite,
   buildFirestoreQueryFailureError,
+  buildHighBcpLeaderboard,
   buildLegacyChampionClaimId,
+  buildMostReferLeaderboard,
   buildPendingAdRewardDocKey,
+  buildTodayEarningLeaderboard,
   calculateBcpToDiamondConversion,
   calculateTaskBudgetLock,
   calculateUnusedTaskBudget,
@@ -46,6 +49,7 @@ import {
   computeEligibilityWindowStartMs,
   computeUtcDateKey,
   decrementDailyQuotaForCancellation,
+  evaluateAdminSubmissionReviewTransition,
   evaluateAndIncrementDailyQuota,
   evaluateChampionEligibility,
   evaluatePendingAdRewardTransition,
@@ -59,11 +63,15 @@ import {
   isBoundSsvSubmissionValid,
   isCorsOriginAllowed,
   isEligibleVerifiedTaskRewardTx,
+  isEligibleWithdrawalEarningTx,
   isNetworkVerifiedForTaskClaim,
   isNonWithdrawableSource,
   isSsvTimestampFresh,
   isSupportedWithdrawalMethod,
+  isYouTubeViewsCategory,
   normalizeDiamondConfig,
+  normalizeTaskCategories,
+  paginateLeaderboardEntries,
   parseUnityS2sSid,
   requireVerifiedSsvForRewardedAd,
   resolveContestRule,
@@ -229,8 +237,14 @@ export default {
         case "POST /api/tasks/claim":
           res = await handleTaskRewardClaim(request, env, accessToken, user);
           break;
+        case "POST /api/tasks/youtube-view-claim":
+          res = await handleYouTubeViewTaskClaim(request, env, accessToken, user);
+          break;
         case "POST /api/tasks/create-with-diamond":
           res = await handleCreateTaskWithDiamond(request, env, accessToken, user);
+          break;
+        case "GET /api/leaderboards":
+          res = await handleLeaderboards(url, env, accessToken, user);
           break;
         case "POST /api/currency/convert-bcp-to-diamond":
           res = await handleConvertBcpToDiamond(request, env, accessToken, user);
@@ -288,6 +302,9 @@ export default {
           break;
         case "POST /api/admin/tasks/moderate":
           res = await handleAdminTaskModerate(request, env, accessToken, user);
+          break;
+        case "POST /api/admin/tasks/review-submission":
+          res = await handleAdminReviewSubmission(request, env, accessToken, user);
           break;
         case "POST /api/admin/tasks/close":
           res = await handleAdminTaskClose(request, env, accessToken, user);
@@ -1556,14 +1573,22 @@ async function handleCreateTaskWithDiamond(
     }, 409);
   }
 
-  const config = await readDiamondConfig(env, accessToken);
+  const [config, categoriesDoc] = await Promise.all([
+    readDiamondConfig(env, accessToken),
+    getFirestoreDoc(env, accessToken, "app_settings/task_categories"),
+  ]);
   if (!config.enabled) {
     return jsonResponse({ success: false, message: "Diamond task creation is currently paused by Admin." }, 403);
   }
+  const categoryConfigs = normalizeTaskCategories(
+    readStringField(categoriesDoc, "payloadJson", ""),
+    config.defaultTaskRewardBcp ?? 20
+  );
 
   const validated = validateUserTaskCreatePayload(body.payload, {
     allowAdminRewardOverride: false,
     serverRewardBcp: config.defaultTaskRewardBcp ?? 20,
+    categoryConfigs,
   });
   if (!validated.ok) {
     return jsonResponse({ success: false, message: validated.message }, validated.status);
@@ -1669,6 +1694,9 @@ async function handleCreateTaskWithDiamond(
                 description: { stringValue: validated.task.description },
                 instructions: { stringValue: validated.task.instructions },
                 category: { stringValue: validated.task.category },
+                categoryKey: { stringValue: validated.task.categoryKey },
+                proofMode: { stringValue: validated.task.proofMode },
+                autoViewSeconds: { integerValue: String(validated.task.autoViewSeconds) },
                 rewardBcp: { integerValue: String(validated.task.rewardBcp) },
                 externalUrl: { stringValue: validated.task.externalUrl },
                 requiresScreenshot: { booleanValue: validated.task.requiresScreenshot },
@@ -1676,7 +1704,7 @@ async function handleCreateTaskWithDiamond(
                 requiresReference: { booleanValue: validated.task.requiresReference },
                 requiresUrl: { booleanValue: validated.task.requiresUrl },
                 withdrawableEligible: { booleanValue: false },
-                verificationMode: { stringValue: "MANUAL" },
+                verificationMode: { stringValue: validated.task.proofMode === "AUTO_VIEW_60S" ? "AUTO_VIEW_60S" : "MANUAL" },
                 active: { booleanValue: false },
                 moderationStatus: { stringValue: "PENDING_REVIEW" },
                 rejectionReason: { stringValue: "" },
@@ -1731,6 +1759,10 @@ async function handleCreateTaskWithDiamond(
     diamondBudgetLocked: fee,
     costPerParticipant: budgetCalc.costPerParticipant,
     requiredParticipants: validated.task.requiredParticipants,
+    category: validated.task.category,
+    categoryKey: validated.task.categoryKey,
+    proofMode: validated.task.proofMode,
+    autoViewSeconds: validated.task.autoViewSeconds,
     moderationStatus: "PENDING_REVIEW",
     isYoutubeTask: validated.task.isYoutubeTask,
     youtubeVideoId: validated.task.youtubeVideoId,
@@ -3876,10 +3908,12 @@ async function handleQuizQuestionReward(
     getFirestoreDoc(env, accessToken, "app_settings/quiz_config"),
   ]);
 
-  let enabled = false;
-  let rewardBcp = 0;
-  let rewardedAdEnabled = false;
-  let dailyLimit = 30;
+  // Match Android defaults when app_settings/mini_games has no quiz entry yet;
+  // strictly enforce explicit Admin configuration whenever present.
+  let enabled = true;
+  let rewardBcp = 10;
+  let rewardedAdEnabled = true;
+  let dailyLimit = 0;
   const rawMini = readStringField(miniCfgDoc, "payloadJson", "");
   if (rawMini) {
     try {
@@ -3889,20 +3923,26 @@ async function handleQuizQuestionReward(
           enabled?: boolean;
           rewardBcp?: number;
           rewardedAdEnabled?: boolean;
+          dailyRewardLimit?: number;
           dailyLimit?: number;
         }>;
       };
       const quizRule = (parsed.games ?? []).find((g) => g.gameKey === "quiz");
       if (quizRule) {
         enabled = quizRule.enabled !== false;
-        rewardBcp = Math.max(0, Math.min(1000, Math.floor(Number(quizRule.rewardBcp ?? 0))));
-        rewardedAdEnabled = Boolean(quizRule.rewardedAdEnabled);
-        if (typeof quizRule.dailyLimit === "number" && quizRule.dailyLimit > 0) {
-          dailyLimit = Math.floor(quizRule.dailyLimit);
-        }
+        rewardBcp = Math.max(0, Math.min(1000, Math.floor(Number(quizRule.rewardBcp ?? 10))));
+        rewardedAdEnabled = quizRule.rewardedAdEnabled !== false;
+        const rawDailyLimit =
+          typeof quizRule.dailyRewardLimit === "number"
+            ? quizRule.dailyRewardLimit
+            : typeof quizRule.dailyLimit === "number"
+            ? quizRule.dailyLimit
+            : 0;
+        dailyLimit = rawDailyLimit > 0 ? Math.floor(rawDailyLimit) : 0;
       }
     } catch {
-      // keep disabled
+      enabled = false;
+      rewardBcp = 0;
     }
   }
   if (!enabled) {
@@ -3963,7 +4003,7 @@ async function handleQuizQuestionReward(
             adNetwork: adGate.network,
             claimKey: rawClaim,
             expectedRewardBcp: rewardBcp,
-            withdrawableEligible: false,
+            withdrawableEligible: true,
             message: ssvRes.message,
             nowMs: nowMillis,
             nowIso,
@@ -3991,7 +4031,7 @@ async function handleQuizQuestionReward(
     accessToken,
     user.uid,
     rewardBcp,
-    false, // QUIZ_REWARD is strictly non-withdrawable
+    true, // Eligible quiz rewards count toward withdrawal eligibility & Today High Earning
     "QUIZ_REWARD",
     `Quiz (${statusLabel}): +${rewardBcp} BCP`,
     key,
@@ -5178,6 +5218,17 @@ async function handleTaskRewardClaim(
   if (!taskEligibility.ok) {
     return jsonResponse({ success: false, message: taskEligibility.message }, taskEligibility.status);
   }
+  const parentCat = parentTaskDoc ? readStringField(parentTaskDoc, "category", "") : "";
+  const parentProofMode = parentTaskDoc ? readStringField(parentTaskDoc, "proofMode", "") : "";
+  if (!isYouTubeViewsCategory(parentCat, parentProofMode)) {
+    return jsonResponse(
+      {
+        success: false,
+        message: "Manually approved tasks are automatically credited upon Admin approval. Only YouTube Views tasks use rewarded ad claims.",
+      },
+      403
+    );
+  }
 
   // Resolve the server-verified AdMob SSV record (never trust a client-generated claimId alone).
   let ssvTxId = rawTxId ? sanitizeKey(rawTxId, 120) : "";
@@ -6256,14 +6307,16 @@ async function computeUserEligibilityMetrics(
   userId: string,
   windowStartMs: number
 ): Promise<{ taskBcpEarned: number; diamondsEarned: number }> {
-  const [taskTxs, diaEntries] = await Promise.all([
-    queryUserDocsSince(env, accessToken, "transactions", userId, { fieldPath: "source", value: "TASK_REWARD" }),
+  const [userTxs, diaEntries] = await Promise.all([
+    queryUserDocsSince(env, accessToken, "transactions", userId),
     queryUserDocsSince(env, accessToken, "diamond_ledger", userId, { fieldPath: "type", value: "CREDIT" }),
   ]);
 
   let taskBcpEarned = 0;
-  for (const doc of taskTxs) {
-    const eligible = isEligibleVerifiedTaskRewardTx({
+  for (const doc of userTxs) {
+    const eligible = isEligibleWithdrawalEarningTx({
+      type: readStringField(doc, "type", ""),
+      source: readStringField(doc, "source", ""),
       status: readStringField(doc, "status", "COMPLETED"),
       withdrawableEligible: readBoolField(doc, "withdrawableEligible", false),
       currencyBucket: readStringField(doc, "currencyBucket", "BCP"),
@@ -7290,4 +7343,852 @@ async function handleAdminAuditLog(
   );
   return jsonResponse({ success: true });
 }
+
+// --- 1. Admin Task Submission Review with Automatic Atomic BCP Credit ---
+
+async function handleAdminReviewSubmission(
+  request: Request,
+  env: Env,
+  accessToken: string,
+  user: VerifiedFirebaseUser
+): Promise<Response> {
+  const body = (await request.json().catch(() => ({}))) as {
+    submissionId?: string;
+    approve?: boolean;
+    reviewNote?: string;
+  };
+  const submissionId = sanitizeKey(body.submissionId ?? "", 120);
+  const approve = Boolean(body.approve);
+  const reviewNote = String(body.reviewNote ?? "").trim().slice(0, 400);
+  if (!submissionId) {
+    return jsonResponse({ success: false, message: "submissionId is required." }, 400);
+  }
+
+  const subPath = `task_submissions/${submissionId}`;
+  const subDoc = await getFirestoreDoc(env, accessToken, subPath);
+  if (!subDoc) {
+    return jsonResponse({ success: false, message: "Task submission not found." }, 404);
+  }
+
+  const taskId = readStringField(subDoc, "taskId", "");
+  const parentTaskDoc = taskId ? await getFirestoreDoc(env, accessToken, `tasks/${taskId}`) : null;
+  const isYt = parentTaskDoc ? readBoolField(parentTaskDoc, "isYoutubeTask", false) : false;
+  const perm = await requireAdminPermission(env, accessToken, user, isYt ? "YOUTUBE" : "TASKS");
+  if (!perm.ok) return perm.response;
+
+  const currentStatus = readStringField(subDoc, "status", "PENDING");
+  const transition = evaluateAdminSubmissionReviewTransition({ currentStatus, approve });
+  if (!transition.ok) {
+    return jsonResponse({ success: false, message: transition.message }, transition.status);
+  }
+
+  const ownerUid = readStringField(subDoc, "userId", "");
+  if (!ownerUid) {
+    return jsonResponse({ success: false, message: "Submission is missing userId." }, 400);
+  }
+  const txIdemKey = sanitizeKey(`task_auto_credit_${ownerUid}_${submissionId}`, 120);
+  const txDocId = `tx_${txIdemKey}`;
+  const rewardBcp = Math.max(0, readIntField(subDoc, "rewardBcp", 0));
+  const withdrawableEligible = readBoolField(subDoc, "withdrawableEligible", false);
+  const taskTitle = readStringField(subDoc, "taskTitle", parentTaskDoc ? readStringField(parentTaskDoc, "title", "Task") : "Task");
+  const nowIso = new Date().toISOString();
+  const prefix = docPrefix(env);
+
+  if (transition.alreadyCredited) {
+    const existingTx = await getFirestoreDoc(env, accessToken, `transactions/${txDocId}`);
+    return jsonResponse({
+      success: true,
+      alreadyCredited: true,
+      submissionId,
+      status: "CLAIMED",
+      rewardBcp,
+      newBalance: existingTx ? readIntField(existingTx, "balanceAfter", 0) : 0,
+      claimTransactionId: readStringField(subDoc, "claimTransactionId", txDocId),
+      message: "Submission was already approved and credited.",
+    });
+  }
+
+  if (!approve) {
+    const rejectWrites: Array<Record<string, unknown>> = [
+      {
+        currentDocument: { updateTime: readUpdateTime(subDoc) },
+        updateMask: { fieldPaths: ["status", "reviewNote", "reviewedBy", "updatedAt"] },
+        update: {
+          name: `${prefix}/${subPath}`,
+          fields: {
+            status: { stringValue: "REJECTED" },
+            reviewNote: { stringValue: reviewNote || "Rejected by Admin" },
+            reviewedBy: { stringValue: user.uid },
+            updatedAt: { timestampValue: nowIso },
+          },
+        },
+      },
+      {
+        update: {
+          name: `${prefix}/users/${ownerUid}/notifications/${sanitizeKey(`notif_task_rej_${submissionId}`, 120)}`,
+          fields: {
+            userId: { stringValue: ownerUid },
+            title: { stringValue: "Task Submission Rejected" },
+            body: { stringValue: `${taskTitle}: ${reviewNote || "Rejected by Admin."}`.slice(0, 220) },
+            category: { stringValue: "TASK_REJECTED" },
+            deepLinkRoute: { stringValue: "tasks" },
+            read: { booleanValue: false },
+            createdAt: { timestampValue: nowIso },
+            updatedAt: { timestampValue: nowIso },
+          },
+        },
+      },
+    ];
+    const rejRes = await fetch(`https://firestore.googleapis.com/v1/${prefix}:commit`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ writes: rejectWrites }),
+    });
+    if (!rejRes.ok) {
+      return jsonResponse({ success: false, message: `Submission rejection failed (${rejRes.status}).` }, rejRes.status === 409 ? 409 : 500);
+    }
+    await writeAdminAuditLog(env, accessToken, user, perm.role, "TASK_SUBMISSION_REJECT", "TASK_SUBMISSION", submissionId, reviewNote || "Rejected");
+    return jsonResponse({
+      success: true,
+      submissionId,
+      status: "REJECTED",
+      rewardBcp: 0,
+      message: "Submission rejected.",
+    });
+  }
+
+  // Approve & automatically credit BCP atomically in a single Firestore commit.
+  if (parentTaskDoc) {
+    const modStatus = readStringField(parentTaskDoc, "moderationStatus", "").toUpperCase();
+    const paidDia = readBoolField(parentTaskDoc, "paidWithDiamonds", false);
+    if ((paidDia && modStatus !== "APPROVED") || (modStatus && modStatus !== "APPROVED")) {
+      return jsonResponse(
+        { success: false, message: `Parent task moderation status is "${modStatus || "UNKNOWN"}". Approve the parent task before crediting.` },
+        409
+      );
+    }
+  }
+
+  const [existingTx, walletDoc, ownerUserDoc] = await Promise.all([
+    getFirestoreDoc(env, accessToken, `transactions/${txDocId}`),
+    getFirestoreDoc(env, accessToken, `wallets/${ownerUid}`),
+    getFirestoreDoc(env, accessToken, `users/${ownerUid}`),
+  ]);
+
+  if (existingTx) {
+    await fetch(`https://firestore.googleapis.com/v1/${prefix}:commit`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        writes: [
+          {
+            currentDocument: { updateTime: readUpdateTime(subDoc) },
+            updateMask: { fieldPaths: ["status", "reviewNote", "reviewedBy", "claimTransactionId", "claimedAt", "updatedAt"] },
+            update: {
+              name: `${prefix}/${subPath}`,
+              fields: {
+                status: { stringValue: "CLAIMED" },
+                reviewNote: { stringValue: reviewNote || "Approved and auto-credited by Admin" },
+                reviewedBy: { stringValue: user.uid },
+                claimTransactionId: { stringValue: txDocId },
+                claimedAt: { timestampValue: nowIso },
+                updatedAt: { timestampValue: nowIso },
+              },
+            },
+          },
+        ],
+      }),
+    }).catch(() => {});
+    return jsonResponse({
+      success: true,
+      alreadyCredited: true,
+      submissionId,
+      status: "CLAIMED",
+      rewardBcp,
+      newBalance: readIntField(existingTx, "balanceAfter", 0),
+      claimTransactionId: txDocId,
+      message: "Reward was already credited; submission status reconciled.",
+    });
+  }
+
+  const prevEligible = readIntField(walletDoc, "eligibleBalance", 0);
+  const prevNonCashable = readIntField(walletDoc, "nonCashableBalance", 0);
+  const nextEligible = prevEligible + (withdrawableEligible ? rewardBcp : 0);
+  const nextNonCashable = prevNonCashable + (withdrawableEligible ? 0 : rewardBcp);
+  const nextTotal = nextEligible + nextNonCashable;
+
+  const writes: Array<Record<string, unknown>> = [
+    {
+      currentDocument: { updateTime: readUpdateTime(subDoc) },
+      updateMask: { fieldPaths: ["status", "reviewNote", "reviewedBy", "claimTransactionId", "claimedAt", "updatedAt"] },
+      update: {
+        name: `${prefix}/${subPath}`,
+        fields: {
+          status: { stringValue: "CLAIMED" },
+          reviewNote: { stringValue: reviewNote || "Approved and automatically credited by Admin" },
+          reviewedBy: { stringValue: user.uid },
+          claimTransactionId: { stringValue: txDocId },
+          claimedAt: { timestampValue: nowIso },
+          updatedAt: { timestampValue: nowIso },
+        },
+      },
+    },
+  ];
+
+  if (rewardBcp > 0) {
+    writes.push(
+      {
+        currentDocument: walletDoc ? { updateTime: readUpdateTime(walletDoc) } : { exists: false },
+        update: {
+          name: `${prefix}/wallets/${ownerUid}`,
+          fields: {
+            userId: { stringValue: ownerUid },
+            totalBalance: { integerValue: String(nextTotal) },
+            eligibleBalance: { integerValue: String(nextEligible) },
+            nonCashableBalance: { integerValue: String(nextNonCashable) },
+            gamePointsBalance: { integerValue: String(readIntField(walletDoc, "gamePointsBalance", 0)) },
+            pendingReserved: { integerValue: String(readIntField(walletDoc, "pendingReserved", 0)) },
+            lifetimeEarned: { integerValue: String(readIntField(walletDoc, "lifetimeEarned", 0) + rewardBcp) },
+            lifetimeWithdrawn: { integerValue: String(readIntField(walletDoc, "lifetimeWithdrawn", 0)) },
+            updatedAt: { timestampValue: nowIso },
+          },
+        },
+      },
+      {
+        currentDocument: { exists: false },
+        update: {
+          name: `${prefix}/transactions/${txDocId}`,
+          fields: {
+            userId: { stringValue: ownerUid },
+            type: { stringValue: "CREDIT" },
+            source: { stringValue: "TASK_REWARD" },
+            amount: { integerValue: String(rewardBcp) },
+            withdrawableEligible: { booleanValue: withdrawableEligible },
+            currencyBucket: { stringValue: "BCP" },
+            status: { stringValue: "COMPLETED" },
+            description: { stringValue: `Task approved & credited: ${taskTitle}`.slice(0, 240) },
+            referenceId: { stringValue: submissionId },
+            idempotencyKey: { stringValue: txIdemKey },
+            balanceAfter: { integerValue: String(nextTotal) },
+            verifiedByBackend: { booleanValue: true },
+            verificationMode: { stringValue: "ADMIN_APPROVED" },
+            createdAt: { timestampValue: nowIso },
+            updatedAt: { timestampValue: nowIso },
+          },
+        },
+      }
+    );
+    if (ownerUserDoc) {
+      writes.push({
+        currentDocument: { updateTime: readUpdateTime(ownerUserDoc) },
+        updateMask: { fieldPaths: ["totalBcpEarned", "updatedAt"] },
+        update: {
+          name: `${prefix}/users/${ownerUid}`,
+          fields: {
+            totalBcpEarned: { integerValue: String(readIntField(ownerUserDoc, "totalBcpEarned", 0) + rewardBcp) },
+            updatedAt: { timestampValue: nowIso },
+          },
+        },
+      });
+    }
+  }
+
+  // Settle creator's locked marketplace Diamond budget atomically when applicable.
+  if (taskId && parentTaskDoc) {
+    if (readBoolField(parentTaskDoc, "paidWithDiamonds", false)) {
+      const creatorUid = readStringField(parentTaskDoc, "createdByUserId", "");
+      const reqPart = Math.max(1, readIntField(parentTaskDoc, "requiredParticipants", 1));
+      const curDone = Math.max(0, readIntField(parentTaskDoc, "completedParticipants", 0));
+      const nextDone = curDone + 1;
+      const locked = Math.max(0, readIntField(parentTaskDoc, "diamondBudgetLocked", 0));
+      const settled = Math.max(0, readIntField(parentTaskDoc, "diamondBudgetSettled", 0));
+      const refunded = Math.max(0, readIntField(parentTaskDoc, "diamondBudgetRefunded", 0));
+      const costPer = Math.max(0, readIntField(parentTaskDoc, "diamondCostPerParticipant", 0));
+      const settleAmt = Math.min(costPer, Math.max(0, locked - settled - refunded));
+      const stillOpen = nextDone < reqPart;
+      writes.push({
+        currentDocument: { updateTime: readUpdateTime(parentTaskDoc) },
+        updateMask: { fieldPaths: ["completedParticipants", "diamondBudgetSettled", "active", "updatedAt"] },
+        update: {
+          name: `${prefix}/tasks/${taskId}`,
+          fields: {
+            completedParticipants: { integerValue: String(nextDone) },
+            diamondBudgetSettled: { integerValue: String(settled + settleAmt) },
+            active: { booleanValue: readBoolField(parentTaskDoc, "active", false) && stillOpen },
+            updatedAt: { timestampValue: nowIso },
+          },
+        },
+      });
+      if (creatorUid && settleAmt > 0) {
+        const creatorDiaDoc = await getFirestoreDoc(env, accessToken, `diamond_wallets/${creatorUid}`);
+        if (creatorDiaDoc) {
+          const prevLocked = Math.max(0, readIntField(creatorDiaDoc, "lockedBalance", 0));
+          writes.push({
+            currentDocument: { updateTime: readUpdateTime(creatorDiaDoc) },
+            updateMask: { fieldPaths: ["lockedBalance", "updatedAt"] },
+            update: {
+              name: `${prefix}/diamond_wallets/${creatorUid}`,
+              fields: {
+                lockedBalance: { integerValue: String(Math.max(0, prevLocked - settleAmt)) },
+                updatedAt: { timestampValue: nowIso },
+              },
+            },
+          });
+        }
+        const settleId = sanitizeKey(`dia_stl_${submissionId}`, 120);
+        writes.push({
+          currentDocument: { exists: false },
+          update: {
+            name: `${prefix}/diamond_ledger/${settleId}`,
+            fields: {
+              transactionId: { stringValue: settleId },
+              userId: { stringValue: creatorUid },
+              type: { stringValue: "DEBIT" },
+              amount: { integerValue: String(settleAmt) },
+              source: { stringValue: "TASK_BUDGET_SETTLED" },
+              referenceId: { stringValue: submissionId },
+              description: { stringValue: `Participant approval settled for task: ${taskTitle}`.slice(0, 240) },
+              status: { stringValue: "COMPLETED" },
+              balanceAfter: { integerValue: String(readIntField(creatorDiaDoc, "balance", 0)) },
+              createdAt: { timestampValue: nowIso },
+            },
+          },
+        });
+      }
+    } else {
+      writes.push({
+        currentDocument: { updateTime: readUpdateTime(parentTaskDoc) },
+        verify: `${prefix}/tasks/${taskId}`,
+      });
+    }
+  }
+
+  writes.push({
+    update: {
+      name: `${prefix}/users/${ownerUid}/notifications/${sanitizeKey(`notif_task_appr_${submissionId}`, 120)}`,
+      fields: {
+        userId: { stringValue: ownerUid },
+        title: { stringValue: "Task Approved & Credited!" },
+        body: { stringValue: `${taskTitle}: +${rewardBcp} BCP has been added to your wallet.`.slice(0, 220) },
+        category: { stringValue: "TASK_CLAIMED" },
+        deepLinkRoute: { stringValue: "tasks" },
+        read: { booleanValue: false },
+        createdAt: { timestampValue: nowIso },
+        updatedAt: { timestampValue: nowIso },
+      },
+    },
+  });
+
+  const commitRes = await fetch(`https://firestore.googleapis.com/v1/${prefix}:commit`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ writes }),
+  });
+  if (!commitRes.ok) {
+    const errText = await commitRes.text().catch(() => "");
+    if (commitRes.status === 409 || errText.includes("ALREADY_EXISTS") || errText.includes("FAILED_PRECONDITION")) {
+      const checkTx = await getFirestoreDoc(env, accessToken, `transactions/${txDocId}`);
+      if (checkTx) {
+        return jsonResponse({
+          success: true,
+          alreadyCredited: true,
+          submissionId,
+          status: "CLAIMED",
+          rewardBcp,
+          newBalance: readIntField(checkTx, "balanceAfter", 0),
+          claimTransactionId: txDocId,
+          message: "Reward already credited.",
+        });
+      }
+      return jsonResponse({ success: false, message: "Concurrent update detected. Please retry." }, 409);
+    }
+    return jsonResponse({ success: false, message: `Atomic credit commit failed (${commitRes.status}).` }, 500);
+  }
+
+  await writeAdminAuditLog(
+    env,
+    accessToken,
+    user,
+    perm.role,
+    transition.legacyReconciliation ? "TASK_SUBMISSION_RECONCILE_CREDIT" : "TASK_SUBMISSION_APPROVE_CREDIT",
+    "TASK_SUBMISSION",
+    submissionId,
+    `${reviewNote || "Approved & auto-credited"} (+${rewardBcp} BCP)`
+  );
+
+  return jsonResponse({
+    success: true,
+    alreadyCredited: false,
+    submissionId,
+    status: "CLAIMED",
+    rewardBcp,
+    newBalance: nextTotal,
+    claimTransactionId: txDocId,
+    message: `Approved & +${rewardBcp} BCP credited automatically to user wallet.`,
+  });
+}
+
+// --- 2. YouTube Views 60s Automatic Viewing + SSV Reward Ad Claim ---
+
+async function handleYouTubeViewTaskClaim(
+  request: Request,
+  env: Env,
+  accessToken: string,
+  user: VerifiedFirebaseUser
+): Promise<Response> {
+  const body = (await request.json().catch(() => ({}))) as {
+    taskId?: string;
+    watchedSeconds?: number;
+    adNetwork?: string;
+    verifiedAdClaimId?: string;
+    ssvTransactionId?: string;
+  };
+  const taskId = sanitizeKey(body.taskId ?? "", 100);
+  const watchedSeconds = Math.floor(Number(body.watchedSeconds ?? 0));
+  const adNetwork = String(body.adNetwork ?? "").trim().toUpperCase();
+  const rawClaimId = String(body.verifiedAdClaimId ?? "").trim();
+  const rawTxId = String(body.ssvTransactionId ?? "").trim();
+
+  if (!taskId) {
+    return jsonResponse({ success: false, message: "taskId is required." }, 400);
+  }
+  const ssvAvail = getSsvAvailability(env);
+  if (!isNetworkVerifiedForTaskClaim(adNetwork, ssvAvail)) {
+    return jsonResponse(
+      { success: false, message: `${adNetwork || "Selected ad network"} does not have server-side reward verification enabled.` },
+      403
+    );
+  }
+  if (!rawClaimId && !rawTxId) {
+    return jsonResponse({ success: false, message: "Server-verified rewarded ad claim is required." }, 400);
+  }
+
+  const subId = sanitizeKey(`ytv_${user.uid}_${taskId}`, 120);
+  const txIdemKey = sanitizeKey(`ytv_claim_${user.uid}_${taskId}`, 120);
+  const claimTxDocId = `tx_${txIdemKey}`;
+  const [taskDoc, existingSub] = await Promise.all([
+    getFirestoreDoc(env, accessToken, `tasks/${taskId}`),
+    getFirestoreDoc(env, accessToken, `task_submissions/${subId}`),
+  ]);
+  if (existingSub && readStringField(existingSub, "status", "") === "CLAIMED") {
+    const existingTx = await getFirestoreDoc(env, accessToken, `transactions/${claimTxDocId}`);
+    return jsonResponse({
+      success: true,
+      alreadyClaimed: true,
+      rewardBcp: readIntField(existingSub, "rewardBcp", 0),
+      newBalance: existingTx ? readIntField(existingTx, "balanceAfter", 0) : 0,
+      claimTransactionId: claimTxDocId,
+      message: "YouTube Views task reward already claimed.",
+    });
+  }
+  if (!taskDoc) {
+    return jsonResponse({ success: false, message: "Task not found." }, 404);
+  }
+  const cat = readStringField(taskDoc, "category", "");
+  const proofMode = readStringField(taskDoc, "proofMode", "");
+  if (!isYouTubeViewsCategory(cat, proofMode)) {
+    return jsonResponse({ success: false, message: "Only YouTube Views tasks support automatic 60-second viewing claims." }, 403);
+  }
+  if (!readBoolField(taskDoc, "active", false)) {
+    return jsonResponse({ success: false, message: "This YouTube Views task is no longer active." }, 409);
+  }
+  const modStatus = readStringField(taskDoc, "moderationStatus", "").toUpperCase();
+  if (modStatus && modStatus !== "APPROVED") {
+    return jsonResponse({ success: false, message: `Task is currently ${modStatus} and cannot be claimed.` }, 409);
+  }
+  const requiredSeconds = Math.max(15, readIntField(taskDoc, "autoViewSeconds", 60));
+  if (!Number.isFinite(watchedSeconds) || watchedSeconds < requiredSeconds) {
+    return jsonResponse(
+      { success: false, message: `Please watch the video for at least ${requiredSeconds} seconds before claiming.` },
+      400
+    );
+  }
+
+  let ssvTxId = rawTxId ? sanitizeKey(rawTxId, 120) : "";
+  const safeClaimKey = rawClaimId ? sanitizeKey(rawClaimId, 120) : "";
+  if (!ssvTxId && safeClaimKey) {
+    const indexDoc = await getFirestoreDoc(env, accessToken, `ssv_custom_claims/${safeClaimKey}`);
+    if (!indexDoc) {
+      return await respondPendingSsv(env, accessToken, {
+        userUid: user.uid,
+        featureKey: "task_claim",
+        adNetwork: adNetwork as "ADMOB" | "UNITY" | "META",
+        claimKey: safeClaimKey,
+        expectedRewardBcp: Math.max(0, readIntField(taskDoc, "rewardBcp", 0)),
+        withdrawableEligible: readBoolField(taskDoc, "withdrawableEligible", false),
+        submissionId: subId,
+        message: `Ad completion has not been verified by ${adNetwork} yet. Please retry in a few seconds.`,
+        nowMs: Date.now(),
+        nowIso: new Date().toISOString(),
+      });
+    }
+    ssvTxId = sanitizeKey(readStringField(indexDoc, "transactionId", ""), 120);
+  }
+  if (!ssvTxId) {
+    return jsonResponse({ success: false, message: "Verified SSV transaction not found." }, 403);
+  }
+  const ssvPath = `ssv_verifications/${ssvTxId}`;
+  const ssvDoc = await getFirestoreDoc(env, accessToken, ssvPath);
+  if (!ssvDoc || !readBoolField(ssvDoc, "verified", false)) {
+    return jsonResponse({ success: false, message: "SSV record is missing or unverified." }, 403);
+  }
+  const recordedNetwork = readStringField(ssvDoc, "adNetwork", "");
+  if (recordedNetwork !== adNetwork || !isNetworkVerifiedForTaskClaim(recordedNetwork, ssvAvail)) {
+    return jsonResponse({ success: false, message: "SSV network mismatch or unverified network." }, 403);
+  }
+  if (readStringField(ssvDoc, "userId", "") !== user.uid) {
+    return jsonResponse({ success: false, message: "SSV verification user mismatch." }, 403);
+  }
+  if (readBoolField(ssvDoc, "consumed", false)) {
+    return jsonResponse({ success: false, message: "This verified ad claim has already been used." }, 409);
+  }
+  const boundSub = readStringField(ssvDoc, "submissionId", "");
+  if (!isBoundSsvSubmissionValid(boundSub, subId) && !isBoundSsvSubmissionValid(boundSub, taskId)) {
+    return jsonResponse({ success: false, message: "Ad verification is bound to a different task." }, 403);
+  }
+  const nowMs = Date.now();
+  const receivedAtStr = readTimestampString(ssvDoc, "receivedAt");
+  const receivedAtMs = receivedAtStr ? Date.parse(receivedAtStr) : 0;
+  if (!receivedAtMs || !isSsvTimestampFresh(receivedAtMs, nowMs)) {
+    return jsonResponse({ success: false, message: "Ad verification expired. Please watch a new rewarded ad." }, 403);
+  }
+
+  const rewardBcp = Math.max(0, readIntField(taskDoc, "rewardBcp", 0));
+  const withdrawableEligible = readBoolField(taskDoc, "withdrawableEligible", false);
+  const taskTitle = readStringField(taskDoc, "title", "YouTube Views Task");
+  const adClaimDocId = sanitizeKey(readStringField(ssvDoc, "customClaimKey", ssvTxId), 120);
+  const nowIso = new Date(nowMs).toISOString();
+  const prefix = docPrefix(env);
+  const [walletDoc, ownerUserDoc] = await Promise.all([
+    getFirestoreDoc(env, accessToken, `wallets/${user.uid}`),
+    getFirestoreDoc(env, accessToken, `users/${user.uid}`),
+  ]);
+  const prevEligible = readIntField(walletDoc, "eligibleBalance", 0);
+  const prevNonCashable = readIntField(walletDoc, "nonCashableBalance", 0);
+  const nextEligible = prevEligible + (withdrawableEligible ? rewardBcp : 0);
+  const nextNonCashable = prevNonCashable + (withdrawableEligible ? 0 : rewardBcp);
+  const nextTotal = nextEligible + nextNonCashable;
+
+  const writes: Array<Record<string, unknown>> = [
+    {
+      currentDocument: { exists: false },
+      update: {
+        name: `${prefix}/ad_claims/${adClaimDocId}`,
+        fields: {
+          claimId: { stringValue: adClaimDocId },
+          ssvTransactionId: { stringValue: ssvTxId },
+          userId: { stringValue: user.uid },
+          submissionId: { stringValue: subId },
+          adNetwork: { stringValue: adNetwork },
+          featureKey: { stringValue: "task_claim" },
+          rewardBcp: { integerValue: String(rewardBcp) },
+          verifiedByServer: { booleanValue: true },
+          createdAt: { timestampValue: nowIso },
+        },
+      },
+    },
+    {
+      currentDocument: { updateTime: readUpdateTime(ssvDoc) },
+      updateMask: { fieldPaths: ["consumed", "consumedBySubmissionId", "consumedAt"] },
+      update: {
+        name: `${prefix}/${ssvPath}`,
+        fields: {
+          consumed: { booleanValue: true },
+          consumedBySubmissionId: { stringValue: subId },
+          consumedAt: { timestampValue: nowIso },
+        },
+      },
+    },
+    {
+      currentDocument: { exists: false },
+      update: {
+        name: `${prefix}/task_submissions/${subId}`,
+        fields: {
+          userId: { stringValue: user.uid },
+          taskId: { stringValue: taskId },
+          taskTitle: { stringValue: taskTitle },
+          rewardBcp: { integerValue: String(rewardBcp) },
+          withdrawableEligible: { booleanValue: withdrawableEligible },
+          verificationMode: { stringValue: "AUTO_VIEW_60S" },
+          answerText: { stringValue: `Completed ${watchedSeconds}s viewing + verified rewarded ad.` },
+          status: { stringValue: "CLAIMED" },
+          reviewNote: { stringValue: "60s view + SSV rewarded ad verified" },
+          reviewedBy: { stringValue: "SSV_VERIFIED" },
+          claimTransactionId: { stringValue: claimTxDocId },
+          claimAdNetwork: { stringValue: adNetwork },
+          verifiedAdClaimId: { stringValue: ssvTxId },
+          claimedAt: { timestampValue: nowIso },
+          createdAt: { timestampValue: nowIso },
+          updatedAt: { timestampValue: nowIso },
+        },
+      },
+    },
+  ];
+
+  if (rewardBcp > 0) {
+    writes.push(
+      {
+        currentDocument: walletDoc ? { updateTime: readUpdateTime(walletDoc) } : { exists: false },
+        update: {
+          name: `${prefix}/wallets/${user.uid}`,
+          fields: {
+            userId: { stringValue: user.uid },
+            totalBalance: { integerValue: String(nextTotal) },
+            eligibleBalance: { integerValue: String(nextEligible) },
+            nonCashableBalance: { integerValue: String(nextNonCashable) },
+            gamePointsBalance: { integerValue: String(readIntField(walletDoc, "gamePointsBalance", 0)) },
+            pendingReserved: { integerValue: String(readIntField(walletDoc, "pendingReserved", 0)) },
+            lifetimeEarned: { integerValue: String(readIntField(walletDoc, "lifetimeEarned", 0) + rewardBcp) },
+            lifetimeWithdrawn: { integerValue: String(readIntField(walletDoc, "lifetimeWithdrawn", 0)) },
+            updatedAt: { timestampValue: nowIso },
+          },
+        },
+      },
+      {
+        currentDocument: { exists: false },
+        update: {
+          name: `${prefix}/transactions/${claimTxDocId}`,
+          fields: {
+            userId: { stringValue: user.uid },
+            type: { stringValue: "CREDIT" },
+            source: { stringValue: "TASK_REWARD" },
+            amount: { integerValue: String(rewardBcp) },
+            withdrawableEligible: { booleanValue: withdrawableEligible },
+            currencyBucket: { stringValue: "BCP" },
+            status: { stringValue: "COMPLETED" },
+            description: { stringValue: `YouTube Views reward: ${taskTitle}`.slice(0, 240) },
+            referenceId: { stringValue: subId },
+            idempotencyKey: { stringValue: txIdemKey },
+            balanceAfter: { integerValue: String(nextTotal) },
+            ssvVerified: { booleanValue: true },
+            verificationMode: { stringValue: "SSV" },
+            createdAt: { timestampValue: nowIso },
+            updatedAt: { timestampValue: nowIso },
+          },
+        },
+      }
+    );
+    if (ownerUserDoc) {
+      writes.push({
+        currentDocument: { updateTime: readUpdateTime(ownerUserDoc) },
+        updateMask: { fieldPaths: ["totalBcpEarned", "updatedAt"] },
+        update: {
+          name: `${prefix}/users/${user.uid}`,
+          fields: {
+            totalBcpEarned: { integerValue: String(readIntField(ownerUserDoc, "totalBcpEarned", 0) + rewardBcp) },
+            updatedAt: { timestampValue: nowIso },
+          },
+        },
+      });
+    }
+  }
+
+  if (readBoolField(taskDoc, "paidWithDiamonds", false)) {
+    const creatorUid = readStringField(taskDoc, "createdByUserId", "");
+    const reqPart = Math.max(1, readIntField(taskDoc, "requiredParticipants", 1));
+    const curDone = Math.max(0, readIntField(taskDoc, "completedParticipants", 0));
+    const nextDone = curDone + 1;
+    const locked = Math.max(0, readIntField(taskDoc, "diamondBudgetLocked", 0));
+    const settled = Math.max(0, readIntField(taskDoc, "diamondBudgetSettled", 0));
+    const refunded = Math.max(0, readIntField(taskDoc, "diamondBudgetRefunded", 0));
+    const costPer = Math.max(0, readIntField(taskDoc, "diamondCostPerParticipant", 0));
+    const settleAmt = Math.min(costPer, Math.max(0, locked - settled - refunded));
+    writes.push({
+      currentDocument: { updateTime: readUpdateTime(taskDoc) },
+      updateMask: { fieldPaths: ["completedParticipants", "diamondBudgetSettled", "active", "updatedAt"] },
+      update: {
+        name: `${prefix}/tasks/${taskId}`,
+        fields: {
+          completedParticipants: { integerValue: String(nextDone) },
+          diamondBudgetSettled: { integerValue: String(settled + settleAmt) },
+          active: { booleanValue: readBoolField(taskDoc, "active", false) && nextDone < reqPart },
+          updatedAt: { timestampValue: nowIso },
+        },
+      },
+    });
+    if (creatorUid && settleAmt > 0) {
+      const creatorDiaDoc = await getFirestoreDoc(env, accessToken, `diamond_wallets/${creatorUid}`);
+      if (creatorDiaDoc) {
+        const prevLocked = Math.max(0, readIntField(creatorDiaDoc, "lockedBalance", 0));
+        writes.push({
+          currentDocument: { updateTime: readUpdateTime(creatorDiaDoc) },
+          updateMask: { fieldPaths: ["lockedBalance", "updatedAt"] },
+          update: {
+            name: `${prefix}/diamond_wallets/${creatorUid}`,
+            fields: {
+              lockedBalance: { integerValue: String(Math.max(0, prevLocked - settleAmt)) },
+              updatedAt: { timestampValue: nowIso },
+            },
+          },
+        });
+      }
+      const settleId = sanitizeKey(`dia_stl_${subId}`, 120);
+      writes.push({
+        currentDocument: { exists: false },
+        update: {
+          name: `${prefix}/diamond_ledger/${settleId}`,
+          fields: {
+            transactionId: { stringValue: settleId },
+            userId: { stringValue: creatorUid },
+            type: { stringValue: "DEBIT" },
+            amount: { integerValue: String(settleAmt) },
+            source: { stringValue: "TASK_BUDGET_SETTLED" },
+            referenceId: { stringValue: subId },
+            description: { stringValue: `YouTube Views settled: ${taskTitle}`.slice(0, 240) },
+            status: { stringValue: "COMPLETED" },
+            balanceAfter: { integerValue: String(readIntField(creatorDiaDoc, "balance", 0)) },
+            createdAt: { timestampValue: nowIso },
+          },
+        },
+      });
+    }
+  }
+
+  const commitRes = await fetch(`https://firestore.googleapis.com/v1/${prefix}:commit`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ writes }),
+  });
+  if (!commitRes.ok) {
+    const errText = await commitRes.text().catch(() => "");
+    if (commitRes.status === 409 || errText.includes("ALREADY_EXISTS") || errText.includes("FAILED_PRECONDITION")) {
+      return jsonResponse({ success: false, message: "Reward already claimed or concurrent update detected." }, 409);
+    }
+    return jsonResponse({ success: false, message: `YouTube Views reward commit failed (${commitRes.status}).` }, 500);
+  }
+  return jsonResponse({
+    success: true,
+    alreadyClaimed: false,
+    rewardBcp,
+    newBalance: nextTotal,
+    claimTransactionId: claimTxDocId,
+    submissionId: subId,
+    message: `YouTube Views task verified! +${rewardBcp} BCP credited.`,
+  });
+}
+
+// --- 3. Privacy-Safe Backend-Authoritative Leaderboards ---
+
+async function queryTransactionsSinceUtcStart(
+  env: Env,
+  accessToken: string,
+  startIso: string,
+  limit = 1000
+): Promise<Record<string, unknown>[]> {
+  const prefix = docPrefix(env);
+  const res = await fetch(`https://firestore.googleapis.com/v1/${prefix}:runQuery`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      structuredQuery: {
+        from: [{ collectionId: "transactions" }],
+        where: {
+          fieldFilter: {
+            field: { fieldPath: "createdAt" },
+            op: "GREATER_THAN_OR_EQUAL",
+            value: { timestampValue: startIso },
+          },
+        },
+        limit,
+      },
+    }),
+  });
+  if (!res.ok) {
+    const errText = await res.text().catch(() => "");
+    throw buildFirestoreQueryFailureError("transactions", res.status, errText);
+  }
+  const rows = (await res.json()) as Array<{ document?: Record<string, unknown> }>;
+  return rows.map((r) => r.document).filter((d): d is Record<string, unknown> => Boolean(d));
+}
+
+async function handleLeaderboards(
+  url: URL,
+  env: Env,
+  accessToken: string,
+  user: VerifiedFirebaseUser
+): Promise<Response> {
+  const rawType = String(url.searchParams.get("type") ?? "HIGH_BCP").trim().toUpperCase();
+  if (rawType !== "HIGH_BCP" && rawType !== "MOST_REFER" && rawType !== "TODAY_EARNING") {
+    return jsonResponse({ success: false, message: "Invalid leaderboard type. Use HIGH_BCP, MOST_REFER, or TODAY_EARNING." }, 400);
+  }
+  const page = Number(url.searchParams.get("page") ?? 1);
+  const limit = Number(url.searchParams.get("limit") ?? 20);
+  const nowMs = Date.now();
+  const dateKey = computeUtcDateKey(nowMs);
+  const startOfUtcDayIso = `${dateKey}T00:00:00.000Z`;
+  const startOfUtcDayMs = Date.parse(startOfUtcDayIso);
+
+  const userDocs = await listTopLevelDocs(env, accessToken, "users", 1000);
+  const profiles = new Map<string, { userId: string; displayName: string; photoUrl: string }>();
+  for (const doc of userDocs) {
+    const name = typeof doc.name === "string" ? doc.name : "";
+    const uid = name.split("/").pop() ?? readStringField(doc, "uid", "");
+    if (!uid) continue;
+    // Project strictly public non-PII fields ONLY (never email, phone, UPI, or wallet address).
+    profiles.set(uid, {
+      userId: uid,
+      displayName: readStringField(doc, "displayName", readStringField(doc, "name", "")),
+      photoUrl: readStringField(doc, "photoUrl", ""),
+    });
+  }
+
+  let sorted: Array<{ userId: string; displayName: string; photoUrl: string; score: number; metricLabel: string }> = [];
+
+  if (rawType === "HIGH_BCP") {
+    const walletDocs = await listTopLevelDocs(env, accessToken, "wallets", 1000);
+    const wallets = walletDocs.map((doc) => {
+      const name = typeof doc.name === "string" ? doc.name : "";
+      const uid = name.split("/").pop() ?? readStringField(doc, "userId", "");
+      return {
+        userId: uid,
+        totalBalance: readIntField(doc, "totalBalance", 0),
+      };
+    });
+    sorted = buildHighBcpLeaderboard(wallets, profiles);
+  } else if (rawType === "MOST_REFER") {
+    const refDocs = await listTopLevelDocs(env, accessToken, "referrals", 1000);
+    const referrals = refDocs.map((doc) => ({
+      referrerUserId: readStringField(doc, "referrerUserId", ""),
+      referredUserId: readStringField(doc, "referredUserId", ""),
+      status: readStringField(doc, "status", ""),
+    }));
+    sorted = buildMostReferLeaderboard(referrals, profiles);
+  } else {
+    const txDocs = await queryTransactionsSinceUtcStart(env, accessToken, startOfUtcDayIso, 1000);
+    const txs = txDocs.map((doc) => {
+      const createdStr = readTimestampString(doc, "createdAt");
+      return {
+        userId: readStringField(doc, "userId", ""),
+        type: readStringField(doc, "type", ""),
+        source: readStringField(doc, "source", ""),
+        status: readStringField(doc, "status", ""),
+        withdrawableEligible: readBoolField(doc, "withdrawableEligible", false),
+        currencyBucket: readStringField(doc, "currencyBucket", "BCP"),
+        ssvVerified: readBoolField(doc, "ssvVerified", false),
+        verificationMode: readStringField(doc, "verificationMode", ""),
+        amount: readIntField(doc, "amount", 0),
+        createdAtMs: createdStr ? Date.parse(createdStr) : 0,
+      };
+    });
+    sorted = buildTodayEarningLeaderboard(txs, startOfUtcDayMs, nowMs, profiles);
+  }
+
+  const paged = paginateLeaderboardEntries(sorted, page, limit, user.uid);
+  return jsonResponse({
+    success: true,
+    type: rawType,
+    utcDateKey: dateKey,
+    serverTimeMillis: nowMs,
+    entries: paged.entries,
+    currentUserEntry: paged.currentUserEntry,
+    totalCount: paged.totalCount,
+    page: paged.page,
+    limit: paged.limit,
+    hasMore: paged.hasMore,
+  });
+}
+
 

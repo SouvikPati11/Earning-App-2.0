@@ -198,6 +198,8 @@ fun AuthenticatedAppScaffold(
     val pendingTaskClaims by mainViewModel.pendingTaskClaims.collectAsState()
     val championsProgress by mainViewModel.championsProgress.collectAsState()
     val championsLoading by mainViewModel.championsLoading.collectAsState()
+    val taskCategoriesConfig by mainViewModel.taskCategoriesConfig.collectAsState()
+    val leaderboardStates by mainViewModel.leaderboardStates.collectAsState()
     val adMobSettings by mainViewModel.adMobSettings.collectAsState()
     val ludoSettings by mainViewModel.ludoSettings.collectAsState()
     val gameContests by mainViewModel.gameContests.collectAsState()
@@ -795,6 +797,7 @@ fun AuthenticatedAppScaffold(
                                     },
                                     onNavigateLudo = { navigateTopLevel(AppRoute.Ludo) },
                                     onNavigateQuiz = openQuizFromHome,
+                                    onNavigateLeaderboards = { navController.navigate(AppRoute.Leaderboards) },
                                     onNavigateWallet = {
                                         openWalletInWithdrawMode = false
                                         navigateTopLevel(AppRoute.Wallet)
@@ -890,6 +893,7 @@ fun AuthenticatedAppScaffold(
                                     submissions = mySubmissions,
                                     diamondWallet = diamondWallet,
                                     diamondConfig = diamondConfig,
+                                    taskCategoriesConfig = taskCategoriesConfig,
                                     availableBcp = wallet.totalBalance,
                                     champions = championsProgress,
                                     championsLoading = championsLoading,
@@ -897,24 +901,8 @@ fun AuthenticatedAppScaffold(
                                     tasksEnabled = appConfig.tasksEnabled,
                                     inFlightActions = inFlightActions,
                                     claimingSubmissionId = claimingSubmissionId,
-                                    pendingTaskClaims = pendingTaskClaims,
                                     onSubmitTask = { task, ans, ref, url, onDone ->
                                         mainViewModel.submitTask(task, ans, ref, url, onDone)
-                                    },
-                                    onRetryPendingTaskClaim = { sub, pending, onDone ->
-                                        claimingSubmissionId = sub.id
-                                        mainViewModel.claimApprovedTaskReward(
-                                            submission = sub,
-                                            adNetwork = pending.adNetwork,
-                                            verifiedAdClaimId = pending.claimId,
-                                            onDone = {
-                                                claimingSubmissionId = null
-                                                onDone()
-                                            },
-                                            onFinished = {
-                                                claimingSubmissionId = null
-                                            }
-                                        )
                                     },
                                     onConvertBcpToDiamond = { amountBcp, onResult ->
                                         mainViewModel.convertBcpToDiamond(amountBcp, onResult)
@@ -939,55 +927,46 @@ fun AuthenticatedAppScaffold(
                                             onResult = onResult
                                         )
                                     },
-                                    onClaimApprovedTask = { sub, onDone ->
+                                    onClaimYouTubeViewsTask = { task, watchedSeconds, onDone ->
                                         val act = context.findActivity()
                                         if (!com.example.data.remote.BackendClientProvider.isConfigured()) {
                                             mainViewModel.emitMessage(com.example.domain.AdRewardFlowPolicy.BACKEND_NOT_CONFIGURED_MESSAGE)
                                         } else if (act == null) {
                                             mainViewModel.emitMessage("Unable to open ad screen. Please retry.")
                                         } else {
-                                            claimingSubmissionId = sub.id
+                                            claimingSubmissionId = task.id
                                             activeAdsManager.showRewardedAd(
                                                 activity = act,
                                                 userId = currentUserId,
                                                 settings = adMobSettings,
                                                 placementTag = "task_claim",
                                                 isCashRewardPlacement = true,
-                                                submissionId = sub.id,
+                                                submissionId = "ytv_${task.id}",
                                                 verifiedOnly = true,
                                                 onEarnedReward = { network, _, claimId ->
-                                                    mainViewModel.claimApprovedTaskReward(
-                                                        submission = sub,
-                                                        adNetwork = network.name,
-                                                        verifiedAdClaimId = claimId,
-                                                        onDone = {
-                                                            claimingSubmissionId = null
-                                                            onDone()
-                                                        },
-                                                        onFinished = {
-                                                            claimingSubmissionId = null
-                                                        }
-                                                    )
+                                                    if (claimId.isNullOrBlank()) {
+                                                        claimingSubmissionId = null
+                                                        mainViewModel.emitMessage("Server verification claim ID missing. Please retry.")
+                                                    } else {
+                                                        mainViewModel.claimYouTubeViewsTaskReward(
+                                                            taskId = task.id,
+                                                            watchedSeconds = watchedSeconds,
+                                                            adNetwork = network,
+                                                            verifiedAdClaimId = claimId,
+                                                            onResult = { res ->
+                                                                claimingSubmissionId = null
+                                                                if (res.isSuccess) onDone()
+                                                            }
+                                                        )
+                                                    }
                                                 },
                                                 onDismissedWithoutReward = {
                                                     claimingSubmissionId = null
-                                                    AnalyticsManager.logTaskEvent(
-                                                        eventName = AnalyticsManager.EVENT_TASK_CLAIM_FAILED,
-                                                        verificationMode = sub.verificationMode,
-                                                        result = "ad_incomplete",
-                                                        failureReason = "dismissed_early"
-                                                    )
-                                                    mainViewModel.emitMessage("Watch the full rewarded ad to claim points. Your task remains ready to retry.")
+                                                    mainViewModel.emitMessage("Watch the full rewarded ad to claim your YouTube Views BCP reward.")
                                                 },
                                                 onFailedToShow = { msg ->
                                                     claimingSubmissionId = null
-                                                    AnalyticsManager.logTaskEvent(
-                                                        eventName = AnalyticsManager.EVENT_TASK_CLAIM_FAILED,
-                                                        verificationMode = sub.verificationMode,
-                                                        result = "ad_failed",
-                                                        failureReason = msg
-                                                    )
-                                                    mainViewModel.emitMessage("$msg Your approved task stays ready to claim.")
+                                                    mainViewModel.emitMessage("$msg You can retry once an ad is available.")
                                                 }
                                             )
                                         }
@@ -1100,10 +1079,30 @@ fun AuthenticatedAppScaffold(
                                     adMobSettings = adMobSettings,
                                     unifiedAdsManager = activeAdsManager,
                                     userRemoveAdsUnlocked = userProfile?.removeAdsUnlocked == true,
-                                    onClaimQuestionReward = { questionId, attemptId, isCorrect, claimId, net, cb ->
-                                        mainViewModel.claimQuizQuestionReward(questionId, attemptId, isCorrect, claimId, cb, adNetwork = net)
+                                    onClaimQuestionReward = { questionId, attemptId, isCorrect, selectedOptionIndex, claimId, net, cb ->
+                                        mainViewModel.claimQuizQuestionReward(
+                                            questionId = questionId,
+                                            attemptId = attemptId,
+                                            isCorrect = isCorrect,
+                                            verifiedAdClaimId = claimId,
+                                            onResult = cb,
+                                            selectedOptionIndex = selectedOptionIndex,
+                                            adNetwork = net
+                                        )
                                     },
                                     onExit = { navController.popBackStack() }
+                                )
+                            }
+
+                            composable<AppRoute.Leaderboards> {
+                                BackHandler { navController.popBackStack() }
+                                LeaderboardsScreen(
+                                    leaderboardStates = leaderboardStates,
+                                    currentUserId = currentUserId,
+                                    onLoadLeaderboard = { type, refresh, loadMore ->
+                                        mainViewModel.loadLeaderboard(type, refresh, loadMore)
+                                    },
+                                    onBack = { navController.popBackStack() }
                                 )
                             }
 

@@ -782,6 +782,11 @@ private fun WithdrawalEligibilityCard(
                         fontWeight = FontWeight.SemiBold,
                         color = if (hasFixedBoxes) MaterialTheme.colorScheme.onSurface else CoralDanger
                     )
+                    Text(
+                        text = "Eligible BCP includes verified Task & Quiz earnings. Referral BCP and Fixed BCP bonuses are excluded from withdrawal eligibility.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
 

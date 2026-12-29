@@ -107,7 +107,7 @@ fun QuizGameScreen(
     adMobSettings: AdMobSettingsPayload,
     unifiedAdsManager: UnifiedAdsManager?,
     userRemoveAdsUnlocked: Boolean = false,
-    onClaimQuestionReward: (questionId: String, attemptId: String, isCorrect: Boolean, verifiedAdClaimId: String?, adNetwork: AdNetworkType, onDone: (Result<Long>) -> Unit) -> Unit,
+    onClaimQuestionReward: (questionId: String, attemptId: String, isCorrect: Boolean, selectedOptionIndex: Int?, verifiedAdClaimId: String?, adNetwork: AdNetworkType, onDone: (Result<Long>) -> Unit) -> Unit,
     onExit: () -> Unit
 ) {
     val context = LocalContext.current
@@ -639,7 +639,7 @@ fun QuizGameScreen(
                     delay(nextDelay)
                     if (pendingVerifyClaimId == claimId && claimedBcp == null && !isClaiming) {
                         isClaiming = true
-                        onClaimQuestionReward(st.question.id, st.attemptId, st.isCorrect, claimId, pendingVerifyNetwork) { res ->
+                        onClaimQuestionReward(st.question.id, st.attemptId, st.isCorrect, st.selectedIndex, claimId, pendingVerifyNetwork) { res ->
                             isClaiming = false
                             res.onSuccess { credited ->
                                 pendingVerifyClaimId = null
@@ -761,7 +761,7 @@ fun QuizGameScreen(
                         }
                         isClaiming = true
                         notice = null
-                        onClaimQuestionReward(st.question.id, st.attemptId, st.isCorrect, null, AdNetworkType.ADMOB) { res ->
+                        onClaimQuestionReward(st.question.id, st.attemptId, st.isCorrect, st.selectedIndex, null, AdNetworkType.ADMOB) { res ->
                             isClaiming = false
                             res.onSuccess {
                                 claimedBcp = it
@@ -792,7 +792,7 @@ fun QuizGameScreen(
                             onEarnedReward = { network, _, claimId ->
                                 isShowingAd = false
                                 isClaiming = true
-                                onClaimQuestionReward(st.question.id, st.attemptId, st.isCorrect, claimId, network) { res ->
+                                onClaimQuestionReward(st.question.id, st.attemptId, st.isCorrect, st.selectedIndex, claimId, network) { res ->
                                     isClaiming = false
                                     res.onSuccess { credited ->
                                         pendingVerifyClaimId = null

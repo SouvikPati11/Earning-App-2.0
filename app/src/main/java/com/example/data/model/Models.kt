@@ -244,6 +244,9 @@ data class EarningTask(
     val diamondCostPerParticipant: Long = 0L,
     val isYoutubeTask: Boolean = false,
     val youtubeVideoId: String = "",
+    val categoryKey: String = "",
+    val proofMode: String = "",
+    val autoViewSeconds: Long = 0L,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
@@ -255,6 +258,14 @@ data class EarningTask(
 
     fun resolvedYouTubeVideoId(): String =
         youtubeVideoId.trim().ifBlank { TaskComplianceHelper.extractYouTubeVideoId(externalUrl) }
+
+    fun isYouTubeViewsTask(): Boolean =
+        proofMode.equals(TaskCategoryProofMode.AUTO_VIEW_60S.name, ignoreCase = true) ||
+            categoryKey.equals("youtube_views", ignoreCase = true) ||
+            category.trim().equals("YouTube Views", ignoreCase = true)
+
+    fun resolvedAutoViewSeconds(): Int =
+        if (autoViewSeconds in 15L..600L) autoViewSeconds.toInt() else 60
 }
 
 @Keep
@@ -2065,3 +2076,182 @@ object AdminRbacHelper {
         )
     }
 }
+
+@Serializable
+enum class TaskCategoryProofMode(val defaultLabel: String) {
+    SCREENSHOT("Screenshot"),
+    AUTO_VIEW_60S("Automatic 60-second viewing requirement")
+}
+
+@Serializable
+data class TaskCategoryConfig(
+    val key: String = "",
+    val name: String = "",
+    val diamondRewardPerParticipant: Long = 20L,
+    val rewardBcp: Long = 20L,
+    val proofMode: String = TaskCategoryProofMode.SCREENSHOT.name,
+    val proofRequirementLabel: String = "Screenshot",
+    val iconKey: String = "task",
+    val enabled: Boolean = true,
+    val autoViewSeconds: Int = 0
+) {
+    fun isAutoView(): Boolean =
+        key.equals("youtube_views", ignoreCase = true) ||
+            proofMode.equals(TaskCategoryProofMode.AUTO_VIEW_60S.name, ignoreCase = true)
+
+    fun displayProofLabel(): String =
+        if (isAutoView()) {
+            val sec = autoViewSeconds.coerceIn(15, 600).let { if (it <= 0) 60 else it }
+            "Automatic $sec-second viewing requirement"
+        } else {
+            "Screenshot"
+        }
+}
+
+@Serializable
+data class TaskCategoriesConfigPayload(
+    val categories: List<TaskCategoryConfig> = defaultCategories()
+) {
+    fun normalized(): TaskCategoriesConfigPayload {
+        val defaults = defaultCategories()
+        val byKey = mutableMapOf<String, TaskCategoryConfig>()
+        categories.forEach { cat ->
+            val k = cat.key.trim().lowercase()
+            val n = cat.name.trim().lowercase()
+            if (k.isNotEmpty()) byKey[k] = cat
+            if (n.isNotEmpty()) byKey[n] = cat
+        }
+        val merged = defaults.map { def ->
+            val ov = byKey[def.key] ?: byKey[def.name.lowercase()] ?: return@map def
+            val isAuto = def.key == "youtube_views" ||
+                ov.proofMode.equals(TaskCategoryProofMode.AUTO_VIEW_60S.name, ignoreCase = true)
+            val sec = if (isAuto) ov.autoViewSeconds.takeIf { it in 15..600 } ?: 60 else 0
+            def.copy(
+                diamondRewardPerParticipant = ov.diamondRewardPerParticipant.coerceIn(1L, 10_000L),
+                rewardBcp = ov.rewardBcp.coerceIn(1L, 500L),
+                proofMode = if (isAuto) TaskCategoryProofMode.AUTO_VIEW_60S.name else TaskCategoryProofMode.SCREENSHOT.name,
+                proofRequirementLabel = if (isAuto) "Automatic $sec-second viewing requirement" else "Screenshot",
+                enabled = ov.enabled,
+                autoViewSeconds = sec
+            )
+        }
+        return TaskCategoriesConfigPayload(categories = merged)
+    }
+
+    fun resolve(categoryOrKey: String): TaskCategoryConfig? {
+        val needle = categoryOrKey.trim().lowercase()
+        if (needle.isEmpty()) return null
+        return normalized().categories.firstOrNull {
+            it.key.lowercase() == needle || it.name.lowercase() == needle
+        }
+    }
+
+    companion object {
+        fun defaultCategories(): List<TaskCategoryConfig> = listOf(
+            TaskCategoryConfig(
+                key = "telegram_channel_join",
+                name = "Telegram Channel Join",
+                diamondRewardPerParticipant = 20L,
+                rewardBcp = 20L,
+                proofMode = TaskCategoryProofMode.SCREENSHOT.name,
+                proofRequirementLabel = "Screenshot",
+                iconKey = "telegram",
+                enabled = true,
+                autoViewSeconds = 0
+            ),
+            TaskCategoryConfig(
+                key = "telegram_post_reaction",
+                name = "Telegram Post Reaction",
+                diamondRewardPerParticipant = 10L,
+                rewardBcp = 10L,
+                proofMode = TaskCategoryProofMode.SCREENSHOT.name,
+                proofRequirementLabel = "Screenshot",
+                iconKey = "reaction",
+                enabled = true,
+                autoViewSeconds = 0
+            ),
+            TaskCategoryConfig(
+                key = "youtube_subscribe",
+                name = "YouTube Subscribe",
+                diamondRewardPerParticipant = 30L,
+                rewardBcp = 30L,
+                proofMode = TaskCategoryProofMode.SCREENSHOT.name,
+                proofRequirementLabel = "Screenshot",
+                iconKey = "youtube_subscribe",
+                enabled = true,
+                autoViewSeconds = 0
+            ),
+            TaskCategoryConfig(
+                key = "youtube_like",
+                name = "YouTube Like",
+                diamondRewardPerParticipant = 20L,
+                rewardBcp = 20L,
+                proofMode = TaskCategoryProofMode.SCREENSHOT.name,
+                proofRequirementLabel = "Screenshot",
+                iconKey = "youtube_like",
+                enabled = true,
+                autoViewSeconds = 0
+            ),
+            TaskCategoryConfig(
+                key = "youtube_views",
+                name = "YouTube Views",
+                diamondRewardPerParticipant = 20L,
+                rewardBcp = 20L,
+                proofMode = TaskCategoryProofMode.AUTO_VIEW_60S.name,
+                proofRequirementLabel = "Automatic 60-second viewing requirement",
+                iconKey = "youtube_views",
+                enabled = true,
+                autoViewSeconds = 60
+            ),
+            TaskCategoryConfig(
+                key = "instagram_followers",
+                name = "Instagram Followers",
+                diamondRewardPerParticipant = 30L,
+                rewardBcp = 30L,
+                proofMode = TaskCategoryProofMode.SCREENSHOT.name,
+                proofRequirementLabel = "Screenshot",
+                iconKey = "instagram_follow",
+                enabled = true,
+                autoViewSeconds = 0
+            ),
+            TaskCategoryConfig(
+                key = "instagram_likes",
+                name = "Instagram Likes",
+                diamondRewardPerParticipant = 20L,
+                rewardBcp = 20L,
+                proofMode = TaskCategoryProofMode.SCREENSHOT.name,
+                proofRequirementLabel = "Screenshot",
+                iconKey = "instagram_like",
+                enabled = true,
+                autoViewSeconds = 0
+            ),
+            TaskCategoryConfig(
+                key = "instagram_comment",
+                name = "Instagram Comment",
+                diamondRewardPerParticipant = 20L,
+                rewardBcp = 20L,
+                proofMode = TaskCategoryProofMode.SCREENSHOT.name,
+                proofRequirementLabel = "Screenshot",
+                iconKey = "instagram_comment",
+                enabled = true,
+                autoViewSeconds = 0
+            )
+        )
+    }
+}
+
+enum class LeaderboardType(val apiKey: String, val label: String) {
+    HIGH_BCP("HIGH_BCP", "High BCP"),
+    MOST_REFER("MOST_REFER", "Most Refer"),
+    TODAY_EARNING("TODAY_EARNING", "Today Earning")
+}
+
+data class LeaderboardItem(
+    val rank: Int = 0,
+    val userId: String = "",
+    val displayName: String = "BCP Player",
+    val photoUrl: String = "",
+    val score: Long = 0L,
+    val metricLabel: String = ""
+)
+

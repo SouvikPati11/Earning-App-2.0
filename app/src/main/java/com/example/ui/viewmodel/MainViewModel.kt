@@ -31,6 +31,8 @@ import com.example.data.model.EarningTask
 import com.example.data.model.GameContestConfig
 import com.example.data.model.GameContestsPayload
 import com.example.data.model.LeaderboardEntry
+import com.example.data.model.LeaderboardItem
+import com.example.data.model.LeaderboardType
 import com.example.data.model.LudoMatchRecord
 import com.example.data.model.LudoMode
 import com.example.data.model.LudoRoom
@@ -48,7 +50,9 @@ import com.example.data.model.SpinSegment
 import com.example.data.model.SpinSession
 import com.example.data.model.SubmissionStatus
 import com.example.data.model.SupportRequest
+import com.example.data.model.TaskCategoriesConfigPayload
 import com.example.data.model.TaskSubmission
+import com.example.data.remote.TaskClaimResponse
 import com.example.data.model.TransactionSource
 import com.example.data.model.UserNotification
 import com.example.data.model.UserProfile
@@ -220,6 +224,90 @@ class MainViewModel(
         walletRepo.observeDiamondConfig()
             .catch { unwrapFirestoreError(it); emit(DiamondConfigPayload()) }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_MS), DiamondConfigPayload())
+
+    val taskCategoriesConfig: StateFlow<TaskCategoriesConfigPayload> =
+        earningRepo.observeTaskCategoriesConfig()
+            .catch { unwrapFirestoreError(it); emit(TaskCategoriesConfigPayload().normalized()) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_MS), TaskCategoriesConfigPayload().normalized())
+
+    data class LeaderboardTabState(
+        val loading: Boolean = false,
+        val loadingMore: Boolean = false,
+        val entries: List<LeaderboardItem> = emptyList(),
+        val currentUserEntry: LeaderboardItem? = null,
+        val totalCount: Int = 0,
+        val page: Int = 0,
+        val hasMore: Boolean = false,
+        val utcDateKey: String = "",
+        val errorMessage: String? = null
+    )
+
+    private val _leaderboardStates = MutableStateFlow<Map<LeaderboardType, LeaderboardTabState>>(emptyMap())
+    val leaderboardStates: StateFlow<Map<LeaderboardType, LeaderboardTabState>> = _leaderboardStates.asStateFlow()
+
+    fun loadLeaderboard(type: LeaderboardType, refresh: Boolean = false, loadMore: Boolean = false) {
+        val current = _leaderboardStates.value[type] ?: LeaderboardTabState()
+        if (current.loading || current.loadingMore) return
+        if (!refresh && !loadMore && current.entries.isNotEmpty()) return
+        if (loadMore && !current.hasMore) return
+        val targetPage = if (loadMore) (current.page + 1).coerceAtLeast(2) else 1
+
+        _leaderboardStates.update { map ->
+            map + (type to current.copy(
+                loading = !loadMore,
+                loadingMore = loadMore,
+                errorMessage = null
+            ))
+        }
+        viewModelScope.launch {
+            earningRepo.fetchLeaderboard(type, page = targetPage, limit = 20)
+                .onSuccess { resp ->
+                    val mapped = resp.entries.map { dto ->
+                        LeaderboardItem(
+                            rank = dto.rank,
+                            userId = dto.userId,
+                            displayName = dto.displayName,
+                            photoUrl = dto.photoUrl,
+                            score = dto.score,
+                            metricLabel = dto.metricLabel
+                        )
+                    }
+                    val me = resp.currentUserEntry?.let { dto ->
+                        LeaderboardItem(
+                            rank = dto.rank,
+                            userId = dto.userId,
+                            displayName = dto.displayName,
+                            photoUrl = dto.photoUrl,
+                            score = dto.score,
+                            metricLabel = dto.metricLabel
+                        )
+                    }
+                    _leaderboardStates.update { map ->
+                        val merged = if (loadMore) (current.entries + mapped).distinctBy { it.userId } else mapped
+                        map + (type to LeaderboardTabState(
+                            loading = false,
+                            loadingMore = false,
+                            entries = merged,
+                            currentUserEntry = me,
+                            totalCount = resp.totalCount,
+                            page = resp.page,
+                            hasMore = resp.hasMore,
+                            utcDateKey = resp.utcDateKey,
+                            errorMessage = null
+                        ))
+                    }
+                }
+                .onFailure { err ->
+                    _leaderboardStates.update { map ->
+                        map + (type to current.copy(
+                            loading = false,
+                            loadingMore = false,
+                            errorMessage = err.localizedMessage ?: "Unable to load leaderboard."
+                        ))
+                    }
+                }
+        }
+    }
 
     private val _creditedDiamondsByKey = MutableStateFlow<Map<String, Long>>(emptyMap())
     val creditedDiamondsByKey: StateFlow<Map<String, Long>> = _creditedDiamondsByKey.asStateFlow()
@@ -2003,6 +2091,34 @@ class MainViewModel(
             } finally {
                 _inFlightActions.update { it - actionKey }
             }
+        }
+    }
+
+    fun claimYouTubeViewsTaskReward(
+        taskId: String,
+        watchedSeconds: Int,
+        adNetwork: AdNetworkType,
+        verifiedAdClaimId: String,
+        onResult: (Result<TaskClaimResponse>) -> Unit
+    ) = viewModelScope.launch {
+        val lockKey = "ytv_claim_$taskId"
+        if (!acquireActionLock(lockKey)) return@launch
+        try {
+            val res = earningRepo.claimYouTubeViewsTaskReward(
+                taskId = taskId,
+                watchedSeconds = watchedSeconds,
+                adNetwork = adNetwork,
+                verifiedAdClaimId = verifiedAdClaimId
+            )
+            res.onSuccess { body ->
+                refreshWalletsAfterRewardCredit()
+                emitMessage(body.message.ifBlank { "+${body.rewardBcp} BCP credited!" })
+            }.onFailure { err ->
+                emitMessage(err.localizedMessage ?: "YouTube Views reward claim failed.")
+            }
+            onResult(res)
+        } finally {
+            releaseActionLock(lockKey)
         }
     }
 

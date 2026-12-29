@@ -1994,4 +1994,40 @@ object AdsWaterfallPolicy {
     }
 }
 
+/**
+ * Canonical client mirror of Worker `isEligibleWithdrawalEarningTx`.
+ * Excludes Referral BCP (REFERRAL*) and Fixed BCP (FIXED_*) earning sources
+ * — does NOT affect fixed withdrawal amount boxes.
+ */
+object WithdrawalEligibilitySourcePolicy {
+    fun isExcludedSource(sourceRaw: String): Boolean {
+        val src = sourceRaw.trim().uppercase(Locale.US)
+        if (src.isEmpty()) return false
+        if (src.startsWith("REFERRAL")) return true
+        return src.startsWith("FIXED_") ||
+            src == "FIXED" ||
+            src == "FIXED_BCP" ||
+            src == "FIXED_REWARD" ||
+            src == "FIXED_BONUS"
+    }
+
+    fun isEligibleEarningTx(
+        type: String,
+        source: String,
+        status: String,
+        withdrawableEligible: Boolean,
+        currencyBucket: String = "BCP",
+        ssvVerified: Boolean = false,
+        verificationMode: String = ""
+    ): Boolean {
+        if (!type.equals("CREDIT", ignoreCase = true)) return false
+        if (!status.equals("COMPLETED", ignoreCase = true)) return false
+        if (!currencyBucket.equals("BCP", ignoreCase = true)) return false
+        if (isExcludedSource(source)) return false
+        if (!withdrawableEligible) return false
+        if (verificationMode.equals("CLIENT_CALLBACK", ignoreCase = true) && !ssvVerified) return false
+        return true
+    }
+}
+
 

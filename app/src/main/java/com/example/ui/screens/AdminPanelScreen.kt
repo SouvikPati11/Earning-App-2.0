@@ -10,9 +10,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -48,6 +50,8 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Surface
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -203,6 +207,7 @@ fun AdminPanelScreen(
     val gameContests by adminViewModel.gameContests.collectAsState()
     val miniGamesConfig by adminViewModel.miniGamesConfig.collectAsState()
     val quizConfig by adminViewModel.quizConfig.collectAsState()
+    val taskCategoriesConfig by adminViewModel.taskCategoriesConfig.collectAsState()
     val htmlGames by adminViewModel.htmlGames.collectAsState()
     val appConfig by adminViewModel.appConfig.collectAsState()
     val cmsConfig by adminViewModel.cmsConfig.collectAsState()
@@ -720,6 +725,13 @@ fun AdminPanelScreen(
 
             AdminTab.TASKS -> {
                 item {
+                    AdminTaskCategoriesSection(
+                        config = taskCategoriesConfig,
+                        saving = "save_task_categories" in inFlightActions,
+                        onSave = { adminViewModel.saveTaskCategoriesConfig(it) }
+                    )
+                }
+                item {
                     AdminTaskModerationSection(
                         tasks = tasks,
                         youtubeOnly = false,
@@ -939,13 +951,20 @@ fun AdminPanelScreen(
                     }
                 }
 
-                item { SectionHeader(title = "Submission Review Queue (${submissions.count { it.status == SubmissionStatus.PENDING.name }})") }
+                item {
+                    SectionHeader(
+                        title = "Submission Review Queue (${submissions.count { it.status == SubmissionStatus.PENDING.name || it.status == SubmissionStatus.APPROVED.name }})"
+                    )
+                }
                 if (submissions.isEmpty()) {
                     item { EmptyStateCard("Review Queue Clear", "Task submissions waiting for review appear here.") }
                 } else {
-                    items(submissions.take(25), key = { it.id }) { sub ->
+                    items(submissions.take(40), key = { it.id }) { sub ->
                         var reviewNote by remember(sub.id) { mutableStateOf("") }
                         val reviewing = "sub_${sub.id}" in inFlightActions
+                        val parentTask = remember(tasks, sub.taskId) { tasks.firstOrNull { it.id == sub.taskId } }
+                        val categoryLabel = parentTask?.category?.ifBlank { "Task" } ?: "Task"
+                        val catVisual = com.example.ui.components.TaskCategoryVisuals.forCategory(categoryLabel)
                         val statusAccent = when (sub.status) {
                             SubmissionStatus.CLAIMED.name -> EmeraldPrimary
                             SubmissionStatus.APPROVED.name -> IndigoAccent
@@ -953,18 +972,86 @@ fun AdminPanelScreen(
                             else -> GoldAccent
                         }
                         Arena3dCard(accentColor = statusAccent, contentPadding = PaddingValues(14.dp)) {
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text("${sub.taskTitle} (+${sub.rewardBcp} BCP)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.Top
+                            ) {
+                                Row(
+                                    modifier = Modifier.weight(1f),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        catVisual.icon,
+                                        contentDescription = categoryLabel,
+                                        tint = catVisual.tint,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Column {
+                                        Text(
+                                            "${sub.taskTitle} (+${sub.rewardBcp} BCP)",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Text(
+                                            "$categoryLabel • User: ${sub.userId.take(12)}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
                                 StatusPill(
-                                    text = sub.status,
+                                    text = if (sub.status == SubmissionStatus.CLAIMED.name) "CREDITED" else sub.status,
                                     containerColor = statusAccent.copy(alpha = 0.14f),
                                     contentColor = statusAccent
                                 )
                             }
-                            Text("User: ${sub.userId.take(12)}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            if (parentTask != null) {
+                                Spacer(Modifier.height(6.dp))
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                                    ) {
+                                        if (parentTask.description.isNotBlank()) {
+                                            Text("Task: ${parentTask.description}", style = MaterialTheme.typography.bodySmall)
+                                        }
+                                        if (parentTask.instructions.isNotBlank()) {
+                                            Text(
+                                                "Instructions: ${parentTask.instructions}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        if (parentTask.externalUrl.isNotBlank()) {
+                                            Text(
+                                                "Link: ${parentTask.externalUrl}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = IndigoAccent
+                                            )
+                                        }
+                                        if (parentTask.paidWithDiamonds) {
+                                            Text(
+                                                "Diamond Task • ${parentTask.diamondCostPerParticipant} 💎/participant • Creator: ${parentTask.createdByUserId.take(10)}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                             if (sub.answerText.isNotBlank()) {
-                                Spacer(Modifier.height(4.dp))
+                                Spacer(Modifier.height(6.dp))
                                 Text("Answer: ${sub.answerText}", style = MaterialTheme.typography.bodyMedium)
+                            }
+                            if (sub.referenceNumber.isNotBlank()) {
+                                Spacer(Modifier.height(4.dp))
+                                Text("Reference ID: ${sub.referenceNumber}", style = MaterialTheme.typography.bodySmall)
                             }
                             if (sub.proofUrl.isNotBlank()) {
                                 Spacer(Modifier.height(8.dp))
@@ -973,28 +1060,62 @@ fun AdminPanelScreen(
                                     onOpenFullScreen = { fullScreenProof = sub }
                                 )
                             }
-                            if (sub.status == SubmissionStatus.APPROVED.name) {
+                            if (sub.reviewNote.isNotBlank() && sub.status != SubmissionStatus.PENDING.name) {
                                 Spacer(Modifier.height(4.dp))
                                 Text(
-                                    text = "Approved — awaiting user rewarded-ad claim",
+                                    "Note: ${sub.reviewNote}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            if (sub.status == SubmissionStatus.APPROVED.name) {
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    text = "Legacy APPROVED — BCP not yet auto-credited. Retry to credit safely.",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = IndigoAccent
                                 )
-                            }
-                            if (sub.status == SubmissionStatus.PENDING.name) {
                                 Spacer(Modifier.height(8.dp))
-                                Arena3dTextField(value = reviewNote, onValueChange = { reviewNote = it }, label = "Review Note")
-                                Spacer(Modifier.height(10.dp))
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Arena3dCompactButton(
-                                        text = if (reviewing) "Processing..." else "Approve (Ad Claim)",
+                                        text = if (reviewing) "Crediting..." else "Retry Credit (+${sub.rewardBcp} BCP)",
                                         icon = Icons.Filled.CheckCircle,
                                         filled = true,
                                         enabled = !reviewing,
                                         containerColor = EmeraldPrimary,
                                         contentColor = Color.White,
-                                        onClick = { adminViewModel.reviewSubmission(sub, true, reviewNote.ifBlank { "Verified" }) },
-                                        modifier = Modifier.weight(1f)
+                                        onClick = { adminViewModel.reviewSubmission(sub, true, reviewNote.ifBlank { "Reconciled auto-credit" }) },
+                                        modifier = Modifier.weight(1f).testTag("admin_retry_credit_sub_${sub.id}")
+                                    )
+                                    Arena3dCompactButton(
+                                        text = "Reject",
+                                        icon = Icons.Filled.Close,
+                                        filled = false,
+                                        enabled = !reviewing,
+                                        containerColor = CoralDanger,
+                                        onClick = { adminViewModel.reviewSubmission(sub, false, reviewNote.ifBlank { "Rejected during review" }) },
+                                        modifier = Modifier.weight(1f).testTag("admin_reject_sub_${sub.id}")
+                                    )
+                                }
+                            }
+                            if (sub.status == SubmissionStatus.PENDING.name) {
+                                Spacer(Modifier.height(8.dp))
+                                Arena3dTextField(
+                                    value = reviewNote,
+                                    onValueChange = { reviewNote = it },
+                                    label = "Review Note / Rejection Reason"
+                                )
+                                Spacer(Modifier.height(10.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Arena3dCompactButton(
+                                        text = if (reviewing) "Crediting..." else "Approve & Credit (+${sub.rewardBcp} BCP)",
+                                        icon = Icons.Filled.CheckCircle,
+                                        filled = true,
+                                        enabled = !reviewing,
+                                        containerColor = EmeraldPrimary,
+                                        contentColor = Color.White,
+                                        onClick = { adminViewModel.reviewSubmission(sub, true, reviewNote.ifBlank { "Verified & auto-credited" }) },
+                                        modifier = Modifier.weight(1f).testTag("admin_approve_sub_${sub.id}")
                                     )
                                     Arena3dCompactButton(
                                         text = "Reject",
@@ -1003,7 +1124,7 @@ fun AdminPanelScreen(
                                         enabled = !reviewing,
                                         containerColor = CoralDanger,
                                         onClick = { adminViewModel.reviewSubmission(sub, false, reviewNote.ifBlank { "Insufficient proof" }) },
-                                        modifier = Modifier.weight(1f)
+                                        modifier = Modifier.weight(1f).testTag("admin_reject_sub_${sub.id}")
                                     )
                                 }
                             }

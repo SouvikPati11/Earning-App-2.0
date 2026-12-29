@@ -2912,5 +2912,48 @@ test("Diamond wallet & ledger: client writes denied, owner reads work, cross-use
   );
 });
 
+test("Six Updates: app_settings/task_categories is admin-write/user-read and campaigns can only be deleted by Admin", async () => {
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("campaigns").doc("camp_del_1").set({
+      title: "Winter Bonus Campaign",
+      description: "Limited time",
+      active: true,
+      updatedAt: pastDate(2000),
+    });
+  });
+
+  const alice = testEnv.authenticatedContext(ALICE_UID, {
+    email: "alice@example.com",
+    email_verified: true,
+  }).firestore();
+  const admin = testEnv.authenticatedContext(ADMIN_UID, {
+    email: ADMIN_EMAIL,
+    email_verified: true,
+  }).firestore();
+
+  await assertFails(
+    alice.collection("app_settings").doc("task_categories").set({
+      settingKey: "task_categories",
+      payloadJson: '{"categories":[]}',
+      updatedBy: ALICE_UID,
+      updatedAt: pastDate(1000),
+    })
+  );
+  await assertSucceeds(
+    admin.collection("app_settings").doc("task_categories").set({
+      settingKey: "task_categories",
+      payloadJson: '{"categories":[]}',
+      updatedBy: ADMIN_UID,
+      updatedAt: pastDate(1000),
+    })
+  );
+  await assertSucceeds(alice.collection("app_settings").doc("task_categories").get());
+
+  await assertFails(alice.collection("campaigns").doc("camp_del_1").delete());
+  await assertSucceeds(admin.collection("campaigns").doc("camp_del_1").delete());
+});
+
+
 
 

@@ -26,6 +26,7 @@ import com.example.data.model.CmsConfigPayload
 import com.example.data.model.DiamondConfigPayload
 import com.example.data.model.DiamondLedgerEntry
 import com.example.data.model.DiamondWallet
+import com.example.data.remote.AdminReviewSubmissionRequest
 import com.example.data.remote.BackendClientProvider
 import com.example.data.remote.CloseTaskRequest
 import com.example.data.remote.DeleteChampionRequest
@@ -50,6 +51,7 @@ import com.example.data.model.SpinSegment
 import com.example.data.model.SubmissionStatus
 import com.example.data.model.SupportRequest
 import com.example.data.model.SupportStatus
+import com.example.data.model.TaskCategoriesConfigPayload
 import com.example.data.model.TaskSubmission
 import com.example.data.model.TaskVerificationMode
 import com.example.data.model.TransactionSource
@@ -713,59 +715,40 @@ class AdminRepository(
         submission: TaskSubmission,
         approve: Boolean,
         reviewNote: String
-    ): Result<Unit> {
-        val (adminUid, adminEmail) = try { requireAdminActor() } catch (e: Exception) { return Result.failure(e) }
-        val subRef = db.collection("task_submissions").document(submission.id)
-        val notifTitle = if (approve) "Task Approved — Claim Available" else "Task Update"
-        val notifBody = if (approve) {
-            "Your task submission was approved. Open Tasks to watch a rewarded ad and claim your points."
-        } else {
-            "Your task submission was not approved. Open Tasks for details."
-        }
-        val notifCat = if (approve) "TASK_CLAIM_AVAILABLE" else "TASK_REJECTED"
-
+    ): Result<String> {
+        try { requireAdminActor() } catch (e: Exception) { return Result.failure(e) }
+        val api = BackendClientProvider.createOrNull(auth)
+            ?: return Result.failure(IllegalStateException("Reward verification backend is not configured."))
         return try {
-            db.runTransaction { tx ->
-                val subSnap = tx.get(subRef)
-                if (!subSnap.exists()) {
-                    throw IllegalStateException("Submission not found.")
-                }
-                if (subSnap.getString("status") != SubmissionStatus.PENDING.name) {
-                    throw IllegalStateException("Submission already reviewed.")
-                }
-
-                // Approval strictly separates review from reward crediting.
-                // Points are credited ONLY when the user watches a verified rewarded ad and claims.
-                val newStatus = if (approve) SubmissionStatus.APPROVED.name else SubmissionStatus.REJECTED.name
-                val subUpdate = mutableMapOf<String, Any>(
-                    "status" to newStatus,
-                    "reviewedBy" to adminUid,
-                    "updatedAt" to FieldValue.serverTimestamp()
+            val resp = api.reviewTaskSubmission(
+                AdminReviewSubmissionRequest(
+                    submissionId = submission.id,
+                    approve = approve,
+                    reviewNote = reviewNote.trim().take(400)
                 )
-                if (reviewNote.isNotBlank()) subUpdate["reviewNote"] = reviewNote.trim().take(300)
-                tx.update(subRef, subUpdate)
-
-                tx.appendUserNotification(submission.userId, notifTitle, notifBody, notifCat, "tasks")
-                tx.appendAuditLog(
-                    adminUid,
-                    adminEmail,
-                    if (approve) "TASK_APPROVE_AWAITING_CLAIM" else "TASK_REJECT",
-                    "TASK_SUBMISSION",
-                    submission.id,
-                    reviewNote.ifBlank { if (approve) "Approved (awaiting user ad claim)" else "Rejected" }
-                )
-            }.await()
-
-            AnalyticsManager.logTaskEvent(
-                eventName = if (approve) AnalyticsManager.EVENT_TASK_APPROVED else AnalyticsManager.EVENT_TASK_REJECTED,
-                verificationMode = submission.verificationMode,
-                result = if (approve) "approved_awaiting_claim" else "rejected"
             )
-            dispatchAdminPush(submission.userId, notifTitle, notifBody, notifCat, "tasks")
-            Result.success(Unit)
-        } catch (e: CancellationException) { throw e } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, subRef.path)
-            Result.failure(e)
+            val body = resp.body()
+            if (resp.isSuccessful && body?.success == true) {
+                AnalyticsManager.logTaskEvent(
+                    eventName = if (approve) AnalyticsManager.EVENT_TASK_APPROVED else AnalyticsManager.EVENT_TASK_REJECTED,
+                    verificationMode = submission.verificationMode,
+                    result = if (approve) {
+                        if (body.alreadyCredited) "already_credited" else "approved_auto_credited"
+                    } else "rejected"
+                )
+                val defaultMsg = if (approve) {
+                    if (body.alreadyCredited) "Already approved & credited."
+                    else "Approved & +${body.rewardBcp} BCP credited automatically."
+                } else "Submission rejected."
+                Result.success(body.message.ifBlank { defaultMsg })
+            } else {
+                val fallback = body?.message?.takeIf { it.isNotBlank() } ?: "Review failed."
+                Result.failure(IllegalStateException(BackendClientProvider.parseErrorMessage(resp, fallback)))
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(IllegalStateException(e.localizedMessage ?: "Network error reviewing submission.", e))
         }
     }
 
@@ -2040,6 +2023,27 @@ class AdminRepository(
             "diamond_config",
             json.encodeToString(normalized),
             "Updated Diamond config (enabled=${normalized.enabled}, taskFee=${normalized.taskCreationFeeDiamonds}, convEnabled=${normalized.conversionEnabled}, rate=${normalized.conversionRateDiamondsPerBcp})"
+        )
+    }
+
+    fun observeTaskCategoriesConfig(): Flow<TaskCategoriesConfigPayload> =
+        db.collection("app_settings").document("task_categories").snapshots().map { snap ->
+            val setting = snap.toObject(AppSetting::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            if (setting != null && setting.payloadJson.isNotBlank()) {
+                try {
+                    json.decodeFromString<TaskCategoriesConfigPayload>(setting.payloadJson).normalized()
+                } catch (_: Exception) {
+                    TaskCategoriesConfigPayload().normalized()
+                }
+            } else TaskCategoriesConfigPayload().normalized()
+        }
+
+    suspend fun saveTaskCategoriesConfig(payload: TaskCategoriesConfigPayload): Result<Unit> {
+        val normalized = payload.normalized()
+        return saveSetting(
+            "task_categories",
+            json.encodeToString(normalized),
+            "Updated ${normalized.categories.size} task category reward & proof configurations"
         )
     }
 

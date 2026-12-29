@@ -16,6 +16,7 @@ import retrofit2.converter.moshi.MoshiConverterFactory
 import retrofit2.http.Body
 import retrofit2.http.GET
 import retrofit2.http.POST
+import retrofit2.http.Query
 import java.util.concurrent.TimeUnit
 
 @JsonClass(generateAdapter = true)
@@ -158,6 +159,59 @@ data class AdminTaskActionResponse(
     val taskId: String = "",
     val action: String = "",
     val refundedDiamonds: Long = 0L,
+    val message: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class AdminReviewSubmissionRequest(
+    val submissionId: String,
+    val approve: Boolean,
+    val reviewNote: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class AdminReviewSubmissionResponse(
+    val success: Boolean = false,
+    val alreadyCredited: Boolean = false,
+    val submissionId: String = "",
+    val status: String = "",
+    val rewardBcp: Long = 0L,
+    val newBalance: Long = 0L,
+    val claimTransactionId: String = "",
+    val message: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class YouTubeViewTaskClaimRequest(
+    val taskId: String,
+    val watchedSeconds: Int,
+    val adNetwork: String,
+    val verifiedAdClaimId: String,
+    val ssvTransactionId: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class LeaderboardEntryDto(
+    val rank: Int = 0,
+    val userId: String = "",
+    val displayName: String = "BCP Player",
+    val photoUrl: String = "",
+    val score: Long = 0L,
+    val metricLabel: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class LeaderboardResponse(
+    val success: Boolean = false,
+    val type: String = "HIGH_BCP",
+    val utcDateKey: String = "",
+    val serverTimeMillis: Long = 0L,
+    val entries: List<LeaderboardEntryDto> = emptyList(),
+    val currentUserEntry: LeaderboardEntryDto? = null,
+    val totalCount: Int = 0,
+    val page: Int = 1,
+    val limit: Int = 20,
+    val hasMore: Boolean = false,
     val message: String = ""
 )
 
@@ -441,8 +495,18 @@ interface CloudflareBackendApi {
     @POST("api/tasks/claim")
     suspend fun claimApprovedTaskReward(@Body body: TaskClaimRequest): Response<TaskClaimResponse>
 
+    @POST("api/tasks/youtube-view-claim")
+    suspend fun claimYouTubeViewsTaskReward(@Body body: YouTubeViewTaskClaimRequest): Response<TaskClaimResponse>
+
     @POST("api/tasks/create-with-diamond")
     suspend fun createTaskWithDiamond(@Body body: CreateTaskWithDiamondRequest): Response<CreateTaskWithDiamondResponse>
+
+    @GET("api/leaderboards")
+    suspend fun getLeaderboards(
+        @Query("type") type: String,
+        @Query("page") page: Int = 1,
+        @Query("limit") limit: Int = 20
+    ): Response<LeaderboardResponse>
 
     @POST("api/currency/convert-bcp-to-diamond")
     suspend fun convertBcpToDiamond(@Body body: ConvertBcpToDiamondRequest): Response<ConvertBcpToDiamondResponse>
@@ -455,6 +519,9 @@ interface CloudflareBackendApi {
 
     @POST("api/admin/tasks/moderate")
     suspend fun moderateTask(@Body body: ModerateTaskRequest): Response<AdminTaskActionResponse>
+
+    @POST("api/admin/tasks/review-submission")
+    suspend fun reviewTaskSubmission(@Body body: AdminReviewSubmissionRequest): Response<AdminReviewSubmissionResponse>
 
     @POST("api/admin/tasks/close")
     suspend fun closeTask(@Body body: CloseTaskRequest): Response<AdminTaskActionResponse>

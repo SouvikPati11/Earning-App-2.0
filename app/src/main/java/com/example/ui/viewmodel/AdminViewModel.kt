@@ -34,6 +34,7 @@ import com.example.data.model.RemoveAdsSettingsPayload
 import com.example.data.model.RewardConfig
 import com.example.data.model.SupportRequest
 import com.example.data.model.SupportStatus
+import com.example.data.model.TaskCategoriesConfigPayload
 import com.example.data.model.TaskSubmission
 import com.example.data.model.UserProfile
 import com.example.data.model.WalletTransaction
@@ -126,6 +127,10 @@ class AdminViewModel(
     val diamondConfig: StateFlow<DiamondConfigPayload> = repo.observeDiamondConfig()
         .catch { unwrapFirestoreError(it); emit(DiamondConfigPayload()) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), DiamondConfigPayload())
+
+    val taskCategoriesConfig: StateFlow<TaskCategoriesConfigPayload> = repo.observeTaskCategoriesConfig()
+        .catch { unwrapFirestoreError(it); emit(TaskCategoriesConfigPayload().normalized()) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), TaskCategoriesConfigPayload().normalized())
 
     val allTransactions: StateFlow<List<WalletTransaction>> = repo.observeAllTransactions()
         .catch { unwrapFirestoreError(it); emit(emptyList()) }
@@ -345,13 +350,15 @@ class AdminViewModel(
     fun reviewSubmission(sub: TaskSubmission, approve: Boolean, note: String) =
         runLockedAction("sub_${sub.id}") {
             repo.reviewTaskSubmission(sub, approve, note)
-                .onSuccess {
-                    _adminEvents.tryEmit(
-                        if (approve) "Submission approved. User can now claim reward after rewarded ad."
-                        else "Submission rejected."
-                    )
-                }
+                .onSuccess { msg -> _adminEvents.tryEmit(msg) }
                 .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Review failed.") }
+        }
+
+    fun saveTaskCategoriesConfig(payload: TaskCategoriesConfigPayload) =
+        runLockedAction("save_task_categories") {
+            repo.saveTaskCategoriesConfig(payload)
+                .onSuccess { _adminEvents.tryEmit("Task category reward & proof settings saved.") }
+                .onFailure { _adminEvents.tryEmit(it.localizedMessage ?: "Failed to save task categories.") }
         }
 
     fun advanceWithdrawal(req: WithdrawalRequest, status: WithdrawalStatus, ref: String, note: String) =

@@ -22,10 +22,12 @@ import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -90,7 +92,39 @@ fun AdminOpsSection(
         var annTitle by remember { mutableStateOf("") }
         var annBody by remember { mutableStateOf("") }
         var annPriority by remember { mutableStateOf("INFO") }
+        var deleteConfirmCampaign by remember { mutableStateOf<Campaign?>(null) }
+        var editingCampaignId by remember { mutableStateOf<String?>(null) }
         val publishingAnn = "publish_announcement" in inFlightActions
+
+        deleteConfirmCampaign?.let { target ->
+            AlertDialog(
+                onDismissRequest = { deleteConfirmCampaign = null },
+                title = { Text("Delete Campaign?") },
+                text = {
+                    Text("Are you sure you want to permanently delete \"${target.title}\"? It will be immediately removed from the User Home page.")
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            if (editingCampaignId == target.id) editingCampaignId = null
+                            onDeleteCampaign(target.id)
+                            deleteConfirmCampaign = null
+                        },
+                        modifier = Modifier.testTag("confirm_delete_campaign_button")
+                    ) {
+                        Text("Delete", color = CoralDanger)
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = { deleteConfirmCampaign = null },
+                        modifier = Modifier.testTag("cancel_delete_campaign_button")
+                    ) {
+                        Text("Cancel")
+                    }
+                }
+            )
+        }
 
         Arena3dCard(accentColor = MaterialTheme.colorScheme.primary, contentPadding = PaddingValues(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -196,7 +230,6 @@ fun AdminOpsSection(
             }
         }
 
-        var editingCampaignId by remember { mutableStateOf<String?>(null) }
         val editingCampaign = remember(editingCampaignId, campaigns) {
             campaigns.firstOrNull { it.id == editingCampaignId }
         }
@@ -361,10 +394,8 @@ fun AdminOpsSection(
                                     filled = false,
                                     enabled = "cmp_del_${camp.id}" !in inFlightActions,
                                     containerColor = CoralDanger,
-                                    onClick = {
-                                        if (editingCampaignId == camp.id) editingCampaignId = null
-                                        onDeleteCampaign(camp.id)
-                                    }
+                                    onClick = { deleteConfirmCampaign = camp },
+                                    modifier = Modifier.testTag("admin_delete_campaign_button_${camp.id}")
                                 )
                             }
                         }

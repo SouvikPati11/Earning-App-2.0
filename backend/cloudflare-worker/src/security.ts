@@ -1890,9 +1890,198 @@ export function extractYouTubeVideoId(rawUrl: string): string {
   }
 }
 
+export type TaskCategoryProofMode = "SCREENSHOT" | "AUTO_VIEW_60S";
+
+export interface TaskCategoryConfig {
+  key: string;
+  name: string;
+  diamondRewardPerParticipant: number;
+  rewardBcp: number;
+  proofMode: TaskCategoryProofMode;
+  proofRequirementLabel: string;
+  iconKey: string;
+  enabled: boolean;
+  autoViewSeconds: number;
+}
+
+export const DEFAULT_TASK_CATEGORIES: TaskCategoryConfig[] = [
+  {
+    key: "telegram_channel_join",
+    name: "Telegram Channel Join",
+    diamondRewardPerParticipant: 20,
+    rewardBcp: 20,
+    proofMode: "SCREENSHOT",
+    proofRequirementLabel: "Screenshot",
+    iconKey: "telegram",
+    enabled: true,
+    autoViewSeconds: 0,
+  },
+  {
+    key: "telegram_post_reaction",
+    name: "Telegram Post Reaction",
+    diamondRewardPerParticipant: 10,
+    rewardBcp: 10,
+    proofMode: "SCREENSHOT",
+    proofRequirementLabel: "Screenshot",
+    iconKey: "reaction",
+    enabled: true,
+    autoViewSeconds: 0,
+  },
+  {
+    key: "youtube_subscribe",
+    name: "YouTube Subscribe",
+    diamondRewardPerParticipant: 30,
+    rewardBcp: 30,
+    proofMode: "SCREENSHOT",
+    proofRequirementLabel: "Screenshot",
+    iconKey: "youtube_subscribe",
+    enabled: true,
+    autoViewSeconds: 0,
+  },
+  {
+    key: "youtube_like",
+    name: "YouTube Like",
+    diamondRewardPerParticipant: 20,
+    rewardBcp: 20,
+    proofMode: "SCREENSHOT",
+    proofRequirementLabel: "Screenshot",
+    iconKey: "youtube_like",
+    enabled: true,
+    autoViewSeconds: 0,
+  },
+  {
+    key: "youtube_views",
+    name: "YouTube Views",
+    diamondRewardPerParticipant: 20,
+    rewardBcp: 20,
+    proofMode: "AUTO_VIEW_60S",
+    proofRequirementLabel: "Automatic 60-second viewing requirement",
+    iconKey: "youtube_views",
+    enabled: true,
+    autoViewSeconds: 60,
+  },
+  {
+    key: "instagram_followers",
+    name: "Instagram Followers",
+    diamondRewardPerParticipant: 30,
+    rewardBcp: 30,
+    proofMode: "SCREENSHOT",
+    proofRequirementLabel: "Screenshot",
+    iconKey: "instagram_follow",
+    enabled: true,
+    autoViewSeconds: 0,
+  },
+  {
+    key: "instagram_likes",
+    name: "Instagram Likes",
+    diamondRewardPerParticipant: 20,
+    rewardBcp: 20,
+    proofMode: "SCREENSHOT",
+    proofRequirementLabel: "Screenshot",
+    iconKey: "instagram_like",
+    enabled: true,
+    autoViewSeconds: 0,
+  },
+  {
+    key: "instagram_comment",
+    name: "Instagram Comment",
+    diamondRewardPerParticipant: 20,
+    rewardBcp: 20,
+    proofMode: "SCREENSHOT",
+    proofRequirementLabel: "Screenshot",
+    iconKey: "instagram_comment",
+    enabled: true,
+    autoViewSeconds: 0,
+  },
+];
+
+export function normalizeTaskCategories(
+  rawJson: string | undefined | null,
+  fallbackRewardBcp = 20
+): TaskCategoryConfig[] {
+  const safeFallback = Math.max(1, Math.min(500, Math.floor(Number(fallbackRewardBcp) || 20)));
+  let parsedList: Array<Partial<TaskCategoryConfig>> = [];
+  if (rawJson && typeof rawJson === "string" && rawJson.trim()) {
+    try {
+      const obj = JSON.parse(rawJson) as { categories?: Array<Partial<TaskCategoryConfig>> } | Array<Partial<TaskCategoryConfig>>;
+      if (Array.isArray(obj)) {
+        parsedList = obj;
+      } else if (obj && Array.isArray(obj.categories)) {
+        parsedList = obj.categories;
+      }
+    } catch {
+      parsedList = [];
+    }
+  }
+  const byKey = new Map<string, Partial<TaskCategoryConfig>>();
+  for (const item of parsedList) {
+    const k = String(item?.key ?? "").trim().toLowerCase();
+    const n = String(item?.name ?? "").trim().toLowerCase();
+    if (k) byKey.set(k, item);
+    if (n) byKey.set(n, item);
+  }
+  return DEFAULT_TASK_CATEGORIES.map((def) => {
+    const ov = byKey.get(def.key) ?? byKey.get(def.name.toLowerCase());
+    if (!ov) return { ...def };
+    const mode: TaskCategoryProofMode =
+      def.key === "youtube_views" || String(ov.proofMode ?? "").trim().toUpperCase() === "AUTO_VIEW_60S"
+        ? "AUTO_VIEW_60S"
+        : "SCREENSHOT";
+    const autoSec =
+      mode === "AUTO_VIEW_60S"
+        ? Math.max(15, Math.min(600, Math.floor(Number(ov.autoViewSeconds ?? def.autoViewSeconds) || 60)))
+        : 0;
+    const dia = Number.isFinite(Number(ov.diamondRewardPerParticipant))
+      ? Math.max(1, Math.min(10_000, Math.floor(Number(ov.diamondRewardPerParticipant))))
+      : def.diamondRewardPerParticipant;
+    const bcp = Number.isFinite(Number(ov.rewardBcp))
+      ? Math.max(1, Math.min(500, Math.floor(Number(ov.rewardBcp))))
+      : Math.max(1, def.rewardBcp || safeFallback);
+    return {
+      key: def.key,
+      name: def.name,
+      diamondRewardPerParticipant: dia,
+      rewardBcp: bcp,
+      proofMode: mode,
+      proofRequirementLabel:
+        mode === "AUTO_VIEW_60S"
+          ? `Automatic ${autoSec}-second viewing requirement`
+          : "Screenshot",
+      iconKey: def.iconKey,
+      enabled: ov.enabled !== false,
+      autoViewSeconds: autoSec,
+    };
+  });
+}
+
+export function resolveTaskCategoryConfig(
+  categories: TaskCategoryConfig[],
+  rawCategory: string | undefined | null
+): TaskCategoryConfig | null {
+  const needle = String(rawCategory ?? "").trim().toLowerCase();
+  if (!needle) return null;
+  for (const cat of categories) {
+    if (cat.key.toLowerCase() === needle || cat.name.toLowerCase() === needle) {
+      return cat;
+    }
+  }
+  return null;
+}
+
+export function isYouTubeViewsCategory(category: string | undefined | null, proofMode?: string | null): boolean {
+  const mode = String(proofMode ?? "").trim().toUpperCase();
+  if (mode === "AUTO_VIEW_60S") return true;
+  const cat = String(category ?? "").trim().toLowerCase();
+  return cat === "youtube views" || cat === "youtube_views";
+}
+
 export function validateUserTaskCreatePayload(
   input: UserTaskCreateInput | null | undefined,
-  options?: { allowAdminRewardOverride?: boolean; serverRewardBcp?: number }
+  options?: {
+    allowAdminRewardOverride?: boolean;
+    serverRewardBcp?: number;
+    categoryConfigs?: TaskCategoryConfig[];
+  }
 ):
   | {
       ok: true;
@@ -1901,6 +2090,9 @@ export function validateUserTaskCreatePayload(
         description: string;
         instructions: string;
         category: string;
+        categoryKey: string;
+        proofMode: TaskCategoryProofMode;
+        autoViewSeconds: number;
         rewardBcp: number;
         requiredParticipants: number;
         diamondCostPerParticipant: number;
@@ -1930,20 +2122,14 @@ export function validateUserTaskCreatePayload(
   const title = String(input.title ?? "").trim();
   const description = String(input.description ?? "").trim();
   const instructions = String(input.instructions ?? "").trim();
-  const category = String(input.category ?? "Education").trim();
+  const rawCategory = String(input.category ?? "").trim();
+  const category = rawCategory || "Education";
   const externalUrl = String(input.externalUrl ?? "").trim();
-  const authoritativeDefault = Number.isFinite(Number(options?.serverRewardBcp))
-    ? Math.max(1, Math.min(500, Math.floor(Number(options?.serverRewardBcp))))
-    : 20;
-  const rewardBcp = allowAdminRewardOverride && hasClientRewardBcp
-    ? Math.floor(Number(input.rewardBcp))
-    : authoritativeDefault;
   const rawParticipants = input.requiredParticipants;
   const requiredParticipants = rawParticipants === undefined ? 1 : Math.floor(Number(rawParticipants));
   const rawCostPer = input.diamondCostPerParticipant;
-  const diamondCostPerParticipant = rawCostPer === undefined ? 0 : Math.floor(Number(rawCostPer));
-  const isYoutubeTask =
-    Boolean(input.isYoutubeTask) || category.toLowerCase().includes("youtube");
+  const hasClientCostPer =
+    rawCostPer !== undefined && rawCostPer !== null && String(rawCostPer).trim() !== "";
 
   if (title.length < 2 || title.length > 120) {
     return { ok: false, status: 400, message: "Task title must be between 2 and 120 characters." };
@@ -1954,17 +2140,11 @@ export function validateUserTaskCreatePayload(
   if (instructions.length < 2 || instructions.length > 1500) {
     return { ok: false, status: 400, message: "Task instructions must be between 2 and 1500 characters." };
   }
-  if (category.length < 2 || category.length > 40) {
-    return { ok: false, status: 400, message: "Task category must be between 2 and 40 characters." };
-  }
-  if (!Number.isFinite(rewardBcp) || rewardBcp < 1 || rewardBcp > 500) {
-    return { ok: false, status: 400, message: "Task BCP reward must be between 1 and 500." };
+  if (category.length < 2 || category.length > 60) {
+    return { ok: false, status: 400, message: "Task category must be between 2 and 60 characters." };
   }
   if (!Number.isFinite(Number(requiredParticipants)) || requiredParticipants < 1 || requiredParticipants > 1000) {
     return { ok: false, status: 400, message: "Required participants must be between 1 and 1,000." };
-  }
-  if (!Number.isFinite(Number(diamondCostPerParticipant)) || diamondCostPerParticipant < 0 || diamondCostPerParticipant > 10_000) {
-    return { ok: false, status: 400, message: "Diamond reward/cost per participant must be between 0 and 10,000." };
   }
   if (externalUrl && (!/^https?:\/\/\S+$/i.test(externalUrl) || externalUrl.length > 500)) {
     return { ok: false, status: 400, message: "External URL must start with http:// or https://." };
@@ -1972,6 +2152,93 @@ export function validateUserTaskCreatePayload(
 
   const compliance = validateCompliantTaskContent({ title, description, instructions });
   if (!compliance.ok) return compliance;
+
+  // When Admin category configurations are supplied, strictly enforce reward & proof mode server-side.
+  if (Array.isArray(options?.categoryConfigs) && options.categoryConfigs.length > 0) {
+    const catConfig = resolveTaskCategoryConfig(options.categoryConfigs, rawCategory);
+    if (!catConfig) {
+      return {
+        ok: false,
+        status: 400,
+        message: "Please select a valid Admin-configured task category.",
+      };
+    }
+    if (!catConfig.enabled) {
+      return {
+        ok: false,
+        status: 403,
+        message: `Task category "${catConfig.name}" is currently disabled by Admin.`,
+      };
+    }
+    if (hasClientCostPer) {
+      const clientCost = Math.floor(Number(rawCostPer));
+      if (!Number.isFinite(Number(rawCostPer)) || clientCost !== catConfig.diamondRewardPerParticipant) {
+        return {
+          ok: false,
+          status: 403,
+          message: `Diamond reward for "${catConfig.name}" is fixed at ${catConfig.diamondRewardPerParticipant} Diamonds by Admin.`,
+        };
+      }
+    }
+    const rewardBcp = allowAdminRewardOverride && hasClientRewardBcp
+      ? Math.floor(Number(input.rewardBcp))
+      : Math.max(1, Math.min(500, Math.floor(catConfig.rewardBcp || Number(options?.serverRewardBcp ?? 20))));
+    if (!Number.isFinite(rewardBcp) || rewardBcp < 1 || rewardBcp > 500) {
+      return { ok: false, status: 400, message: "Task BCP reward must be between 1 and 500." };
+    }
+    const isAutoView = catConfig.proofMode === "AUTO_VIEW_60S";
+    let youtubeVideoId = "";
+    if (isAutoView) {
+      youtubeVideoId = extractYouTubeVideoId(externalUrl);
+      if (!youtubeVideoId) {
+        return {
+          ok: false,
+          status: 400,
+          message: "YouTube Views tasks require a valid YouTube video URL (youtube.com/watch?v=... or youtu.be/...).",
+        };
+      }
+    }
+    return {
+      ok: true,
+      task: {
+        title,
+        description,
+        instructions,
+        category: catConfig.name,
+        categoryKey: catConfig.key,
+        proofMode: catConfig.proofMode,
+        autoViewSeconds: isAutoView ? Math.max(15, Math.min(600, catConfig.autoViewSeconds || 60)) : 0,
+        rewardBcp,
+        requiredParticipants,
+        diamondCostPerParticipant: catConfig.diamondRewardPerParticipant,
+        externalUrl,
+        isYoutubeTask: isAutoView,
+        youtubeVideoId,
+        requiresScreenshot: !isAutoView,
+        requiresText: false,
+        requiresReference: false,
+        requiresUrl: false,
+      },
+    };
+  }
+
+  // Legacy path (when categoryConfigs is omitted)
+  const authoritativeDefault = Number.isFinite(Number(options?.serverRewardBcp))
+    ? Math.max(1, Math.min(500, Math.floor(Number(options?.serverRewardBcp))))
+    : 20;
+  const rewardBcp = allowAdminRewardOverride && hasClientRewardBcp
+    ? Math.floor(Number(input.rewardBcp))
+    : authoritativeDefault;
+  const diamondCostPerParticipant = hasClientCostPer ? Math.floor(Number(rawCostPer)) : 0;
+  const isYoutubeTask =
+    Boolean(input.isYoutubeTask) || category.toLowerCase().includes("youtube");
+
+  if (!Number.isFinite(rewardBcp) || rewardBcp < 1 || rewardBcp > 500) {
+    return { ok: false, status: 400, message: "Task BCP reward must be between 1 and 500." };
+  }
+  if (!Number.isFinite(Number(diamondCostPerParticipant)) || diamondCostPerParticipant < 0 || diamondCostPerParticipant > 10_000) {
+    return { ok: false, status: 400, message: "Diamond reward/cost per participant must be between 0 and 10,000." };
+  }
 
   let youtubeVideoId = "";
   if (isYoutubeTask) {
@@ -1992,6 +2259,9 @@ export function validateUserTaskCreatePayload(
       description,
       instructions,
       category: isYoutubeTask ? "YouTube Video" : category,
+      categoryKey: isYoutubeTask ? "youtube_views" : category.toLowerCase().replace(/[^a-z0-9]+/g, "_"),
+      proofMode: isYoutubeTask ? "AUTO_VIEW_60S" : "SCREENSHOT",
+      autoViewSeconds: isYoutubeTask ? 60 : 0,
       rewardBcp,
       requiredParticipants,
       diamondCostPerParticipant,
@@ -2387,5 +2657,259 @@ export function isEligibleVerifiedTaskRewardTx(input: {
   if (mode === "CLIENT_CALLBACK" && input.ssvVerified !== true) return false;
   return true;
 }
+
+// --- Auto-Credit Submission Review, Withdrawal Eligibility & Leaderboards ---
+
+export function evaluateAdminSubmissionReviewTransition(input: {
+  currentStatus: string;
+  approve: boolean;
+}):
+  | { ok: true; alreadyCredited: boolean; legacyReconciliation: boolean; nextStatus: "CLAIMED" | "REJECTED" }
+  | { ok: false; status: number; message: string } {
+  const status = String(input.currentStatus ?? "").trim().toUpperCase();
+  if (!input.approve) {
+    if (status === "CLAIMED") {
+      return { ok: false, status: 409, message: "Submission is already credited and cannot be rejected." };
+    }
+    if (status === "REJECTED") {
+      return { ok: false, status: 409, message: "Submission is already rejected." };
+    }
+    return { ok: true, alreadyCredited: false, legacyReconciliation: false, nextStatus: "REJECTED" };
+  }
+  if (status === "CLAIMED") {
+    return { ok: true, alreadyCredited: true, legacyReconciliation: false, nextStatus: "CLAIMED" };
+  }
+  if (status === "PENDING") {
+    return { ok: true, alreadyCredited: false, legacyReconciliation: false, nextStatus: "CLAIMED" };
+  }
+  if (status === "APPROVED") {
+    // Reconcile/retry legacy APPROVED submissions that were not yet credited.
+    return { ok: true, alreadyCredited: false, legacyReconciliation: true, nextStatus: "CLAIMED" };
+  }
+  return { ok: false, status: 409, message: `Submission in status "${status || "UNKNOWN"}" cannot be approved.` };
+}
+
+/**
+ * Excludes Referral BCP and Fixed BCP earning sources from withdrawal eligibility
+ * and Today High Earning BCP leaderboard (does NOT affect fixed withdrawal amount boxes).
+ */
+export function isExcludedFromWithdrawalEligibilitySource(sourceRaw: string): boolean {
+  const src = String(sourceRaw ?? "").trim().toUpperCase();
+  if (!src) return false;
+  if (src.startsWith("REFERRAL")) return true;
+  if (
+    src.startsWith("FIXED_") ||
+    src === "FIXED" ||
+    src === "FIXED_BCP" ||
+    src === "FIXED_REWARD" ||
+    src === "FIXED_BONUS"
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Canonical rule for eligible verified BCP earning credits counted toward
+ * withdrawal eligibility requirements and the Today High Earning BCP leaderboard.
+ * Includes eligible TASK_REWARD (ADMIN_APPROVED & SSV), QUIZ_REWARD, and other
+ * eligible COMPLETED BCP credit sources; excludes REFERRAL* and FIXED_* sources.
+ */
+export function isEligibleWithdrawalEarningTx(input: {
+  type?: string;
+  source?: string;
+  status?: string;
+  withdrawableEligible?: boolean;
+  currencyBucket?: string;
+  ssvVerified?: boolean;
+  verificationMode?: string;
+}): boolean {
+  if (input.type !== undefined && String(input.type).trim().toUpperCase() !== "CREDIT") return false;
+  if (String(input.status ?? "").trim().toUpperCase() !== "COMPLETED") return false;
+  if (String(input.currencyBucket ?? "BCP").trim().toUpperCase() !== "BCP") return false;
+  if (isExcludedFromWithdrawalEligibilitySource(input.source ?? "")) return false;
+  if (!input.withdrawableEligible) return false;
+  const mode = String(input.verificationMode ?? "").trim().toUpperCase();
+  if (mode === "CLIENT_CALLBACK" && input.ssvVerified !== true) return false;
+  return true;
+}
+
+export type LeaderboardType = "HIGH_BCP" | "MOST_REFER" | "TODAY_EARNING";
+
+export interface PublicLeaderboardUserProfile {
+  userId: string;
+  displayName?: string;
+  photoUrl?: string;
+}
+
+export interface LeaderboardEntry {
+  rank: number;
+  userId: string;
+  displayName: string;
+  photoUrl: string;
+  score: number;
+  metricLabel: string;
+}
+
+export function sanitizePublicPhotoUrl(raw: string | undefined | null): string {
+  const trimmed = String(raw ?? "").trim();
+  if (!trimmed || trimmed.length > 500) return "";
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === "https:" ? parsed.toString() : "";
+  } catch {
+    return "";
+  }
+}
+
+export function sanitizePublicDisplayName(raw: string | undefined | null, fallback = "BCP Player"): string {
+  const trimmed = String(raw ?? "").trim().replace(/\s+/g, " ");
+  if (!trimmed) return fallback;
+  // Never leak raw email addresses or phone numbers in public leaderboards.
+  if (trimmed.includes("@")) {
+    const local = trimmed.split("@")[0]?.trim() ?? "";
+    const safeLocal = local.slice(0, 12).replace(/[^a-zA-Z0-9._-]/g, "");
+    return safeLocal ? `${safeLocal}***` : fallback;
+  }
+  if (/^\+?\d[\d\s\-()]{6,}$/.test(trimmed)) {
+    return fallback;
+  }
+  return trimmed.slice(0, 48);
+}
+
+export function paginateLeaderboardEntries(
+  sorted: Array<{ userId: string; displayName: string; photoUrl: string; score: number; metricLabel: string }>,
+  pageRaw: number,
+  limitRaw: number,
+  currentUserId: string
+): {
+  entries: LeaderboardEntry[];
+  currentUserEntry: LeaderboardEntry | null;
+  totalCount: number;
+  page: number;
+  limit: number;
+  hasMore: boolean;
+} {
+  const page = Number.isFinite(pageRaw) ? Math.max(1, Math.floor(pageRaw)) : 1;
+  const limit = Number.isFinite(limitRaw) ? Math.max(1, Math.min(50, Math.floor(limitRaw))) : 20;
+  const ranked: LeaderboardEntry[] = sorted.map((item, idx) => ({
+    rank: idx + 1,
+    userId: item.userId,
+    displayName: item.displayName,
+    photoUrl: item.photoUrl,
+    score: item.score,
+    metricLabel: item.metricLabel,
+  }));
+  const start = (page - 1) * limit;
+  const entries = ranked.slice(start, start + limit);
+  const currentUserEntry = ranked.find((e) => e.userId === currentUserId) ?? null;
+  return {
+    entries,
+    currentUserEntry,
+    totalCount: ranked.length,
+    page,
+    limit,
+    hasMore: start + limit < ranked.length,
+  };
+}
+
+export function buildHighBcpLeaderboard(
+  wallets: Array<{ userId: string; totalBalance: number }>,
+  profiles: Map<string, PublicLeaderboardUserProfile>
+): Array<{ userId: string; displayName: string; photoUrl: string; score: number; metricLabel: string }> {
+  const sorted = wallets
+    .map((w) => ({
+      userId: String(w.userId ?? "").trim(),
+      score: Math.max(0, Math.floor(Number(w.totalBalance ?? 0))),
+    }))
+    .filter((w) => w.userId && w.score > 0)
+    .sort((a, b) => (b.score !== a.score ? b.score - a.score : a.userId.localeCompare(b.userId)));
+
+  return sorted.map((w) => {
+    const p = profiles.get(w.userId);
+    return {
+      userId: w.userId,
+      displayName: sanitizePublicDisplayName(p?.displayName),
+      photoUrl: sanitizePublicPhotoUrl(p?.photoUrl),
+      score: w.score,
+      metricLabel: `${w.score} BCP`,
+    };
+  });
+}
+
+export function buildMostReferLeaderboard(
+  referrals: Array<{ referrerUserId: string; referredUserId: string; status: string }>,
+  profiles: Map<string, PublicLeaderboardUserProfile>
+): Array<{ userId: string; displayName: string; photoUrl: string; score: number; metricLabel: string }> {
+  const counts = new Map<string, number>();
+  for (const r of referrals) {
+    const referrer = String(r.referrerUserId ?? "").trim();
+    const referred = String(r.referredUserId ?? "").trim();
+    const status = String(r.status ?? "").trim().toUpperCase();
+    if (!referrer || !referred || referrer === referred) continue;
+    if (status !== "CREDITED") continue;
+    counts.set(referrer, (counts.get(referrer) ?? 0) + 1);
+  }
+  const sorted = Array.from(counts.entries())
+    .map(([userId, score]) => ({ userId, score }))
+    .filter((x) => x.score > 0)
+    .sort((a, b) => (b.score !== a.score ? b.score - a.score : a.userId.localeCompare(b.userId)));
+
+  return sorted.map((x) => {
+    const p = profiles.get(x.userId);
+    return {
+      userId: x.userId,
+      displayName: sanitizePublicDisplayName(p?.displayName),
+      photoUrl: sanitizePublicPhotoUrl(p?.photoUrl),
+      score: x.score,
+      metricLabel: `${x.score} Referrals`,
+    };
+  });
+}
+
+export function buildTodayEarningLeaderboard(
+  txs: Array<{
+    userId: string;
+    type?: string;
+    source?: string;
+    status?: string;
+    withdrawableEligible?: boolean;
+    currencyBucket?: string;
+    ssvVerified?: boolean;
+    verificationMode?: string;
+    amount: number;
+    createdAtMs: number;
+  }>,
+  startOfUtcDayMs: number,
+  nowMs: number,
+  profiles: Map<string, PublicLeaderboardUserProfile>
+): Array<{ userId: string; displayName: string; photoUrl: string; score: number; metricLabel: string }> {
+  const sums = new Map<string, number>();
+  for (const tx of txs) {
+    const uid = String(tx.userId ?? "").trim();
+    if (!uid) continue;
+    if (!tx.createdAtMs || tx.createdAtMs < startOfUtcDayMs || tx.createdAtMs > nowMs + 60_000) continue;
+    if (!isEligibleWithdrawalEarningTx(tx)) continue;
+    const amt = Math.max(0, Math.floor(Number(tx.amount ?? 0)));
+    if (amt <= 0) continue;
+    sums.set(uid, (sums.get(uid) ?? 0) + amt);
+  }
+  const sorted = Array.from(sums.entries())
+    .map(([userId, score]) => ({ userId, score }))
+    .filter((x) => x.score > 0)
+    .sort((a, b) => (b.score !== a.score ? b.score - a.score : a.userId.localeCompare(b.userId)));
+
+  return sorted.map((x) => {
+    const p = profiles.get(x.userId);
+    return {
+      userId: x.userId,
+      displayName: sanitizePublicDisplayName(p?.displayName),
+      photoUrl: sanitizePublicPhotoUrl(p?.photoUrl),
+      score: x.score,
+      metricLabel: `${x.score} BCP`,
+    };
+  });
+}
+
 
 

@@ -11,6 +11,7 @@ import com.example.data.model.AppSetting
 import com.example.data.model.Campaign
 import com.example.data.model.DailyCheckinRecord
 import com.example.data.model.EarningTask
+import com.example.data.model.LeaderboardType
 import com.example.data.model.MiniGameRule
 import com.example.data.model.HtmlGameConfig
 import com.example.data.model.MiniGamesConfigPayload
@@ -22,6 +23,7 @@ import com.example.data.model.ScratchSession
 import com.example.data.model.SpinSegment
 import com.example.data.model.SpinSession
 import com.example.data.model.SubmissionStatus
+import com.example.data.model.TaskCategoriesConfigPayload
 import com.example.data.model.TaskSubmission
 import com.example.data.model.TaskVerificationMode
 import com.example.data.model.TransactionSource
@@ -37,6 +39,9 @@ import com.example.data.remote.CreateTaskWithDiamondPayload
 import com.example.data.remote.CreateTaskWithDiamondRequest
 import com.example.data.remote.CreateTaskWithDiamondResponse
 import com.example.data.remote.IdempotentActionRequest
+import com.example.data.remote.LeaderboardResponse
+import com.example.data.remote.TaskClaimResponse
+import com.example.data.remote.YouTubeViewTaskClaimRequest
 import com.example.domain.AdCooldownPolicy
 import com.example.domain.AdGatePolicy
 import com.example.domain.MiniGamePolicy
@@ -1108,6 +1113,87 @@ class EarningRepository(
             throw e
         } catch (e: Exception) {
             Result.failure(IllegalStateException("Network error claiming Champion bonus.", e))
+        }
+    }
+
+    fun observeTaskCategoriesConfig(): Flow<TaskCategoriesConfigPayload> =
+        db.collection("app_settings").document("task_categories").snapshots().map { snap ->
+            val setting = snap.toObject(AppSetting::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            if (setting != null && setting.payloadJson.isNotBlank()) {
+                try {
+                    json.decodeFromString<TaskCategoriesConfigPayload>(setting.payloadJson).normalized()
+                } catch (_: Exception) {
+                    TaskCategoriesConfigPayload().normalized()
+                }
+            } else TaskCategoriesConfigPayload().normalized()
+        }
+
+    suspend fun claimYouTubeViewsTaskReward(
+        taskId: String,
+        watchedSeconds: Int,
+        adNetwork: AdNetworkType,
+        verifiedAdClaimId: String,
+        ssvTransactionId: String = ""
+    ): Result<TaskClaimResponse> {
+        val backendApi = BackendClientProvider.createOrNull(auth)
+            ?: return Result.failure(IllegalStateException("Reward verification backend is not configured."))
+        return try {
+            val resp = backendApi.claimYouTubeViewsTaskReward(
+                YouTubeViewTaskClaimRequest(
+                    taskId = taskId,
+                    watchedSeconds = watchedSeconds,
+                    adNetwork = adNetwork.name,
+                    verifiedAdClaimId = verifiedAdClaimId,
+                    ssvTransactionId = ssvTransactionId
+                )
+            )
+            val body = resp.body()
+            if (resp.isSuccessful && body?.success == true) {
+                Result.success(body)
+            } else if (body?.pending == true || body?.code == "SSV_PENDING_OR_MISSING" || resp.code() == 202) {
+                Result.failure(
+                    AdRewardVerificationPendingException(
+                        adNetwork = adNetwork.name,
+                        pendingId = body?.pendingId.orEmpty(),
+                        message = body?.message?.takeIf { it.isNotBlank() }
+                            ?: "Waiting for ${adNetwork.name} server verification."
+                    )
+                )
+            } else {
+                val msg = extractServerErrorMessage(resp.errorBody()?.string(), body?.message ?: "YouTube Views reward claim failed.")
+                Result.failure(IllegalStateException(msg))
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(IllegalStateException("Network error claiming YouTube Views reward.", e))
+        }
+    }
+
+    suspend fun fetchLeaderboard(
+        type: LeaderboardType,
+        page: Int = 1,
+        limit: Int = 20
+    ): Result<LeaderboardResponse> {
+        val backendApi = BackendClientProvider.createOrNull(auth)
+            ?: return Result.failure(IllegalStateException("Leaderboard service is not configured."))
+        return try {
+            val resp = backendApi.getLeaderboards(
+                type = type.apiKey,
+                page = page.coerceAtLeast(1),
+                limit = limit.coerceIn(1, 50)
+            )
+            val body = resp.body()
+            if (resp.isSuccessful && body?.success == true) {
+                Result.success(body)
+            } else {
+                val msg = extractServerErrorMessage(resp.errorBody()?.string(), body?.message ?: "Unable to load leaderboard.")
+                Result.failure(IllegalStateException(msg))
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(IllegalStateException("Network error loading leaderboard.", e))
         }
     }
 

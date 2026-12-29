@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.CardGiftcard
 import androidx.compose.material.icons.filled.Casino
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.OndemandVideo
 import androidx.compose.material.icons.filled.PlayArrow
@@ -158,6 +159,7 @@ fun HomeScreen(
     onNavigateWithdraw: () -> Unit,
     onNavigateLudo: () -> Unit,
     onNavigateQuiz: () -> Unit = {},
+    onNavigateLeaderboards: () -> Unit = {},
     onNavigateWallet: () -> Unit,
     onNavigateNotifications: () -> Unit,
     onOpenCustomPage: (String) -> Unit = {},
@@ -613,6 +615,53 @@ fun HomeScreen(
                         .fillMaxWidth()
                         .testTag("home_quiz_button")
                 )
+            }
+        }
+
+        // Leaderboards Entry Point Card
+        item {
+            Arena3dCard(
+                cornerRadius = 22.dp,
+                elevation = 5.dp,
+                accentColor = GoldDeepLight,
+                contentPadding = PaddingValues(16.dp),
+                onClick = onNavigateLeaderboards,
+                modifier = Modifier.testTag("home_leaderboards_button")
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Arena3dIconBadge(
+                        icon = Icons.Filled.EmojiEvents,
+                        accent = GoldDeepLight,
+                        contentDescription = "Leaderboards",
+                        size = 46.dp,
+                        iconSize = 23.dp
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Leaderboards",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "High BCP • Most Refer • Today Earning",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    StatusPill(
+                        text = "TOP 3",
+                        containerColor = GoldAccent.copy(alpha = 0.2f),
+                        contentColor = GoldDeepLight
+                    )
+                }
             }
         }
 

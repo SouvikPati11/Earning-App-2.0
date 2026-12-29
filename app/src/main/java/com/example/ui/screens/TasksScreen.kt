@@ -30,12 +30,16 @@ import androidx.compose.material.icons.filled.Assignment
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -58,10 +62,12 @@ import com.example.data.model.DiamondConfigPayload
 import com.example.data.model.DiamondWallet
 import com.example.data.model.EarningTask
 import com.example.data.model.SubmissionStatus
+import com.example.data.model.TaskCategoriesConfigPayload
 import com.example.data.model.TaskLifecycleStatus
 import com.example.data.model.TaskSubmission
 import com.example.data.model.TaskVerificationMode
 import com.example.domain.TaskFilterLogic
+import com.example.ui.components.TaskCategoryVisuals
 import com.example.ui.components.Arena3dCard
 import com.example.ui.components.Arena3dCompactButton
 import com.example.ui.components.Arena3dDialog
@@ -85,6 +91,7 @@ import com.example.ui.theme.EmeraldPrimary
 import com.example.ui.theme.EmeraldSkirt
 import com.example.ui.theme.GoldAccent
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
@@ -152,6 +159,7 @@ fun TasksScreen(
     submissions: List<TaskSubmission>,
     diamondWallet: DiamondWallet = DiamondWallet(),
     diamondConfig: DiamondConfigPayload = DiamondConfigPayload(),
+    taskCategoriesConfig: TaskCategoriesConfigPayload = TaskCategoriesConfigPayload().normalized(),
     availableBcp: Long = 0L,
     champions: List<ChampionProgressItem> = emptyList(),
     championsLoading: Boolean = false,
@@ -159,10 +167,8 @@ fun TasksScreen(
     tasksEnabled: Boolean = true,
     inFlightActions: Set<String> = emptySet(),
     claimingSubmissionId: String? = null,
-    pendingTaskClaims: Map<String, com.example.ui.viewmodel.MainViewModel.PendingTaskClaim> = emptyMap(),
     onSubmitTask: (EarningTask, String, String, String, () -> Unit) -> Unit,
-    onClaimApprovedTask: (TaskSubmission, () -> Unit) -> Unit = { _, _ -> },
-    onRetryPendingTaskClaim: (TaskSubmission, com.example.ui.viewmodel.MainViewModel.PendingTaskClaim, () -> Unit) -> Unit = { _, _, _ -> },
+    onClaimYouTubeViewsTask: (task: EarningTask, watchedSeconds: Int, onDone: () -> Unit) -> Unit = { _, _, _ -> },
     onConvertBcpToDiamond: (Long, (Result<String>) -> Unit) -> Unit = { _, _ -> },
     onRefreshChampions: () -> Unit = {},
     onClaimChampion: (String) -> Unit = {},
@@ -200,7 +206,9 @@ fun TasksScreen(
         }
     }
     val youtubeTasks = remember(availableTasks) {
-        availableTasks.filter { it.isYoutubeTask || it.category.equals("YouTube Video", ignoreCase = true) }
+        availableTasks.filter {
+            it.isYouTubeViewsTask() || it.isYoutubeTask || it.category.contains("YouTube", ignoreCase = true)
+        }
     }
 
     val pendingSubmissions = remember(submissions) {
@@ -312,11 +320,15 @@ fun TasksScreen(
                         val lifecycleStatus = TaskFilterLogic.classifyTaskStatus(task.id, submissions)
                         val wasRejected = lifecycleStatus == TaskLifecycleStatus.REJECTED
                         val isAuto = task.verificationModeEnum() == TaskVerificationMode.AUTOMATIC
-                        val isYoutube = task.isYoutubeTask || task.category.equals("YouTube Video", ignoreCase = true)
+                        val isYtViews = task.isYouTubeViewsTask()
+                        val isYoutube = isYtViews || task.isYoutubeTask || task.category.contains("YouTube", ignoreCase = true)
+                        val categoryVisual = TaskCategoryVisuals.forCategory(task.categoryKey.ifBlank { task.category })
+                        val resolvedCategory = taskCategoriesConfig.resolve(task.categoryKey.ifBlank { task.category })
+                        val diamondDisplay = if (task.diamondCostPerParticipant > 0L) task.diamondCostPerParticipant else resolvedCategory?.diamondRewardPerParticipant ?: 0L
                         Arena3dCard(
                             cornerRadius = 20.dp,
                             elevation = 5.dp,
-                            accentColor = MaterialTheme.colorScheme.primary,
+                            accentColor = categoryVisual.tint,
                             contentPadding = PaddingValues(16.dp),
                             enabled = tasksEnabled,
                             onClick = { activeTask = task },
@@ -336,12 +348,13 @@ fun TasksScreen(
                                     )
                                     StatusPill(
                                         text = when {
+                                            isYtViews -> "${task.resolvedAutoViewSeconds()}s VIEW"
                                             isYoutube -> "YOUTUBE"
                                             isAuto -> "INSTANT"
-                                            else -> "REVIEW"
+                                            else -> "SCREENSHOT"
                                         },
-                                        containerColor = if (isAuto) EmeraldPrimary.copy(alpha = 0.14f) else MaterialTheme.colorScheme.tertiaryContainer,
-                                        contentColor = if (isAuto) EmeraldPrimary else MaterialTheme.colorScheme.onTertiaryContainer
+                                        containerColor = if (isAuto || isYtViews) EmeraldPrimary.copy(alpha = 0.14f) else MaterialTheme.colorScheme.tertiaryContainer,
+                                        contentColor = if (isAuto || isYtViews) EmeraldPrimary else MaterialTheme.colorScheme.onTertiaryContainer
                                     )
                                     if (task.paidWithDiamonds && task.requiredParticipants > 0L) {
                                         StatusPill(
@@ -367,14 +380,24 @@ fun TasksScreen(
                             Spacer(Modifier.height(10.dp))
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Arena3dIconBadge(
-                                    icon = Icons.Filled.Assignment,
-                                    accent = MaterialTheme.colorScheme.primary,
+                                    icon = categoryVisual.icon,
+                                    accent = categoryVisual.tint,
+                                    contentDescription = task.category.ifBlank { "Task" },
                                     size = 42.dp,
                                     iconSize = 20.dp
                                 )
                                 Spacer(Modifier.width(12.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(task.title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                                    if (task.category.isNotBlank()) {
+                                        val diamondText = if (diamondDisplay > 0L) " • 💎 $diamondDisplay" else ""
+                                        Text(
+                                            text = "${task.category}$diamondText",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = categoryVisual.tint,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
                                     Spacer(Modifier.height(2.dp))
                                     Text(
                                         text = task.description,
@@ -430,7 +453,7 @@ fun TasksScreen(
                         EmptyStateCard(
                             title = "No ${selectedFilter.label} Submissions",
                             message = if (selectedFilter == TaskFilter.APPROVED) {
-                                "Approved tasks ready to claim via rewarded ad appear here."
+                                "Approved tasks awaiting automatic BCP credit appear here."
                             } else {
                                 "Track your task review updates here."
                             }
@@ -439,32 +462,9 @@ fun TasksScreen(
                 } else {
                     items(filteredSubmissions, key = { it.id }) { sub ->
                         val matchingTask = allTasks.firstOrNull { it.id == sub.taskId }
-                        val pendingClaim = pendingTaskClaims[sub.id]
-                        val isClaiming = claimingSubmissionId == sub.id || "task_claim_${sub.id}" in inFlightActions
                         SubmissionCard(
                             sub = sub,
                             completedBanner = sub.status == SubmissionStatus.CLAIMED.name,
-                            isClaiming = isClaiming,
-                            pendingClaimMessage = pendingClaim?.message,
-                            onRetryPendingClaim = if (sub.status == SubmissionStatus.APPROVED.name && pendingClaim != null) {
-                                {
-                                    onRetryPendingTaskClaim(sub, pendingClaim) {
-                                        selectedFilter = TaskFilter.COMPLETED
-                                    }
-                                }
-                            } else null,
-                            onClaimReward = if (sub.status == SubmissionStatus.APPROVED.name) {
-                                {
-                                    com.example.core.AnalyticsManager.logTaskEvent(
-                                        eventName = com.example.core.AnalyticsManager.EVENT_TASK_CLAIM_STARTED,
-                                        verificationMode = sub.verificationMode,
-                                        result = sub.status.lowercase()
-                                    )
-                                    onClaimApprovedTask(sub) {
-                                        selectedFilter = TaskFilter.COMPLETED
-                                    }
-                                }
-                            } else null,
                             onRetryRejected = if (sub.status == SubmissionStatus.REJECTED.name && matchingTask != null && TaskFilterLogic.canSubmitTask(matchingTask, submissions).isSuccess && tasksEnabled) {
                                 { activeTask = matchingTask }
                             } else null
@@ -477,11 +477,26 @@ fun TasksScreen(
 
     activeTask?.let { task ->
         val isAuto = task.verificationModeEnum() == TaskVerificationMode.AUTOMATIC
+        val isYtViews = task.isYouTubeViewsTask()
+        val requiredViewSeconds = task.resolvedAutoViewSeconds()
+        val resolvedYtId = task.resolvedYouTubeVideoId()
+        val categoryVisual = TaskCategoryVisuals.forCategory(task.categoryKey.ifBlank { task.category })
         var answer by remember(task.id) { mutableStateOf("") }
         var screenshotDataUri by remember(task.id) { mutableStateOf("") }
         var isEncodingImage by remember(task.id) { mutableStateOf(false) }
         var imageError by remember(task.id) { mutableStateOf<String?>(null) }
-        val isSubmitting = "task_${task.id}" in inFlightActions
+        var watchedSeconds by remember(task.id) { mutableIntStateOf(0) }
+        var timerStarted by remember(task.id) { mutableStateOf(isYtViews && resolvedYtId.isNotBlank()) }
+        val isSubmitting = "task_${task.id}" in inFlightActions || "ytv_claim_${task.id}" in inFlightActions || claimingSubmissionId == task.id
+
+        LaunchedEffect(task.id, isYtViews, timerStarted) {
+            if (isYtViews && timerStarted) {
+                while (watchedSeconds < requiredViewSeconds) {
+                    delay(1000L)
+                    watchedSeconds += 1
+                }
+            }
+        }
 
         val photoPickerLauncher = rememberLauncherForActivityResult(
             contract = ActivityResultContracts.PickVisualMedia()
@@ -503,8 +518,9 @@ fun TasksScreen(
             }
         }
 
-        val inputValidation = remember(task, answer, screenshotDataUri) {
-            TaskFilterLogic.validateSubmissionInputs(task, answer, screenshotDataUri)
+        val inputValidation = remember(task, answer, screenshotDataUri, isYtViews) {
+            if (isYtViews) Result.success(Unit)
+            else TaskFilterLogic.validateSubmissionInputs(task, answer, screenshotDataUri)
         }
         val previewBitmap = remember(screenshotDataUri) {
             decodeProofImageBitmap(screenshotDataUri)
@@ -512,9 +528,15 @@ fun TasksScreen(
 
         Arena3dDialog(
             title = task.title,
-            subtitle = "+${task.rewardBcp} BCP • ${if (isAuto) "Automatic Verification" else "Manual Verification"}",
-            icon = Icons.Filled.Assignment,
-            accentColor = if (isAuto) EmeraldPrimary else MaterialTheme.colorScheme.primary,
+            subtitle = "+${task.rewardBcp} BCP • ${
+                when {
+                    isYtViews -> "Auto ${requiredViewSeconds}s View + Rewarded Ad"
+                    isAuto -> "Automatic Verification"
+                    else -> "Manual Admin Approval (Auto-Credit)"
+                }
+            }",
+            icon = categoryVisual.icon,
+            accentColor = if (isAuto || isYtViews) EmeraldPrimary else categoryVisual.tint,
             onDismissRequest = { if (!isSubmitting && !isEncodingImage) activeTask = null },
             dismissContent = {
                 Arena3dSecondaryButton(
@@ -526,25 +548,34 @@ fun TasksScreen(
             confirmContent = {
                 Tactile3dButton(
                     text = when {
-                        isSubmitting -> "Submitting..."
+                        isSubmitting -> if (isYtViews) "Verifying..." else "Submitting..."
+                        isYtViews && watchedSeconds < requiredViewSeconds -> "Watch ${requiredViewSeconds - watchedSeconds}s More"
+                        isYtViews -> "Watch Rewarded Ad (+${task.rewardBcp} BCP)"
                         isAuto -> "Complete (+${task.rewardBcp} BCP)"
                         else -> "Submit Proof"
                     },
                     onClick = {
-                        val finalAnswer = if (isAuto) "Completed" else answer.trim()
-                        onSubmitTask(task, finalAnswer, "", screenshotDataUri) {
-                            activeTask = null
-                            selectedFilter = if (isAuto) TaskFilter.COMPLETED else TaskFilter.PENDING
+                        if (isYtViews) {
+                            onClaimYouTubeViewsTask(task, watchedSeconds) {
+                                activeTask = null
+                                selectedFilter = TaskFilter.COMPLETED
+                            }
+                        } else {
+                            val finalAnswer = if (isAuto) "Completed" else answer.trim()
+                            onSubmitTask(task, finalAnswer, "", screenshotDataUri) {
+                                activeTask = null
+                                selectedFilter = if (isAuto) TaskFilter.COMPLETED else TaskFilter.PENDING
+                            }
                         }
                     },
-                    enabled = !isSubmitting && !isEncodingImage && inputValidation.isSuccess,
+                    enabled = !isSubmitting && !isEncodingImage && if (isYtViews) watchedSeconds >= requiredViewSeconds else inputValidation.isSuccess,
                     isLoading = isSubmitting,
-                    containerColor = if (isAuto) EmeraldPrimary else MaterialTheme.colorScheme.primary,
-                    skirtColor = if (isAuto) EmeraldSkirt else BrandBlueSkirt,
+                    containerColor = if (isAuto || isYtViews) EmeraldPrimary else MaterialTheme.colorScheme.primary,
+                    skirtColor = if (isAuto || isYtViews) EmeraldSkirt else BrandBlueSkirt,
                     height = 44.dp,
                     modifier = Modifier
                         .widthIn(min = 160.dp)
-                        .testTag("submit_task_confirm_button")
+                        .testTag(if (isYtViews) "youtube_view_claim_button" else "submit_task_confirm_button")
                 )
             }
         ) {
@@ -573,18 +604,20 @@ fun TasksScreen(
                         color = MaterialTheme.colorScheme.onPrimaryContainer
                     )
                     Text(
-                        text = if (isAuto) {
-                            "Credits +${task.rewardBcp} BCP automatically once completed."
-                        } else {
-                            "Reward: +${task.rewardBcp} BCP (${if (task.withdrawableEligible) "withdrawable-eligible" else "non-withdrawable bonus"}). Credits only after Admin approval and a server-verified rewarded ad."
+                        text = when {
+                            isYtViews ->
+                                "Watch for ${requiredViewSeconds} seconds to unlock a server-verified Rewarded Ad for +${task.rewardBcp} BCP. The in-app timer only unlocks the ad and does not guarantee external YouTube view counts."
+                            isAuto ->
+                                "Credits +${task.rewardBcp} BCP automatically once completed."
+                            else ->
+                                "Reward: +${task.rewardBcp} BCP (${if (task.withdrawableEligible) "withdrawable-eligible" else "non-withdrawable bonus"}). Credits automatically upon Admin approval — no additional claim button or ad required."
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onPrimaryContainer
                     )
                 }
             }
-            val resolvedYtId = task.resolvedYouTubeVideoId()
-            if ((task.isYoutubeTask || task.category.equals("YouTube Video", ignoreCase = true)) && resolvedYtId.isNotBlank()) {
+            if ((isYtViews || task.isYoutubeTask || task.category.contains("YouTube", ignoreCase = true)) && resolvedYtId.isNotBlank()) {
                 YouTubeTaskPlayerCard(
                     videoId = resolvedYtId,
                     title = task.title
@@ -594,6 +627,7 @@ fun TasksScreen(
                     text = "Open Task Link",
                     icon = Icons.AutoMirrored.Filled.OpenInNew,
                     onClick = {
+                        if (isYtViews) timerStarted = true
                         try { uriHandler.openUri(task.externalUrl) } catch (_: Exception) { }
                     },
                     modifier = Modifier
@@ -602,7 +636,58 @@ fun TasksScreen(
                 )
             }
 
-            if (!isAuto) {
+            if (isYtViews) {
+                val progress = (watchedSeconds.toFloat() / requiredViewSeconds.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth().testTag("youtube_view_timer_card")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Timer,
+                                    contentDescription = "Viewing timer",
+                                    tint = if (watchedSeconds >= requiredViewSeconds) EmeraldPrimary else MaterialTheme.colorScheme.primary
+                                )
+                                Text(
+                                    text = if (watchedSeconds >= requiredViewSeconds) {
+                                        "Viewing requirement met"
+                                    } else if (timerStarted) {
+                                        "Viewing in progress..."
+                                    } else {
+                                        "Open video to start timer"
+                                    },
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                            Text(
+                                text = "${watchedSeconds.coerceAtMost(requiredViewSeconds)}s / ${requiredViewSeconds}s",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = if (watchedSeconds >= requiredViewSeconds) EmeraldPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        LinearProgressIndicator(
+                            progress = { progress },
+                            color = if (watchedSeconds >= requiredViewSeconds) EmeraldPrimary else MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(999.dp))
+                        )
+                    }
+                }
+            } else if (!isAuto) {
                 if (task.requiresScreenshot) {
                     Arena3dSecondaryButton(
                         text = when {
@@ -665,6 +750,7 @@ fun TasksScreen(
         CreateTaskWithDiamondDialog(
             diamondWallet = diamondWallet,
             diamondConfig = diamondConfig,
+            taskCategoriesConfig = taskCategoriesConfig,
             isSubmitting = "create_task_diamond" in inFlightActions,
             onDismiss = { showCreateTaskDialog = false },
             onSubmit = { key, title, desc, instr, cat, participants, costPer, url, isYt, reqShot, reqText, reqRef, reqUrl ->
@@ -699,10 +785,6 @@ fun TasksScreen(
 private fun SubmissionCard(
     sub: TaskSubmission,
     completedBanner: Boolean,
-    isClaiming: Boolean = false,
-    pendingClaimMessage: String? = null,
-    onRetryPendingClaim: (() -> Unit)? = null,
-    onClaimReward: (() -> Unit)? = null,
     onRetryRejected: (() -> Unit)? = null
 ) {
     val (bg, fg) = when (sub.status) {
@@ -749,7 +831,7 @@ private fun SubmissionCard(
                 }
             } else if (sub.status == SubmissionStatus.APPROVED.name) {
                 Text(
-                    text = "Approved! Claim with a server-verified Rewarded Ad to unlock +${sub.rewardBcp} BCP Points. Stays ready if ad is unavailable.",
+                    text = "Approved — automatic BCP credit is processing (+${sub.rewardBcp} BCP). No claim button or ad required.",
                     style = MaterialTheme.typography.bodySmall,
                     color = EmeraldPrimary,
                     fontWeight = FontWeight.Medium
@@ -805,49 +887,6 @@ private fun SubmissionCard(
                         )
                     }
                 }
-            }
-            if (!pendingClaimMessage.isNullOrBlank()) {
-                Surface(
-                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.fillMaxWidth().testTag("pending_claim_banner_${sub.id}")
-                ) {
-                    Text(
-                        text = pendingClaimMessage,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer,
-                        modifier = Modifier.padding(10.dp)
-                    )
-                }
-            }
-            if (onRetryPendingClaim != null) {
-                Arena3dSecondaryButton(
-                    text = if (isClaiming) "Checking Verification..." else "Verify Reward Again (No Ad Rewatch)",
-                    onClick = onRetryPendingClaim,
-                    enabled = !isClaiming,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("retry_pending_claim_${sub.id}")
-                )
-            }
-            if (onClaimReward != null) {
-                Tactile3dButton(
-                    text = when {
-                        isClaiming -> "Verifying..."
-                        onRetryPendingClaim != null -> "Watch New Ad (+${sub.rewardBcp} BCP)"
-                        else -> "Claim Reward (+${sub.rewardBcp} BCP)"
-                    },
-                    onClick = onClaimReward,
-                    enabled = !isClaiming,
-                    isLoading = isClaiming,
-                    containerColor = EmeraldPrimary,
-                    skirtColor = EmeraldSkirt,
-                    height = 48.dp,
-                    cornerRadius = 12.dp,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("claim_task_reward_${sub.id}")
-                )
             }
             Row(
                 modifier = Modifier.fillMaxWidth(),

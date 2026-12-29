@@ -77,6 +77,19 @@ import {
   filterActiveChampionsForUser,
   evaluateTaskEligibilityForClaim,
   isEligibleVerifiedTaskRewardTx,
+  DEFAULT_TASK_CATEGORIES,
+  normalizeTaskCategories,
+  resolveTaskCategoryConfig,
+  isYouTubeViewsCategory,
+  evaluateAdminSubmissionReviewTransition,
+  isExcludedFromWithdrawalEligibilitySource,
+  isEligibleWithdrawalEarningTx,
+  sanitizePublicPhotoUrl,
+  sanitizePublicDisplayName,
+  paginateLeaderboardEntries,
+  buildHighBcpLeaderboard,
+  buildMostReferLeaderboard,
+  buildTodayEarningLeaderboard,
 } from "../src/security.ts";
 
 async function generateEcdsaKeyPairAndDerSig(message) {
@@ -2194,4 +2207,319 @@ test("Regression: task claim eligibility accepts approved Admin-created tasks (e
   });
   assert.equal(pendingUserTask.ok, false);
 });
+
+test("Six Updates: Admin submission review transitions support atomic auto-credit, legacy reconciliation, and idempotency", () => {
+  // PENDING -> CLAIMED (normal auto-credit approval)
+  const approvePending = evaluateAdminSubmissionReviewTransition({
+    currentStatus: "PENDING",
+    approve: true,
+  });
+  assert.deepEqual(approvePending, {
+    ok: true,
+    alreadyCredited: false,
+    legacyReconciliation: false,
+    nextStatus: "CLAIMED",
+  });
+
+  // Legacy APPROVED -> CLAIMED (reconcile/retry without duplicate credit)
+  const reconcileApproved = evaluateAdminSubmissionReviewTransition({
+    currentStatus: "APPROVED",
+    approve: true,
+  });
+  assert.deepEqual(reconcileApproved, {
+    ok: true,
+    alreadyCredited: false,
+    legacyReconciliation: true,
+    nextStatus: "CLAIMED",
+  });
+
+  // Already CLAIMED -> idempotent no-op
+  const alreadyClaimed = evaluateAdminSubmissionReviewTransition({
+    currentStatus: "CLAIMED",
+    approve: true,
+  });
+  assert.deepEqual(alreadyClaimed, {
+    ok: true,
+    alreadyCredited: true,
+    legacyReconciliation: false,
+    nextStatus: "CLAIMED",
+  });
+
+  // Rejecting CLAIMED is blocked (409)
+  const rejectClaimed = evaluateAdminSubmissionReviewTransition({
+    currentStatus: "CLAIMED",
+    approve: false,
+  });
+  assert.equal(rejectClaimed.ok, false);
+  if (!rejectClaimed.ok) assert.equal(rejectClaimed.status, 409);
+
+  // Rejecting PENDING -> REJECTED
+  const rejectPending = evaluateAdminSubmissionReviewTransition({
+    currentStatus: "PENDING",
+    approve: false,
+  });
+  assert.deepEqual(rejectPending, {
+    ok: true,
+    alreadyCredited: false,
+    legacyReconciliation: false,
+    nextStatus: "REJECTED",
+  });
+});
+
+test("Six Updates: 8 exact task categories and server-enforced Diamond reward & proof mode validation", () => {
+  assert.equal(DEFAULT_TASK_CATEGORIES.length, 8);
+  const byName = new Map(DEFAULT_TASK_CATEGORIES.map((c) => [c.name, c]));
+  assert.equal(byName.get("Telegram Channel Join")?.diamondRewardPerParticipant, 20);
+  assert.equal(byName.get("Telegram Channel Join")?.proofMode, "SCREENSHOT");
+  assert.equal(byName.get("Telegram Post Reaction")?.diamondRewardPerParticipant, 10);
+  assert.equal(byName.get("YouTube Subscribe")?.diamondRewardPerParticipant, 30);
+  assert.equal(byName.get("YouTube Like")?.diamondRewardPerParticipant, 20);
+  assert.equal(byName.get("YouTube Views")?.diamondRewardPerParticipant, 20);
+  assert.equal(byName.get("YouTube Views")?.proofMode, "AUTO_VIEW_60S");
+  assert.equal(byName.get("YouTube Views")?.autoViewSeconds, 60);
+  assert.equal(byName.get("Instagram Followers")?.diamondRewardPerParticipant, 30);
+  assert.equal(byName.get("Instagram Likes")?.diamondRewardPerParticipant, 20);
+  assert.equal(byName.get("Instagram Comment")?.diamondRewardPerParticipant, 20);
+
+  assert.equal(isYouTubeViewsCategory("YouTube Views"), true);
+  assert.equal(isYouTubeViewsCategory("YouTube Subscribe"), false);
+  assert.equal(isYouTubeViewsCategory("Telegram Channel Join", "AUTO_VIEW_60S"), true);
+
+  // Admin overrides normalize safely and disable works
+  const normalized = normalizeTaskCategories(
+    JSON.stringify({
+      categories: [
+        { key: "telegram_post_reaction", diamondRewardPerParticipant: 15, enabled: false },
+      ],
+    })
+  );
+  const reaction = resolveTaskCategoryConfig(normalized, "Telegram Post Reaction");
+  assert.equal(reaction?.diamondRewardPerParticipant, 15);
+  assert.equal(reaction?.enabled, false);
+
+  // Disabled category rejected with 403
+  const disabledRes = validateUserTaskCreatePayload(
+    {
+      title: "Community Update Post",
+      description: "Read our official announcement post",
+      instructions: "Visit the link and submit a confirmation screenshot",
+      category: "Telegram Post Reaction",
+      requiredParticipants: 10,
+      diamondCostPerParticipant: 15,
+      externalUrl: "https://t.me/bcp_official",
+    },
+    { categoryConfigs: normalized }
+  );
+  assert.equal(disabledRes.ok, false);
+  if (!disabledRes.ok) assert.equal(disabledRes.status, 403);
+
+  // Client attempting to override fixed Diamond reward rejected with 403
+  const spoofDiamond = validateUserTaskCreatePayload(
+    {
+      title: "Community Channel Invite",
+      description: "Join our official community updates channel",
+      instructions: "Open the link and attach a screenshot",
+      category: "Telegram Channel Join",
+      requiredParticipants: 10,
+      diamondCostPerParticipant: 1,
+      externalUrl: "https://t.me/bcp_official",
+    },
+    { categoryConfigs: DEFAULT_TASK_CATEGORIES }
+  );
+  assert.equal(spoofDiamond.ok, false);
+  if (!spoofDiamond.ok) assert.equal(spoofDiamond.status, 403);
+
+  // Compliant screenshot category derives proof flags strictly from server config
+  const validScreenshot = validateUserTaskCreatePayload(
+    {
+      title: "Official Channel Announcement",
+      description: "Check out our latest study update",
+      instructions: "Open the link and upload your screenshot proof",
+      category: "Telegram Channel Join",
+      requiredParticipants: 5,
+      externalUrl: "https://t.me/bcp_official",
+      requiresScreenshot: false,
+      requiresText: true,
+    },
+    { categoryConfigs: DEFAULT_TASK_CATEGORIES }
+  );
+  assert.equal(validScreenshot.ok, true);
+  if (validScreenshot.ok) {
+    assert.equal(validScreenshot.task.diamondCostPerParticipant, 20);
+    assert.equal(validScreenshot.task.proofMode, "SCREENSHOT");
+    assert.equal(validScreenshot.task.requiresScreenshot, true);
+    assert.equal(validScreenshot.task.requiresText, false);
+    assert.equal(validScreenshot.task.isYoutubeTask, false);
+  }
+
+  // YouTube Views enforces valid YouTube video URL and sets AUTO_VIEW_60S
+  const badYtUrl = validateUserTaskCreatePayload(
+    {
+      title: "Watch Study Session Video",
+      description: "Watch our short educational clip",
+      instructions: "Stay on the video for the required duration",
+      category: "YouTube Views",
+      requiredParticipants: 5,
+      externalUrl: "https://example.com/not-youtube",
+    },
+    { categoryConfigs: DEFAULT_TASK_CATEGORIES }
+  );
+  assert.equal(badYtUrl.ok, false);
+
+  const validYt = validateUserTaskCreatePayload(
+    {
+      title: "Watch Study Session Video",
+      description: "Watch our short educational clip",
+      instructions: "Stay on the video for the required duration",
+      category: "YouTube Views",
+      requiredParticipants: 5,
+      externalUrl: "https://youtu.be/dQw4w9WgXcQ",
+    },
+    { categoryConfigs: DEFAULT_TASK_CATEGORIES }
+  );
+  assert.equal(validYt.ok, true);
+  if (validYt.ok) {
+    assert.equal(validYt.task.proofMode, "AUTO_VIEW_60S");
+    assert.equal(validYt.task.autoViewSeconds, 60);
+    assert.equal(validYt.task.requiresScreenshot, false);
+    assert.equal(validYt.task.isYoutubeTask, true);
+    assert.equal(validYt.task.youtubeVideoId, "dQw4w9WgXcQ");
+  }
+});
+
+test("Six Updates: withdrawal eligibility excludes Referral BCP & Fixed BCP while including eligible Task & Quiz BCP", () => {
+  assert.equal(isExcludedFromWithdrawalEligibilitySource("REFERRAL_BONUS"), true);
+  assert.equal(isExcludedFromWithdrawalEligibilitySource("REFERRAL"), true);
+  assert.equal(isExcludedFromWithdrawalEligibilitySource("FIXED_BCP"), true);
+  assert.equal(isExcludedFromWithdrawalEligibilitySource("FIXED_BONUS"), true);
+  assert.equal(isExcludedFromWithdrawalEligibilitySource("TASK_REWARD"), false);
+  assert.equal(isExcludedFromWithdrawalEligibilitySource("QUIZ_REWARD"), false);
+
+  assert.equal(
+    isEligibleWithdrawalEarningTx({
+      type: "CREDIT",
+      source: "TASK_REWARD",
+      status: "COMPLETED",
+      withdrawableEligible: true,
+      verificationMode: "ADMIN_APPROVED",
+    }),
+    true
+  );
+  assert.equal(
+    isEligibleWithdrawalEarningTx({
+      type: "CREDIT",
+      source: "QUIZ_REWARD",
+      status: "COMPLETED",
+      withdrawableEligible: true,
+    }),
+    true
+  );
+  assert.equal(
+    isEligibleWithdrawalEarningTx({
+      type: "CREDIT",
+      source: "TASK_REWARD",
+      status: "COMPLETED",
+      withdrawableEligible: true,
+      verificationMode: "CLIENT_CALLBACK",
+      ssvVerified: false,
+    }),
+    false
+  );
+  assert.equal(
+    isEligibleWithdrawalEarningTx({
+      type: "CREDIT",
+      source: "REFERRAL_BONUS",
+      status: "COMPLETED",
+      withdrawableEligible: true,
+    }),
+    false
+  );
+  assert.equal(
+    isEligibleWithdrawalEarningTx({
+      type: "CREDIT",
+      source: "FIXED_REWARD",
+      status: "COMPLETED",
+      withdrawableEligible: true,
+    }),
+    false
+  );
+  assert.equal(
+    isEligibleWithdrawalEarningTx({
+      type: "DEBIT",
+      source: "TASK_REWARD",
+      status: "COMPLETED",
+      withdrawableEligible: true,
+    }),
+    false
+  );
+});
+
+test("Six Updates: leaderboards rank accurately, exclude invalid data, paginate, and sanitize PII", () => {
+  assert.equal(sanitizePublicDisplayName("alice.secret@gmail.com"), "alice.secret***");
+  assert.equal(sanitizePublicDisplayName("+91 9876543210"), "BCP Player");
+  assert.equal(sanitizePublicPhotoUrl("http://insecure.example/a.png"), "");
+  assert.equal(sanitizePublicPhotoUrl("https://cdn.example/a.png"), "https://cdn.example/a.png");
+
+  const profiles = new Map([
+    ["u1", { userId: "u1", displayName: "alice@example.com", photoUrl: "https://cdn.example/u1.png" }],
+    ["u2", { userId: "u2", displayName: "Bob", photoUrl: "javascript:alert(1)" }],
+    ["u3", { userId: "u3", displayName: "Cara", photoUrl: "" }],
+  ]);
+
+  const highBcp = buildHighBcpLeaderboard(
+    [
+      { userId: "u1", totalBalance: 300 },
+      { userId: "u2", totalBalance: 500 },
+      { userId: "u3", totalBalance: 0 },
+    ],
+    profiles
+  );
+  assert.equal(highBcp.length, 2);
+  assert.equal(highBcp[0].userId, "u2");
+  assert.equal(highBcp[0].photoUrl, "");
+  assert.equal(highBcp[1].displayName, "alice***");
+
+  const mostRefer = buildMostReferLeaderboard(
+    [
+      { referrerUserId: "u1", referredUserId: "u2", status: "CREDITED" },
+      { referrerUserId: "u1", referredUserId: "u1", status: "CREDITED" }, // self-referral excluded
+      { referrerUserId: "u1", referredUserId: "u3", status: "PENDING" }, // pending excluded
+      { referrerUserId: "u2", referredUserId: "u3", status: "CREDITED" },
+      { referrerUserId: "u2", referredUserId: "u4", status: "CREDITED" },
+    ],
+    profiles
+  );
+  assert.equal(mostRefer.length, 2);
+  assert.equal(mostRefer[0].userId, "u2");
+  assert.equal(mostRefer[0].score, 2);
+  assert.equal(mostRefer[1].userId, "u1");
+  assert.equal(mostRefer[1].score, 1);
+
+  const dayStart = Date.parse("2026-12-28T00:00:00Z");
+  const nowMs = Date.parse("2026-12-28T12:00:00Z");
+  const today = buildTodayEarningLeaderboard(
+    [
+      { userId: "u1", type: "CREDIT", source: "TASK_REWARD", status: "COMPLETED", withdrawableEligible: true, amount: 40, createdAtMs: dayStart + 1000 },
+      { userId: "u1", type: "CREDIT", source: "QUIZ_REWARD", status: "COMPLETED", withdrawableEligible: true, amount: 20, createdAtMs: dayStart + 2000 },
+      { userId: "u1", type: "CREDIT", source: "REFERRAL_BONUS", status: "COMPLETED", withdrawableEligible: true, amount: 500, createdAtMs: dayStart + 3000 },
+      { userId: "u1", type: "CREDIT", source: "FIXED_BCP", status: "COMPLETED", withdrawableEligible: true, amount: 900, createdAtMs: dayStart + 4000 },
+      { userId: "u2", type: "CREDIT", source: "TASK_REWARD", status: "COMPLETED", withdrawableEligible: true, amount: 100, createdAtMs: dayStart - 5000 }, // yesterday
+      { userId: "u3", type: "CREDIT", source: "TASK_REWARD", status: "COMPLETED", withdrawableEligible: true, amount: 50, createdAtMs: dayStart + 5000 },
+    ],
+    dayStart,
+    nowMs,
+    profiles
+  );
+  assert.equal(today.length, 2);
+  assert.equal(today[0].userId, "u1");
+  assert.equal(today[0].score, 60);
+  assert.equal(today[1].userId, "u3");
+  assert.equal(today[1].score, 50);
+
+  const page1 = paginateLeaderboardEntries(highBcp, 1, 1, "u1");
+  assert.equal(page1.entries.length, 1);
+  assert.equal(page1.hasMore, true);
+  assert.equal(page1.currentUserEntry?.rank, 2);
+});
+
 
