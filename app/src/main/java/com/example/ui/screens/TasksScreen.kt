@@ -37,6 +37,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -44,6 +45,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -168,7 +172,7 @@ fun TasksScreen(
     inFlightActions: Set<String> = emptySet(),
     claimingSubmissionId: String? = null,
     onSubmitTask: (EarningTask, String, String, String, () -> Unit) -> Unit,
-    onClaimYouTubeViewsTask: (task: EarningTask, watchedSeconds: Int, onDone: () -> Unit) -> Unit = { _, _, _ -> },
+    onClaimYouTubeViewsTask: (task: EarningTask, watchedSeconds: Int, onResult: (Result<Long>) -> Unit) -> Unit = { _, _, _ -> },
     onConvertBcpToDiamond: (Long, (Result<String>) -> Unit) -> Unit = { _, _ -> },
     onRefreshChampions: () -> Unit = {},
     onClaimChampion: (String) -> Unit = {},
@@ -486,15 +490,75 @@ fun TasksScreen(
         var isEncodingImage by remember(task.id) { mutableStateOf(false) }
         var imageError by remember(task.id) { mutableStateOf<String?>(null) }
         var watchedSeconds by remember(task.id) { mutableIntStateOf(0) }
-        var timerStarted by remember(task.id) { mutableStateOf(isYtViews && resolvedYtId.isNotBlank()) }
-        val isSubmitting = "task_${task.id}" in inFlightActions || "ytv_claim_${task.id}" in inFlightActions || claimingSubmissionId == task.id
-
-        LaunchedEffect(task.id, isYtViews, timerStarted) {
-            if (isYtViews && timerStarted) {
-                while (watchedSeconds < requiredViewSeconds) {
-                    delay(1000L)
-                    watchedSeconds += 1
+        var playerReady by remember(task.id) { mutableStateOf(false) }
+        var isForeground by remember(task.id) { mutableStateOf(true) }
+        var autoAdTriggered by remember(task.id) { mutableStateOf(false) }
+        var ytAdStatusText by remember(task.id) { mutableStateOf<String?>(null) }
+        var ytAdError by remember(task.id) { mutableStateOf<String?>(null) }
+        var ytCreditedBcp by remember(task.id) { mutableStateOf<Long?>(null) }
+        var ytIsProcessing by remember(task.id) { mutableStateOf(false) }
+        val lifecycleOwner = LocalLifecycleOwner.current
+        DisposableEffect(lifecycleOwner, task.id, isYtViews) {
+            if (!isYtViews) return@DisposableEffect onDispose { }
+            val observer = LifecycleEventObserver { _, event ->
+                when (event) {
+                    Lifecycle.Event.ON_RESUME -> isForeground = true
+                    Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> isForeground = false
+                    else -> Unit
                 }
+            }
+            lifecycleOwner.lifecycle.addObserver(observer)
+            onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+        }
+
+        val isSubmitting = "task_${task.id}" in inFlightActions ||
+            "ytv_claim_${task.id}" in inFlightActions ||
+            claimingSubmissionId == task.id ||
+            ytIsProcessing
+
+        val triggerYouTubeRewardAd: () -> Unit = {
+            if (!ytIsProcessing && ytCreditedBcp == null && watchedSeconds >= requiredViewSeconds) {
+                ytIsProcessing = true
+                ytAdError = null
+                ytAdStatusText = "Starting rewarded ad & verifying with server..."
+                onClaimYouTubeViewsTask(task, watchedSeconds) { res ->
+                    ytIsProcessing = false
+                    res.onSuccess { credited ->
+                        if (credited > 0L) {
+                            ytCreditedBcp = credited
+                            ytAdStatusText = "+$credited BCP credited to your wallet!"
+                            ytAdError = null
+                            activeTask = null
+                            selectedFilter = TaskFilter.COMPLETED
+                        } else {
+                            ytAdStatusText = null
+                            ytAdError = "Server returned 0 BCP. No reward was credited."
+                        }
+                    }.onFailure { err ->
+                        ytAdStatusText = null
+                        ytAdError = err.localizedMessage ?: "Reward verification failed. Tap Retry Ad to try again."
+                    }
+                }
+            }
+        }
+
+        // Strict foreground viewing timer — never counts in background or skips ahead.
+        LaunchedEffect(task.id, isYtViews, playerReady, isForeground, resolvedYtId) {
+            if (isYtViews && playerReady && isForeground && resolvedYtId.isNotBlank()) {
+                while (watchedSeconds < requiredViewSeconds && isForeground && playerReady) {
+                    delay(1000L)
+                    if (isForeground && playerReady) {
+                        watchedSeconds += 1
+                    }
+                }
+            }
+        }
+
+        // Automatically launch the configured rewarded ad as soon as 60s viewing completes.
+        LaunchedEffect(task.id, isYtViews, watchedSeconds, requiredViewSeconds) {
+            if (isYtViews && watchedSeconds >= requiredViewSeconds && !autoAdTriggered && ytCreditedBcp == null) {
+                autoAdTriggered = true
+                triggerYouTubeRewardAd()
             }
         }
 
@@ -530,7 +594,7 @@ fun TasksScreen(
             title = task.title,
             subtitle = "+${task.rewardBcp} BCP • ${
                 when {
-                    isYtViews -> "Auto ${requiredViewSeconds}s View + Rewarded Ad"
+                    isYtViews -> "Auto ${requiredViewSeconds}s View → Auto Rewarded Ad"
                     isAuto -> "Automatic Verification"
                     else -> "Manual Admin Approval (Auto-Credit)"
                 }
@@ -540,43 +604,55 @@ fun TasksScreen(
             onDismissRequest = { if (!isSubmitting && !isEncodingImage) activeTask = null },
             dismissContent = {
                 Arena3dSecondaryButton(
-                    text = "Cancel",
+                    text = if (isYtViews && watchedSeconds < requiredViewSeconds) "Close" else "Cancel",
                     onClick = { activeTask = null },
                     enabled = !isSubmitting && !isEncodingImage
                 )
             },
-            confirmContent = {
-                Tactile3dButton(
-                    text = when {
-                        isSubmitting -> if (isYtViews) "Verifying..." else "Submitting..."
-                        isYtViews && watchedSeconds < requiredViewSeconds -> "Watch ${requiredViewSeconds - watchedSeconds}s More"
-                        isYtViews -> "Watch Rewarded Ad (+${task.rewardBcp} BCP)"
-                        isAuto -> "Complete (+${task.rewardBcp} BCP)"
-                        else -> "Submit Proof"
-                    },
-                    onClick = {
-                        if (isYtViews) {
-                            onClaimYouTubeViewsTask(task, watchedSeconds) {
-                                activeTask = null
-                                selectedFilter = TaskFilter.COMPLETED
-                            }
-                        } else {
+            confirmContent = if (isYtViews) {
+                if (!ytAdError.isNullOrBlank() && watchedSeconds >= requiredViewSeconds && !isSubmitting) {
+                    {
+                        Tactile3dButton(
+                            text = "Retry Ad (+${task.rewardBcp} BCP)",
+                            onClick = triggerYouTubeRewardAd,
+                            enabled = true,
+                            isLoading = false,
+                            containerColor = EmeraldPrimary,
+                            skirtColor = EmeraldSkirt,
+                            height = 44.dp,
+                            modifier = Modifier
+                                .widthIn(min = 160.dp)
+                                .testTag("youtube_view_retry_ad_button")
+                        )
+                    }
+                } else {
+                    null
+                }
+            } else {
+                {
+                    Tactile3dButton(
+                        text = when {
+                            isSubmitting -> "Submitting..."
+                            isAuto -> "Complete (+${task.rewardBcp} BCP)"
+                            else -> "Submit Proof"
+                        },
+                        onClick = {
                             val finalAnswer = if (isAuto) "Completed" else answer.trim()
                             onSubmitTask(task, finalAnswer, "", screenshotDataUri) {
                                 activeTask = null
                                 selectedFilter = if (isAuto) TaskFilter.COMPLETED else TaskFilter.PENDING
                             }
-                        }
-                    },
-                    enabled = !isSubmitting && !isEncodingImage && if (isYtViews) watchedSeconds >= requiredViewSeconds else inputValidation.isSuccess,
-                    isLoading = isSubmitting,
-                    containerColor = if (isAuto || isYtViews) EmeraldPrimary else MaterialTheme.colorScheme.primary,
-                    skirtColor = if (isAuto || isYtViews) EmeraldSkirt else BrandBlueSkirt,
-                    height = 44.dp,
-                    modifier = Modifier
-                        .widthIn(min = 160.dp)
-                        .testTag(if (isYtViews) "youtube_view_claim_button" else "submit_task_confirm_button")
-                )
+                        },
+                        enabled = !isSubmitting && !isEncodingImage && inputValidation.isSuccess,
+                        isLoading = isSubmitting,
+                        containerColor = if (isAuto) EmeraldPrimary else MaterialTheme.colorScheme.primary,
+                        skirtColor = if (isAuto) EmeraldSkirt else BrandBlueSkirt,
+                        height = 44.dp,
+                        modifier = Modifier
+                            .widthIn(min = 160.dp)
+                            .testTag("submit_task_confirm_button")
+                    )
+                }
             }
         ) {
             val detailCopy = task.instructions.ifBlank { task.description }
@@ -606,7 +682,7 @@ fun TasksScreen(
                     Text(
                         text = when {
                             isYtViews ->
-                                "Watch for ${requiredViewSeconds} seconds to unlock a server-verified Rewarded Ad for +${task.rewardBcp} BCP. The in-app timer only unlocks the ad and does not guarantee external YouTube view counts."
+                                "Watch inside BCP Arena for ${requiredViewSeconds} seconds (no screenshot or Admin approval required). When ${requiredViewSeconds}s completes, a server-verified Rewarded Ad launches automatically to credit +${task.rewardBcp} BCP. The timer is an app reward condition and does not guarantee external YouTube view counts."
                             isAuto ->
                                 "Credits +${task.rewardBcp} BCP automatically once completed."
                             else ->
@@ -620,14 +696,18 @@ fun TasksScreen(
             if ((isYtViews || task.isYoutubeTask || task.category.contains("YouTube", ignoreCase = true)) && resolvedYtId.isNotBlank()) {
                 YouTubeTaskPlayerCard(
                     videoId = resolvedYtId,
-                    title = task.title
+                    title = task.title,
+                    autoViewNotice = if (isYtViews) {
+                        "This ${requiredViewSeconds}-second timer is strictly an in-app condition to automatically launch the server-verified Rewarded Ad. It does not guarantee external YouTube public view counts."
+                    } else null,
+                    onPlayerReadyChanged = { ready -> playerReady = ready }
                 )
             } else if (task.externalUrl.isNotBlank()) {
                 Arena3dSecondaryButton(
                     text = "Open Task Link",
                     icon = Icons.AutoMirrored.Filled.OpenInNew,
                     onClick = {
-                        if (isYtViews) timerStarted = true
+                        if (isYtViews) playerReady = true
                         try { uriHandler.openUri(task.externalUrl) } catch (_: Exception) { }
                     },
                     modifier = Modifier
@@ -662,12 +742,12 @@ fun TasksScreen(
                                     tint = if (watchedSeconds >= requiredViewSeconds) EmeraldPrimary else MaterialTheme.colorScheme.primary
                                 )
                                 Text(
-                                    text = if (watchedSeconds >= requiredViewSeconds) {
-                                        "Viewing requirement met"
-                                    } else if (timerStarted) {
-                                        "Viewing in progress..."
-                                    } else {
-                                        "Open video to start timer"
+                                    text = when {
+                                        isSubmitting -> "Verifying rewarded ad..."
+                                        !ytAdError.isNullOrBlank() -> "Ad verification incomplete"
+                                        watchedSeconds >= requiredViewSeconds -> "60s complete — launching ad"
+                                        playerReady && isForeground -> "Viewing in progress..."
+                                        else -> "Waiting for video player..."
                                     },
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.SemiBold
@@ -685,6 +765,20 @@ fun TasksScreen(
                             color = if (watchedSeconds >= requiredViewSeconds) EmeraldPrimary else MaterialTheme.colorScheme.primary,
                             modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(999.dp))
                         )
+                        if (!ytAdStatusText.isNullOrBlank()) {
+                            Text(
+                                text = ytAdStatusText.orEmpty(),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = EmeraldPrimary
+                            )
+                        }
+                        if (!ytAdError.isNullOrBlank()) {
+                            Text(
+                                text = ytAdError.orEmpty(),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = CoralDanger
+                            )
+                        }
                     }
                 }
             } else if (!isAuto) {

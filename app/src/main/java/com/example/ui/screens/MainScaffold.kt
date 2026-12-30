@@ -72,7 +72,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -230,8 +233,12 @@ fun AuthenticatedAppScaffold(
     val isAdmin = mainViewModel.isBootstrapAdminEmail() || (adminRole?.active == true)
     val wallet = (walletState as? UiState.Success)?.data ?: BcpWallet()
     val lifecycleOwner = LocalLifecycleOwner.current
+    val scaffoldScope = rememberCoroutineScope()
     val backInterstitialTracker = remember(currentUserId) {
         com.example.domain.BackInterstitialSessionTracker(android.os.SystemClock.elapsedRealtime())
+    }
+    val actionInterstitialTracker = remember(currentUserId) {
+        com.example.domain.ActionInterstitialSessionTracker()
     }
     DisposableEffect(lifecycleOwner, backInterstitialTracker) {
         val observer = LifecycleEventObserver { _, event ->
@@ -280,6 +287,37 @@ fun AuthenticatedAppScaffold(
                 onClosed = { onProceed() },
                 onShownResult = { shown ->
                     backInterstitialTracker.markAdDisplayCompleted(android.os.SystemClock.elapsedRealtime(), shown)
+                }
+            )
+        }
+    }
+    val runEligibleActionInterstitial: (placementTag: String, onProceed: () -> Unit) -> Unit = { placementTag, onProceed ->
+        val act = context.findActivity()
+        val now = android.os.SystemClock.elapsedRealtime()
+        val decision = actionInterstitialTracker.evaluate(
+            request = com.example.domain.ActionInterstitialRequest(
+                placementTag = placementTag,
+                adsGloballyEnabled = appConfig.adsEnabled && adMobSettings.adsEnabled && adMobSettings.interstitialEnabled,
+                removeAdsUnlocked = userProfile?.removeAdsUnlocked == true,
+                hasInFlightTransactionOrClaim = inFlightActions.isNotEmpty() || isMiniGameActive,
+                nowMs = now
+            )
+        )
+        if (!decision.shouldShow || act == null) {
+            if (decision.reason != "ad_in_flight") {
+                onProceed()
+            }
+        } else {
+            actionInterstitialTracker.markAdDisplayStarted(now)
+            activeAdsManager.showInterstitialIfReady(
+                activity = act,
+                settings = adMobSettings,
+                placementEnabled = appConfig.adsEnabled && adMobSettings.adsEnabled && adMobSettings.interstitialEnabled,
+                placementTag = placementTag,
+                userRemoveAdsUnlocked = userProfile?.removeAdsUnlocked == true,
+                onClosed = { onProceed() },
+                onShownResult = { shown ->
+                    actionInterstitialTracker.markAdDisplayCompleted(android.os.SystemClock.elapsedRealtime(), shown)
                 }
             )
         }
@@ -789,7 +827,11 @@ fun AuthenticatedAppScaffold(
                                         navigateTopLevel(AppRoute.Earn)
                                     },
                                     onNavigateTasks = { navController.navigate(AppRoute.Tasks) },
-                                    onNavigateReferral = { navController.navigate(AppRoute.Referral) },
+                                    onNavigateReferral = {
+                                        runEligibleActionInterstitial("open_referral") {
+                                            navController.navigate(AppRoute.Referral)
+                                        }
+                                    },
                                     onNavigateWithdraw = {
                                         openWalletInWithdrawMode = true
                                         walletWithdrawTrigger++
@@ -797,13 +839,22 @@ fun AuthenticatedAppScaffold(
                                     },
                                     onNavigateLudo = { navigateTopLevel(AppRoute.Ludo) },
                                     onNavigateQuiz = openQuizFromHome,
-                                    onNavigateLeaderboards = { navController.navigate(AppRoute.Leaderboards) },
                                     onNavigateWallet = {
-                                        openWalletInWithdrawMode = false
-                                        navigateTopLevel(AppRoute.Wallet)
+                                        runEligibleActionInterstitial("open_wallet_history") {
+                                            openWalletInWithdrawMode = false
+                                            navigateTopLevel(AppRoute.Wallet)
+                                        }
                                     },
-                                    onNavigateNotifications = { navController.navigate(AppRoute.Notifications) },
-                                    onOpenCustomPage = { pageId -> navController.navigate(AppRoute.CustomCms(pageId)) },
+                                    onNavigateNotifications = {
+                                        runEligibleActionInterstitial("open_notifications") {
+                                            navController.navigate(AppRoute.Notifications)
+                                        }
+                                    },
+                                    onOpenCustomPage = { pageId ->
+                                        runEligibleActionInterstitial("open_custom_cms") {
+                                            navController.navigate(AppRoute.CustomCms(pageId))
+                                        }
+                                    },
                                     onQuickCheckin = {
                                         if (rewardConfigs["daily_checkin"]?.requireRewardedAd == true) {
                                             selectedEarnTab = EarnTab.CHECKIN
@@ -927,13 +978,52 @@ fun AuthenticatedAppScaffold(
                                             onResult = onResult
                                         )
                                     },
-                                    onClaimYouTubeViewsTask = { task, watchedSeconds, onDone ->
+                                    onClaimYouTubeViewsTask = { task, watchedSeconds, onResult ->
                                         val act = context.findActivity()
                                         if (!com.example.data.remote.BackendClientProvider.isConfigured()) {
-                                            mainViewModel.emitMessage(com.example.domain.AdRewardFlowPolicy.BACKEND_NOT_CONFIGURED_MESSAGE)
+                                            val msg = com.example.domain.AdRewardFlowPolicy.BACKEND_NOT_CONFIGURED_MESSAGE
+                                            mainViewModel.emitMessage(msg)
+                                            onResult(Result.failure(IllegalStateException(msg)))
                                         } else if (act == null) {
-                                            mainViewModel.emitMessage("Unable to open ad screen. Please retry.")
+                                            val msg = "Unable to open rewarded ad right now. Please retry."
+                                            mainViewModel.emitMessage(msg)
+                                            onResult(Result.failure(IllegalStateException(msg)))
                                         } else {
+                                            fun attemptYouTubeClaimWithRetry(
+                                                network: com.example.data.model.AdNetworkType,
+                                                claimId: String,
+                                                attempt: Int
+                                            ) {
+                                                mainViewModel.claimYouTubeViewsTaskReward(
+                                                    taskId = task.id,
+                                                    watchedSeconds = watchedSeconds,
+                                                    adNetwork = network,
+                                                    verifiedAdClaimId = claimId,
+                                                    onResult = { res ->
+                                                        res.onSuccess { body ->
+                                                            claimingSubmissionId = null
+                                                            if (body.alreadyClaimed || body.rewardBcp > 0L) {
+                                                                onResult(Result.success(body.rewardBcp.coerceAtLeast(0L)))
+                                                            } else {
+                                                                onResult(Result.failure(IllegalStateException("Reward returned 0 BCP. Please retry.")))
+                                                            }
+                                                        }.onFailure { err ->
+                                                            val nextDelay = if (err is com.example.data.repository.EarningRepository.AdRewardVerificationPendingException) {
+                                                                com.example.domain.AdRewardFlowPolicy.pendingSsvRetryDelayMs(attempt)
+                                                            } else null
+                                                            if (nextDelay != null) {
+                                                                scaffoldScope.launch {
+                                                                    delay(nextDelay)
+                                                                    attemptYouTubeClaimWithRetry(network, claimId, attempt + 1)
+                                                                }
+                                                            } else {
+                                                                claimingSubmissionId = null
+                                                                onResult(Result.failure(err))
+                                                            }
+                                                        }
+                                                    }
+                                                )
+                                            }
                                             claimingSubmissionId = task.id
                                             activeAdsManager.showRewardedAd(
                                                 activity = act,
@@ -946,27 +1036,24 @@ fun AuthenticatedAppScaffold(
                                                 onEarnedReward = { network, _, claimId ->
                                                     if (claimId.isNullOrBlank()) {
                                                         claimingSubmissionId = null
-                                                        mainViewModel.emitMessage("Server verification claim ID missing. Please retry.")
+                                                        val msg = "Server verification claim ID missing. Please retry."
+                                                        mainViewModel.emitMessage(msg)
+                                                        onResult(Result.failure(IllegalStateException(msg)))
                                                     } else {
-                                                        mainViewModel.claimYouTubeViewsTaskReward(
-                                                            taskId = task.id,
-                                                            watchedSeconds = watchedSeconds,
-                                                            adNetwork = network,
-                                                            verifiedAdClaimId = claimId,
-                                                            onResult = { res ->
-                                                                claimingSubmissionId = null
-                                                                if (res.isSuccess) onDone()
-                                                            }
-                                                        )
+                                                        attemptYouTubeClaimWithRetry(network, claimId, 0)
                                                     }
                                                 },
                                                 onDismissedWithoutReward = {
                                                     claimingSubmissionId = null
-                                                    mainViewModel.emitMessage("Watch the full rewarded ad to claim your YouTube Views BCP reward.")
+                                                    val msg = "Watch the full rewarded ad to earn your YouTube Views BCP reward."
+                                                    mainViewModel.emitMessage(msg)
+                                                    onResult(Result.failure(IllegalStateException(msg)))
                                                 },
                                                 onFailedToShow = { msg ->
                                                     claimingSubmissionId = null
-                                                    mainViewModel.emitMessage("$msg You can retry once an ad is available.")
+                                                    val fullMsg = "$msg You can retry once an ad is available."
+                                                    mainViewModel.emitMessage(fullMsg)
+                                                    onResult(Result.failure(IllegalStateException(fullMsg)))
                                                 }
                                             )
                                         }
@@ -1094,18 +1181,6 @@ fun AuthenticatedAppScaffold(
                                 )
                             }
 
-                            composable<AppRoute.Leaderboards> {
-                                BackHandler { navController.popBackStack() }
-                                LeaderboardsScreen(
-                                    leaderboardStates = leaderboardStates,
-                                    currentUserId = currentUserId,
-                                    onLoadLeaderboard = { type, refresh, loadMore ->
-                                        mainViewModel.loadLeaderboard(type, refresh, loadMore)
-                                    },
-                                    onBack = { navController.popBackStack() }
-                                )
-                            }
-
                             composable<AppRoute.LudoMatch> { entry ->
                                 val args = entry.toRoute<AppRoute.LudoMatch>()
                                 BackHandler { navController.popBackStack() }
@@ -1164,15 +1239,40 @@ fun AuthenticatedAppScaffold(
                                     isAdmin = isAdmin,
                                     preferences = prefs,
                                     cmsConfig = cmsConfig,
+                                    currentUserId = currentUserId,
+                                    leaderboardStates = leaderboardStates,
+                                    onLoadLeaderboard = { type, refresh, loadMore ->
+                                        mainViewModel.loadLeaderboard(type, refresh, loadMore)
+                                    },
                                     onUpdateName = { name -> mainViewModel.updateDisplayName(name) },
                                     onSetTheme = { t -> mainViewModel.setThemePreference(t) },
                                     onSetHaptics = { h -> mainViewModel.setHapticsEnabled(h) },
                                     onSetSoundEffects = { s -> mainViewModel.setSoundEffectsEnabled(s) },
-                                    onOpenReferral = { navController.navigate(AppRoute.Referral) },
-                                    onOpenSupport = { navController.navigate(AppRoute.Support) },
-                                    onOpenTerms = { navController.navigate(AppRoute.TermsOfUse) },
-                                    onOpenPrivacy = { navController.navigate(AppRoute.PrivacyPolicy) },
-                                    onOpenCustomPage = { pageId -> navController.navigate(AppRoute.CustomCms(pageId)) },
+                                    onOpenReferral = {
+                                        runEligibleActionInterstitial("open_referral") {
+                                            navController.navigate(AppRoute.Referral)
+                                        }
+                                    },
+                                    onOpenSupport = {
+                                        runEligibleActionInterstitial("open_support") {
+                                            navController.navigate(AppRoute.Support)
+                                        }
+                                    },
+                                    onOpenTerms = {
+                                        runEligibleActionInterstitial("open_terms") {
+                                            navController.navigate(AppRoute.TermsOfUse)
+                                        }
+                                    },
+                                    onOpenPrivacy = {
+                                        runEligibleActionInterstitial("open_privacy") {
+                                            navController.navigate(AppRoute.PrivacyPolicy)
+                                        }
+                                    },
+                                    onOpenCustomPage = { pageId ->
+                                        runEligibleActionInterstitial("open_custom_cms") {
+                                            navController.navigate(AppRoute.CustomCms(pageId))
+                                        }
+                                    },
                                     onOpenAdminPanel = {
                                         if (isAdmin) navController.navigate(AppRoute.Admin)
                                     },

@@ -68,6 +68,8 @@ import com.example.data.model.TaskComplianceHelper
 fun YouTubeTaskPlayerCard(
     videoId: String,
     title: String,
+    autoViewNotice: String? = null,
+    onPlayerReadyChanged: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -207,6 +209,7 @@ fun YouTubeTaskPlayerCard(
                                     onClick = {
                                         playbackError = null
                                         isLoading = true
+                                        onPlayerReadyChanged(false)
                                         reloadKey += 1
                                     },
                                     modifier = Modifier.testTag("youtube_retry_button")
@@ -269,6 +272,7 @@ fun YouTubeTaskPlayerCard(
 
                                         override fun onPageFinished(view: WebView?, url: String?) {
                                             isLoading = false
+                                            onPlayerReadyChanged(playbackError.isNullOrBlank())
                                         }
 
                                         override fun onReceivedError(
@@ -278,6 +282,7 @@ fun YouTubeTaskPlayerCard(
                                         ) {
                                             if (request?.isForMainFrame == true) {
                                                 isLoading = false
+                                                onPlayerReadyChanged(false)
                                                 playbackError = "Could not load video player. Check your connection or open it in YouTube."
                                             }
                                         }
@@ -290,6 +295,7 @@ fun YouTubeTaskPlayerCard(
                                             val status = errorResponse?.statusCode ?: 0
                                             if (request?.isForMainFrame == true && status >= 400) {
                                                 isLoading = false
+                                                onPlayerReadyChanged(false)
                                                 playbackError = if (status == 403 || status == 404) {
                                                     "This video is unavailable or embedding is restricted by its owner."
                                                 } else {
@@ -303,6 +309,7 @@ fun YouTubeTaskPlayerCard(
                                             detail: RenderProcessGoneDetail?
                                         ): Boolean {
                                             isLoading = false
+                                            onPlayerReadyChanged(false)
                                             playbackError = "Player process reset. Tap Retry or open in YouTube."
                                             return true
                                         }
@@ -360,7 +367,8 @@ fun YouTubeTaskPlayerCard(
                         tint = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Text(
-                        text = "Embedded playback is for convenience only — no timer is used as proof of a genuine view, and reward eligibility depends strictly on official/Admin verification. Do not solicit fake views, likes, or subscriptions.",
+                        text = autoViewNotice?.takeIf { it.isNotBlank() }
+                            ?: "Embedded playback is for convenience only — no timer is used as proof of a genuine view, and reward eligibility depends strictly on official/Admin verification. Do not solicit fake views, likes, or subscriptions.",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

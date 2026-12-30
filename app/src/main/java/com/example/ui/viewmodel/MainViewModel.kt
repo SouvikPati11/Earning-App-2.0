@@ -328,6 +328,7 @@ class MainViewModel(
     private suspend fun refreshWalletsAfterRewardCredit() {
         walletRepo.fetchWalletSnapshot(currentUserId, forceServer = true)
         walletRepo.fetchDiamondWalletSnapshot(currentUserId, forceServer = true)
+        refreshWithdrawalQuota()
     }
 
     val rewardConfigs: StateFlow<Map<String, RewardConfig>> =
@@ -1187,9 +1188,9 @@ class MainViewModel(
                 onDiamondCredited = { diamonds, _ -> creditedDiamonds = diamonds }
             )
             res.onSuccess { credited ->
-                recordCreditedDiamonds("qz_${questionId}_$attemptId", creditedDiamonds)
-                refreshWalletsAfterRewardCredit()
-                if (credited > 0L || creditedDiamonds > 0L) {
+                if (credited > 0L) {
+                    recordCreditedDiamonds("qz_${questionId}_$attemptId", creditedDiamonds)
+                    refreshWalletsAfterRewardCredit()
                     emitMessage(
                         AdRewardFlowPolicy.formatDualCreditMessage(
                             "Reward Successful!",
@@ -1197,6 +1198,8 @@ class MainViewModel(
                             creditedDiamonds
                         )
                     )
+                } else {
+                    emitMessage("Quiz reward could not be credited (0 BCP returned).")
                 }
             }.onFailure { emitMessage(it.localizedMessage ?: "Quiz reward claim failed.") }
             onResult(res)

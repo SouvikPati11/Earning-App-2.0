@@ -972,11 +972,17 @@ class EarningRepository(
             )
             val body = resp.body()
             if (resp.isSuccessful && body?.success == true) {
+                val creditedBcp = body.rewardBcp.coerceAtLeast(0L)
+                if (creditedBcp <= 0L) {
+                    val msg = body.message.takeIf { it.isNotBlank() }
+                        ?: "Quiz reward returned 0 BCP. No points were credited — please retry or contact support."
+                    return Result.failure(IllegalStateException(msg))
+                }
                 onDiamondCredited?.invoke(
                     body.diamondReward.coerceAtLeast(0L),
                     body.newDiamondBalance.coerceAtLeast(0L)
                 )
-                Result.success(body.rewardBcp.coerceAtLeast(0L))
+                Result.success(creditedBcp)
             } else if (body?.pending == true || body?.code == "SSV_PENDING_OR_MISSING" || resp.code() == 202) {
                 val msg = body?.message?.takeIf { it.isNotBlank() }
                     ?: "Waiting for ${adNetwork.name} server verification before crediting BCP Points."
@@ -1149,6 +1155,11 @@ class EarningRepository(
             )
             val body = resp.body()
             if (resp.isSuccessful && body?.success == true) {
+                if (!body.alreadyClaimed && body.rewardBcp <= 0L) {
+                    val msg = body.message.takeIf { it.isNotBlank() }
+                        ?: "YouTube Views reward returned 0 BCP. Please retry or contact support."
+                    return Result.failure(IllegalStateException(msg))
+                }
                 Result.success(body)
             } else if (body?.pending == true || body?.code == "SSV_PENDING_OR_MISSING" || resp.code() == 202) {
                 Result.failure(

@@ -56,8 +56,10 @@ import com.example.core.ThemePreference
 import com.example.core.UiState
 import com.example.core.UserPreferences
 import com.example.data.model.CmsConfigPayload
+import com.example.data.model.LeaderboardType
 import com.example.data.model.SupportRequest
 import com.example.data.model.UserProfile
+import com.example.ui.viewmodel.MainViewModel
 import com.example.ui.components.Arena3dCard
 import com.example.ui.components.Arena3dCompactButton
 import com.example.ui.components.Arena3dDialog
@@ -86,6 +88,9 @@ fun ProfileScreen(
     isAdmin: Boolean,
     preferences: UserPreferences,
     cmsConfig: CmsConfigPayload = CmsConfigPayload(),
+    currentUserId: String = "",
+    leaderboardStates: Map<LeaderboardType, MainViewModel.LeaderboardTabState> = emptyMap(),
+    onLoadLeaderboard: (type: LeaderboardType, refresh: Boolean, loadMore: Boolean) -> Unit = { _, _, _ -> },
     onUpdateName: (String) -> Unit,
     onSetTheme: (ThemePreference) -> Unit,
     onSetHaptics: (Boolean) -> Unit,
@@ -235,6 +240,15 @@ fun ProfileScreen(
                     )
                 }
             }
+        }
+
+        // Community Rankings (Today Most Earning, Highest BCP, Most Refer)
+        item {
+            UserPanelRankingsSection(
+                leaderboardStates = leaderboardStates,
+                currentUserId = currentUserId,
+                onLoadLeaderboard = onLoadLeaderboard
+            )
         }
 
         // Admin Control Center Shortcut

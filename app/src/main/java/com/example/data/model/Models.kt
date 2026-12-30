@@ -2241,9 +2241,9 @@ data class TaskCategoriesConfigPayload(
 }
 
 enum class LeaderboardType(val apiKey: String, val label: String) {
-    HIGH_BCP("HIGH_BCP", "High BCP"),
+    HIGH_BCP("HIGH_BCP", "Highest BCP"),
     MOST_REFER("MOST_REFER", "Most Refer"),
-    TODAY_EARNING("TODAY_EARNING", "Today Earning")
+    TODAY_EARNING("TODAY_EARNING", "Today Most Earning")
 }
 
 data class LeaderboardItem(

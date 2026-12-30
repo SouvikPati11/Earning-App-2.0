@@ -2709,11 +2709,166 @@ export function isExcludedFromWithdrawalEligibilitySource(sourceRaw: string): bo
   return false;
 }
 
+export const DEFAULT_QUIZ_REWARD_BCP = 10;
+
+export interface ResolvedQuizRewardRule {
+  ok: boolean;
+  status: number;
+  message: string;
+  enabled: boolean;
+  rewardBcp: number;
+  rewardedAdEnabled: boolean;
+  dailyLimit: number;
+}
+
+/**
+ * Strictly parses the Admin-configured quiz entry from `app_settings/mini_games` payloadJson.
+ * - Matches `gameKey` case-insensitively (`quiz`).
+ * - Falls back to DEFAULT_QUIZ_REWARD_BCP only when no config or field is omitted/null.
+ * - Rejects malformed JSON, non-numeric rewardBcp, disabled quiz, or explicit rewardBcp <= 0
+ *   so the backend never silently returns `{ success: true, rewardBcp: 0 }`.
+ */
+export function resolveQuizRewardRule(rawMiniPayloadJson: string): ResolvedQuizRewardRule {
+  let enabled = true;
+  let rewardBcp = DEFAULT_QUIZ_REWARD_BCP;
+  let rewardedAdEnabled = true;
+  let dailyLimit = 0;
+
+  const trimmed = String(rawMiniPayloadJson ?? "").trim();
+  if (trimmed) {
+    let parsed: {
+      games?: Array<{
+        gameKey?: string;
+        enabled?: boolean;
+        rewardBcp?: unknown;
+        rewardedAdEnabled?: boolean;
+        dailyRewardLimit?: unknown;
+        dailyLimit?: unknown;
+      }>;
+    };
+    try {
+      parsed = JSON.parse(trimmed) as typeof parsed;
+    } catch {
+      return {
+        ok: false,
+        status: 500,
+        message: "Quiz reward configuration is invalid. Please contact Admin.",
+        enabled: false,
+        rewardBcp: 0,
+        rewardedAdEnabled: true,
+        dailyLimit: 0,
+      };
+    }
+
+    const quizRule = (parsed.games ?? []).find(
+      (g) => String(g?.gameKey ?? "").trim().toLowerCase() === "quiz"
+    );
+    if (quizRule) {
+      enabled = quizRule.enabled !== false;
+      rewardedAdEnabled = quizRule.rewardedAdEnabled !== false;
+
+      if (quizRule.rewardBcp !== undefined && quizRule.rewardBcp !== null) {
+        if (typeof quizRule.rewardBcp === "string" && quizRule.rewardBcp.trim() === "") {
+          return {
+            ok: false,
+            status: 500,
+            message: "Quiz reward amount is missing or invalid in Admin settings.",
+            enabled,
+            rewardBcp: 0,
+            rewardedAdEnabled,
+            dailyLimit: 0,
+          };
+        }
+        const numeric = Number(quizRule.rewardBcp);
+        if (!Number.isFinite(numeric)) {
+          return {
+            ok: false,
+            status: 500,
+            message: "Quiz reward amount is invalid in Admin settings.",
+            enabled,
+            rewardBcp: 0,
+            rewardedAdEnabled,
+            dailyLimit: 0,
+          };
+        }
+        rewardBcp = Math.min(1000, Math.floor(numeric));
+      }
+
+      const rawDaily =
+        quizRule.dailyRewardLimit !== undefined && quizRule.dailyRewardLimit !== null
+          ? Number(quizRule.dailyRewardLimit)
+          : quizRule.dailyLimit !== undefined && quizRule.dailyLimit !== null
+          ? Number(quizRule.dailyLimit)
+          : 0;
+      dailyLimit = Number.isFinite(rawDaily) && rawDaily > 0 ? Math.floor(rawDaily) : 0;
+    }
+  }
+
+  if (!enabled) {
+    return {
+      ok: false,
+      status: 403,
+      message: "Quiz is currently disabled by Admin.",
+      enabled: false,
+      rewardBcp: 0,
+      rewardedAdEnabled,
+      dailyLimit,
+    };
+  }
+  if (!Number.isFinite(rewardBcp) || rewardBcp <= 0) {
+    return {
+      ok: false,
+      status: 400,
+      message: "Quiz reward is currently set to 0 BCP by Admin. Reward cannot be credited.",
+      enabled: true,
+      rewardBcp: 0,
+      rewardedAdEnabled,
+      dailyLimit,
+    };
+  }
+
+  return {
+    ok: true,
+    status: 200,
+    message: "",
+    enabled: true,
+    rewardBcp,
+    rewardedAdEnabled,
+    dailyLimit,
+  };
+}
+
+/**
+ * Explicit allowlist of verified BCP earning sources that count toward
+ * withdrawal eligibility requirements and the Today Most Earning ranking.
+ * Referral BCP (`REFERRAL*`), Fixed BCP (`FIXED*`), withdrawals, conversions,
+ * and unknown/unclassified sources are strictly excluded.
+ */
+export const ELIGIBLE_WITHDRAWAL_EARNING_SOURCES: ReadonlySet<string> = new Set([
+  "SCRATCH_CARD",
+  "SPIN_WHEEL",
+  "DAILY_CHECKIN",
+  "TASK_REWARD",
+  "QUIZ_REWARD",
+  "ADMOB_REWARD",
+  "UNITY_AD_REWARD",
+  "META_AD_REWARD",
+  "MINI_GAME_REWARD",
+  "WINNER_AD_BONUS",
+  "LUDO_MATCH",
+  "CHAMPION_BONUS",
+  "GAME_POINTS_BONUS",
+  "CAMPAIGN",
+  "ADMIN_ADJUSTMENT",
+]);
+
 /**
  * Canonical rule for eligible verified BCP earning credits counted toward
- * withdrawal eligibility requirements and the Today High Earning BCP leaderboard.
- * Includes eligible TASK_REWARD (ADMIN_APPROVED & SSV), QUIZ_REWARD, and other
- * eligible COMPLETED BCP credit sources; excludes REFERRAL* and FIXED_* sources.
+ * withdrawal eligibility requirements and the Today Most Earning ranking.
+ * Counts valid COMPLETED BCP credit transactions from ELIGIBLE_WITHDRAWAL_EARNING_SOURCES
+ * (including historical transactions whose bucket flag `withdrawableEligible` was false
+ * due to non-cashable bucket policies), while strictly excluding REFERRAL*, FIXED*,
+ * non-BCP buckets, non-CREDIT/incomplete/reversed transactions, and unverified CLIENT_CALLBACK.
  */
 export function isEligibleWithdrawalEarningTx(input: {
   type?: string;
@@ -2727,8 +2882,10 @@ export function isEligibleWithdrawalEarningTx(input: {
   if (input.type !== undefined && String(input.type).trim().toUpperCase() !== "CREDIT") return false;
   if (String(input.status ?? "").trim().toUpperCase() !== "COMPLETED") return false;
   if (String(input.currencyBucket ?? "BCP").trim().toUpperCase() !== "BCP") return false;
-  if (isExcludedFromWithdrawalEligibilitySource(input.source ?? "")) return false;
-  if (!input.withdrawableEligible) return false;
+  const src = String(input.source ?? "").trim().toUpperCase();
+  if (!src) return false;
+  if (isExcludedFromWithdrawalEligibilitySource(src)) return false;
+  if (!ELIGIBLE_WITHDRAWAL_EARNING_SOURCES.has(src)) return false;
   const mode = String(input.verificationMode ?? "").trim().toUpperCase();
   if (mode === "CLIENT_CALLBACK" && input.ssvVerified !== true) return false;
   return true;

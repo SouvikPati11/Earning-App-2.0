@@ -2000,6 +2000,24 @@ object AdsWaterfallPolicy {
  * — does NOT affect fixed withdrawal amount boxes.
  */
 object WithdrawalEligibilitySourcePolicy {
+    val ELIGIBLE_EARNING_SOURCES: Set<String> = setOf(
+        "SCRATCH_CARD",
+        "SPIN_WHEEL",
+        "DAILY_CHECKIN",
+        "TASK_REWARD",
+        "QUIZ_REWARD",
+        "ADMOB_REWARD",
+        "UNITY_AD_REWARD",
+        "META_AD_REWARD",
+        "MINI_GAME_REWARD",
+        "WINNER_AD_BONUS",
+        "LUDO_MATCH",
+        "CHAMPION_BONUS",
+        "GAME_POINTS_BONUS",
+        "CAMPAIGN",
+        "ADMIN_ADJUSTMENT"
+    )
+
     fun isExcludedSource(sourceRaw: String): Boolean {
         val src = sourceRaw.trim().uppercase(Locale.US)
         if (src.isEmpty()) return false
@@ -2023,8 +2041,10 @@ object WithdrawalEligibilitySourcePolicy {
         if (!type.equals("CREDIT", ignoreCase = true)) return false
         if (!status.equals("COMPLETED", ignoreCase = true)) return false
         if (!currencyBucket.equals("BCP", ignoreCase = true)) return false
-        if (isExcludedSource(source)) return false
-        if (!withdrawableEligible) return false
+        val src = source.trim().uppercase(Locale.US)
+        if (src.isEmpty()) return false
+        if (isExcludedSource(src)) return false
+        if (src !in ELIGIBLE_EARNING_SOURCES) return false
         if (verificationMode.equals("CLIENT_CALLBACK", ignoreCase = true) && !ssvVerified) return false
         return true
     }

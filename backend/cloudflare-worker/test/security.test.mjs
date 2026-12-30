@@ -84,6 +84,8 @@ import {
   evaluateAdminSubmissionReviewTransition,
   isExcludedFromWithdrawalEligibilitySource,
   isEligibleWithdrawalEarningTx,
+  ELIGIBLE_WITHDRAWAL_EARNING_SOURCES,
+  resolveQuizRewardRule,
   sanitizePublicPhotoUrl,
   sanitizePublicDisplayName,
   paginateLeaderboardEntries,
@@ -2522,4 +2524,132 @@ test("Six Updates: leaderboards rank accurately, exclude invalid data, paginate,
   assert.equal(page1.currentUserEntry?.rank, 2);
 });
 
+test("Five Updates: resolveQuizRewardRule prevents silent 0 BCP and handles case-insensitive Admin config", () => {
+  const defaultRes = resolveQuizRewardRule("");
+  assert.equal(defaultRes.ok, true);
+  assert.equal(defaultRes.rewardBcp, 10);
 
+  const upperKey = resolveQuizRewardRule(
+    JSON.stringify({ games: [{ gameKey: "QUIZ", enabled: true, rewardBcp: 15, rewardedAdEnabled: false, dailyRewardLimit: 5 }] })
+  );
+  assert.equal(upperKey.ok, true);
+  assert.equal(upperKey.rewardBcp, 15);
+  assert.equal(upperKey.rewardedAdEnabled, false);
+  assert.equal(upperKey.dailyLimit, 5);
+
+  const stringNum = resolveQuizRewardRule(
+    JSON.stringify({ games: [{ gameKey: "quiz", enabled: true, rewardBcp: "25" }] })
+  );
+  assert.equal(stringNum.ok, true);
+  assert.equal(stringNum.rewardBcp, 25);
+
+  const zeroCfg = resolveQuizRewardRule(
+    JSON.stringify({ games: [{ gameKey: "quiz", enabled: true, rewardBcp: 0 }] })
+  );
+  assert.equal(zeroCfg.ok, false);
+  assert.equal(zeroCfg.status, 400);
+
+  const disabledCfg = resolveQuizRewardRule(
+    JSON.stringify({ games: [{ gameKey: "quiz", enabled: false, rewardBcp: 15 }] })
+  );
+  assert.equal(disabledCfg.ok, false);
+  assert.equal(disabledCfg.status, 403);
+
+  const emptyStringCfg = resolveQuizRewardRule(
+    JSON.stringify({ games: [{ gameKey: "quiz", enabled: true, rewardBcp: "" }] })
+  );
+  assert.equal(emptyStringCfg.ok, false);
+  assert.equal(emptyStringCfg.status, 500);
+
+  const badNumberCfg = resolveQuizRewardRule(
+    JSON.stringify({ games: [{ gameKey: "quiz", enabled: true, rewardBcp: "15 BCP" }] })
+  );
+  assert.equal(badNumberCfg.ok, false);
+  assert.equal(badNumberCfg.status, 500);
+
+  const badJsonCfg = resolveQuizRewardRule("{not valid json");
+  assert.equal(badJsonCfg.ok, false);
+  assert.equal(badJsonCfg.status, 500);
+});
+
+test("Five Updates: withdrawal eligibility counts all valid BCP earning sources including legacy withdrawableEligible=false while excluding Referral and Fixed BCP", () => {
+  const expectedEligible = [
+    "SCRATCH_CARD",
+    "SPIN_WHEEL",
+    "DAILY_CHECKIN",
+    "TASK_REWARD",
+    "QUIZ_REWARD",
+    "ADMOB_REWARD",
+    "UNITY_AD_REWARD",
+    "META_AD_REWARD",
+    "MINI_GAME_REWARD",
+    "WINNER_AD_BONUS",
+    "LUDO_MATCH",
+    "CHAMPION_BONUS",
+    "GAME_POINTS_BONUS",
+    "CAMPAIGN",
+    "ADMIN_ADJUSTMENT",
+  ];
+  for (const src of expectedEligible) {
+    assert.equal(ELIGIBLE_WITHDRAWAL_EARNING_SOURCES.has(src), true, `${src} should be in allowlist`);
+    assert.equal(
+      isEligibleWithdrawalEarningTx({
+        type: "CREDIT",
+        source: src,
+        status: "COMPLETED",
+        withdrawableEligible: false,
+        currencyBucket: "BCP",
+      }),
+      true,
+      `${src} must count toward withdrawal eligibility even when bucket flag is false`
+    );
+  }
+
+  for (const excluded of ["REFERRAL", "REFERRAL_BONUS", "FIXED_BCP", "FIXED_BONUS", "FIXED_REWARD", "WITHDRAWAL", "REMOVE_ADS", "BCP_TO_DIAMOND_CONVERSION", "UNKNOWN_SOURCE"]) {
+    assert.equal(
+      isEligibleWithdrawalEarningTx({
+        type: "CREDIT",
+        source: excluded,
+        status: "COMPLETED",
+        withdrawableEligible: true,
+        currencyBucket: "BCP",
+      }),
+      false,
+      `${excluded} must be excluded from withdrawal eligibility`
+    );
+  }
+
+  // Non-COMPLETED, non-BCP, DEBIT, and unverified CLIENT_CALLBACK remain strictly excluded.
+  assert.equal(
+    isEligibleWithdrawalEarningTx({ type: "CREDIT", source: "SCRATCH_CARD", status: "FAILED", currencyBucket: "BCP" }),
+    false
+  );
+  assert.equal(
+    isEligibleWithdrawalEarningTx({ type: "CREDIT", source: "SPIN_WHEEL", status: "COMPLETED", currencyBucket: "GAME_POINTS" }),
+    false
+  );
+  assert.equal(
+    isEligibleWithdrawalEarningTx({ type: "CREDIT", source: "ADMOB_REWARD", status: "COMPLETED", currencyBucket: "BCP", verificationMode: "CLIENT_CALLBACK", ssvVerified: false }),
+    false
+  );
+
+  // Today Most Earning includes Scratch Card, Spin Wheel, Reward Ads, Quiz & excludes Referral/Fixed BCP
+  const dayStart = Date.parse("2026-12-29T00:00:00Z");
+  const nowMs = Date.parse("2026-12-29T12:00:00Z");
+  const profiles = new Map([["u1", { userId: "u1", displayName: "Player 1", photoUrl: "" }]]);
+  const today = buildTodayEarningLeaderboard(
+    [
+      { userId: "u1", type: "CREDIT", source: "SCRATCH_CARD", status: "COMPLETED", withdrawableEligible: false, amount: 12, createdAtMs: dayStart + 1000 },
+      { userId: "u1", type: "CREDIT", source: "SPIN_WHEEL", status: "COMPLETED", withdrawableEligible: false, amount: 8, createdAtMs: dayStart + 2000 },
+      { userId: "u1", type: "CREDIT", source: "ADMOB_REWARD", status: "COMPLETED", withdrawableEligible: false, ssvVerified: true, verificationMode: "SSV", amount: 5, createdAtMs: dayStart + 3000 },
+      { userId: "u1", type: "CREDIT", source: "QUIZ_REWARD", status: "COMPLETED", withdrawableEligible: false, amount: 15, createdAtMs: dayStart + 4000 },
+      { userId: "u1", type: "CREDIT", source: "REFERRAL_BONUS", status: "COMPLETED", withdrawableEligible: true, amount: 500, createdAtMs: dayStart + 5000 },
+      { userId: "u1", type: "CREDIT", source: "FIXED_BCP", status: "COMPLETED", withdrawableEligible: true, amount: 300, createdAtMs: dayStart + 6000 },
+    ],
+    dayStart,
+    nowMs,
+    profiles
+  );
+  assert.equal(today.length, 1);
+  assert.equal(today[0].score, 40);
+});

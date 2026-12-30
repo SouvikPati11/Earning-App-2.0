@@ -644,9 +644,13 @@ fun QuizGameScreen(
                             res.onSuccess { credited ->
                                 pendingVerifyClaimId = null
                                 pendingVerifyAttempt = 0
-                                claimedBcp = credited
-                                totalClaimedBcp += credited.toInt()
-                                notice = null
+                                if (credited > 0L) {
+                                    claimedBcp = credited
+                                    totalClaimedBcp += credited.toInt()
+                                    notice = null
+                                } else {
+                                    notice = "Quiz reward returned 0 BCP. No points were added — please retry."
+                                }
                             }.onFailure { err ->
                                 if (err is EarningRepository.AdRewardVerificationPendingException) {
                                     notice = err.message
@@ -763,9 +767,14 @@ fun QuizGameScreen(
                         notice = null
                         onClaimQuestionReward(st.question.id, st.attemptId, st.isCorrect, st.selectedIndex, null, AdNetworkType.ADMOB) { res ->
                             isClaiming = false
-                            res.onSuccess {
-                                claimedBcp = it
-                                totalClaimedBcp += it.toInt()
+                            res.onSuccess { credited ->
+                                if (credited > 0L) {
+                                    claimedBcp = credited
+                                    totalClaimedBcp += credited.toInt()
+                                    notice = null
+                                } else {
+                                    notice = "Quiz reward returned 0 BCP. No points were added — please retry."
+                                }
                             }.onFailure { notice = it.localizedMessage ?: "Failed to claim." }
                         }
                     }
@@ -797,9 +806,13 @@ fun QuizGameScreen(
                                     res.onSuccess { credited ->
                                         pendingVerifyClaimId = null
                                         pendingVerifyAttempt = 0
-                                        claimedBcp = credited
-                                        totalClaimedBcp += credited.toInt()
-                                        notice = null
+                                        if (credited > 0L) {
+                                            claimedBcp = credited
+                                            totalClaimedBcp += credited.toInt()
+                                            notice = null
+                                        } else {
+                                            notice = "Quiz reward returned 0 BCP. No points were added — please retry."
+                                        }
                                     }.onFailure { err ->
                                         if (err is EarningRepository.AdRewardVerificationPendingException) {
                                             pendingVerifyClaimId = claimId

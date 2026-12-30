@@ -76,6 +76,7 @@ import {
   requireVerifiedSsvForRewardedAd,
   resolveContestRule,
   resolveDiamondRewardForPlacement,
+  resolveQuizRewardRule,
   sanitizeKey,
   selectScratchPrize,
   selectWeightedSpinSegment,
@@ -3908,46 +3909,13 @@ async function handleQuizQuestionReward(
     getFirestoreDoc(env, accessToken, "app_settings/quiz_config"),
   ]);
 
-  // Match Android defaults when app_settings/mini_games has no quiz entry yet;
-  // strictly enforce explicit Admin configuration whenever present.
-  let enabled = true;
-  let rewardBcp = 10;
-  let rewardedAdEnabled = true;
-  let dailyLimit = 0;
-  const rawMini = readStringField(miniCfgDoc, "payloadJson", "");
-  if (rawMini) {
-    try {
-      const parsed = JSON.parse(rawMini) as {
-        games?: Array<{
-          gameKey?: string;
-          enabled?: boolean;
-          rewardBcp?: number;
-          rewardedAdEnabled?: boolean;
-          dailyRewardLimit?: number;
-          dailyLimit?: number;
-        }>;
-      };
-      const quizRule = (parsed.games ?? []).find((g) => g.gameKey === "quiz");
-      if (quizRule) {
-        enabled = quizRule.enabled !== false;
-        rewardBcp = Math.max(0, Math.min(1000, Math.floor(Number(quizRule.rewardBcp ?? 10))));
-        rewardedAdEnabled = quizRule.rewardedAdEnabled !== false;
-        const rawDailyLimit =
-          typeof quizRule.dailyRewardLimit === "number"
-            ? quizRule.dailyRewardLimit
-            : typeof quizRule.dailyLimit === "number"
-            ? quizRule.dailyLimit
-            : 0;
-        dailyLimit = rawDailyLimit > 0 ? Math.floor(rawDailyLimit) : 0;
-      }
-    } catch {
-      enabled = false;
-      rewardBcp = 0;
-    }
+  const resolvedRule = resolveQuizRewardRule(readStringField(miniCfgDoc, "payloadJson", ""));
+  if (!resolvedRule.ok) {
+    return jsonResponse({ success: false, message: resolvedRule.message }, resolvedRule.status);
   }
-  if (!enabled) {
-    return jsonResponse({ success: false, message: "Quiz is currently disabled by Admin." }, 403);
-  }
+  const rewardBcp = resolvedRule.rewardBcp;
+  const rewardedAdEnabled = resolvedRule.rewardedAdEnabled;
+  const dailyLimit = resolvedRule.dailyLimit;
 
   // Only mark answer correct when verified server-side against app_settings/quiz_config.
   let isCorrectVerified = false;
@@ -4021,8 +3989,11 @@ async function handleQuizQuestionReward(
     }
   }
 
-  if (rewardBcp <= 0) {
-    return jsonResponse({ success: true, rewardBcp: 0, diamondReward: 0, newDiamondBalance: 0, serverTimeMillis: nowMillis });
+  if (!Number.isFinite(rewardBcp) || rewardBcp <= 0) {
+    return jsonResponse(
+      { success: false, message: "Quiz reward must be greater than 0 BCP." },
+      400
+    );
   }
 
   const statusLabel = isCorrectVerified ? "Correct Answer" : "Participation Bonus";
@@ -4031,7 +4002,7 @@ async function handleQuizQuestionReward(
     accessToken,
     user.uid,
     rewardBcp,
-    true, // Eligible quiz rewards count toward withdrawal eligibility & Today High Earning
+    true, // Eligible quiz rewards count toward withdrawal eligibility & Today Most Earning
     "QUIZ_REWARD",
     `Quiz (${statusLabel}): +${rewardBcp} BCP`,
     key,
@@ -4071,6 +4042,7 @@ async function handleQuizQuestionReward(
   return jsonResponse({
     success: true,
     rewardBcp,
+    claimTransactionId: `tx_${key}`,
     diamondReward: diamondCredit.rewardDiamonds,
     newDiamondBalance: diamondCredit.newDiamondBalance,
     newBalance,
@@ -7854,6 +7826,9 @@ async function handleYouTubeViewTaskClaim(
   }
 
   const rewardBcp = Math.max(0, readIntField(taskDoc, "rewardBcp", 0));
+  if (rewardBcp <= 0) {
+    return jsonResponse({ success: false, message: "This YouTube Views task has 0 BCP reward configured." }, 400);
+  }
   const withdrawableEligible = readBoolField(taskDoc, "withdrawableEligible", false);
   const taskTitle = readStringField(taskDoc, "title", "YouTube Views Task");
   const adClaimDocId = sanitizeKey(readStringField(ssvDoc, "customClaimKey", ssvTxId), 120);
