@@ -1480,7 +1480,7 @@ class AdminRepository(
         }
         return saveSetting(
             "mini_games",
-            json.encodeToString(MiniGamesConfigPayload(games = normalized)),
+            adSettingsJson.encodeToString(MiniGamesConfigPayload(games = normalized)),
             "Updated Mini-Games & Ads configuration (${normalized.size} games)"
         )
     }
@@ -2132,6 +2132,37 @@ class AdminRepository(
             throw e
         } catch (e: Exception) {
             Result.failure(IllegalStateException(e.localizedMessage ?: "Network error."))
+        }
+    }
+
+    suspend fun fetchAdminUserEarnings(
+        search: String = "",
+        page: Int = 1,
+        limit: Int = 20
+    ): Result<com.example.data.remote.AdminUserEarningsResponse> {
+        val api = BackendClientProvider.createOrNull(auth)
+            ?: return Result.failure(IllegalStateException("Backend service not configured."))
+        return try {
+            val resp = api.getAdminUserEarnings(
+                sort = "HIGHEST_ELIGIBLE_BCP",
+                page = page,
+                limit = limit,
+                search = search.trim()
+            )
+            val body = resp.body()
+            if (resp.isSuccessful && body?.success == true) {
+                Result.success(body)
+            } else {
+                Result.failure(
+                    IllegalStateException(
+                        BackendClientProvider.parseErrorMessage(resp, body?.message ?: "Failed to load eligible earnings.")
+                    )
+                )
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(IllegalStateException(e.localizedMessage ?: "Network error loading user earnings."))
         }
     }
 }

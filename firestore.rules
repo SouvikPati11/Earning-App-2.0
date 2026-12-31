@@ -959,5 +959,11 @@ service cloud.firestore {
       allow list: if isAdmin();
       allow create, update, delete: if false;
     }
+
+    // Server-controlled YouTube active-playback watch sessions (no ad).
+    // Strictly server-authoritative: zero client reads or writes allowed.
+    match /youtube_watch_sessions/{sessionId} {
+      allow read, write: if false;
+    }
   }
 }

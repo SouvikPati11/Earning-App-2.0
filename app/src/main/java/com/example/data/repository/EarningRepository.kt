@@ -1229,6 +1229,96 @@ class EarningRepository(
             .filter { it.enabled && it.probabilityPercent > 0.0 }
             .ifEmpty { SpinWheelPolicy.defaultSegments() }
 
+    suspend fun startYouTubeWatchSession(taskId: String): Result<com.example.data.remote.YouTubeWatchStartResponse> {
+        val backendApi = BackendClientProvider.createOrNull(auth)
+            ?: return Result.failure(IllegalStateException("Reward verification server is not configured."))
+        return try {
+            val resp = backendApi.startYouTubeWatchSession(
+                com.example.data.remote.YouTubeWatchStartRequest(taskId = taskId)
+            )
+            val body = resp.body()
+            if (resp.isSuccessful && body?.success == true) {
+                Result.success(body)
+            } else {
+                val msg = extractServerErrorMessage(
+                    resp.errorBody()?.string(),
+                    body?.message ?: "Could not start video watch session."
+                )
+                Result.failure(IllegalStateException(msg))
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(IllegalStateException("Network error starting video watch session.", e))
+        }
+    }
+
+    suspend fun heartbeatYouTubeWatchSession(
+        sessionId: String,
+        isPlaying: Boolean,
+        playerTimeSeconds: Double? = null
+    ): Result<com.example.data.remote.YouTubeWatchHeartbeatResponse> {
+        val backendApi = BackendClientProvider.createOrNull(auth)
+            ?: return Result.failure(IllegalStateException("Reward verification server is not configured."))
+        return try {
+            val resp = backendApi.heartbeatYouTubeWatchSession(
+                com.example.data.remote.YouTubeWatchHeartbeatRequest(
+                    sessionId = sessionId,
+                    isPlaying = isPlaying,
+                    playerTimeSeconds = playerTimeSeconds
+                )
+            )
+            val body = resp.body()
+            if (resp.isSuccessful && body?.success == true) {
+                Result.success(body)
+            } else {
+                val msg = extractServerErrorMessage(
+                    resp.errorBody()?.string(),
+                    body?.message ?: "Watch session heartbeat rejected."
+                )
+                Result.failure(IllegalStateException(msg))
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(IllegalStateException("Network error updating watch progress.", e))
+        }
+    }
+
+    suspend fun completeYouTubeWatchSession(sessionId: String): Result<TaskClaimResponse> {
+        val backendApi = BackendClientProvider.createOrNull(auth)
+            ?: return Result.failure(IllegalStateException("Reward verification server is not configured."))
+        return try {
+            val resp = backendApi.completeYouTubeWatchSession(
+                com.example.data.remote.YouTubeWatchSessionRequest(sessionId = sessionId)
+            )
+            val body = resp.body()
+            if (resp.isSuccessful && body?.success == true) {
+                Result.success(body)
+            } else {
+                val msg = extractServerErrorMessage(
+                    resp.errorBody()?.string(),
+                    body?.message ?: "Could not complete YouTube watch reward."
+                )
+                Result.failure(IllegalStateException(msg))
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(IllegalStateException("Network error completing watch reward.", e))
+        }
+    }
+
+    suspend fun cancelYouTubeWatchSession(sessionId: String) {
+        if (sessionId.isBlank()) return
+        val backendApi = BackendClientProvider.createOrNull(auth) ?: return
+        runCatching {
+            backendApi.cancelYouTubeWatchSession(
+                com.example.data.remote.YouTubeWatchSessionRequest(sessionId = sessionId)
+            )
+        }
+    }
+
     companion object {
         fun defaultSpinSegments(): List<SpinSegment> = SpinWheelPolicy.defaultSegments()
     }

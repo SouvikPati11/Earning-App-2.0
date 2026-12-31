@@ -162,7 +162,13 @@ fun HomeScreen(
     onNavigateNotifications: () -> Unit,
     onOpenCustomPage: (String) -> Unit = {},
     onQuickCheckin: () -> Unit,
-    campaignsError: String? = null
+    campaignsError: String? = null,
+    champions: List<com.example.data.model.ChampionProgressItem> = emptyList(),
+    championsLoading: Boolean = false,
+    championsError: String? = null,
+    inFlightActions: Set<String> = emptySet(),
+    onRefreshChampions: () -> Unit = {},
+    onClaimChampion: (championId: String) -> Unit = {}
 ) {
     val uriHandler = LocalUriHandler.current
     var selectedCampaign by remember { mutableStateOf<Campaign?>(null) }
@@ -849,6 +855,19 @@ fun HomeScreen(
                     }
                 }
             }
+        }
+
+        // Active Champions (auto-refreshes on Home entry so deleted Champions disappear promptly)
+        item(key = "home_champions_section") {
+            ChampionsSection(
+                champions = champions,
+                isLoading = championsLoading,
+                inFlightActions = inFlightActions,
+                onRefresh = onRefreshChampions,
+                onClaim = onClaimChampion,
+                errorMessage = championsError,
+                modifier = Modifier.testTag("home_champions_section")
+            )
         }
 
         // Open Missions

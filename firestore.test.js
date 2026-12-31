@@ -2954,6 +2954,63 @@ test("Six Updates: app_settings/task_categories is admin-write/user-read and cam
   await assertSucceeds(admin.collection("campaigns").doc("camp_del_1").delete());
 });
 
+test("Five Issues: youtube_watch_sessions is strictly server-only and non-admins cannot delete champions", async () => {
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("youtube_watch_sessions").doc("yws_alice_1").set({
+      userId: ALICE_UID,
+      taskId: "task_yt_1",
+      status: "ACTIVE",
+      requiredSeconds: 60,
+      accumulatedPlayedMs: 0,
+    });
+    await db.collection("champions").doc("champ_del_1").set({
+      id: "champ_del_1",
+      name: "Weekly Champion",
+      active: true,
+      requiredTaskBcp: 50,
+      requiredDiamonds: 10,
+      bonusBcp: 25,
+    });
+  });
+
+  const unauth = testEnv.unauthenticatedContext().firestore();
+  const alice = testEnv.authenticatedContext(ALICE_UID, {
+    email: "alice@example.com",
+    email_verified: true,
+  }).firestore();
+  const admin = testEnv.authenticatedContext(ADMIN_UID, {
+    email: ADMIN_EMAIL,
+    email_verified: true,
+  }).firestore();
+
+  // youtube_watch_sessions denies all client access (unauth, owner, and Admin)
+  for (const ctx of [unauth, alice, admin]) {
+    await assertFails(ctx.collection("youtube_watch_sessions").doc("yws_alice_1").get());
+    await assertFails(ctx.collection("youtube_watch_sessions").get());
+    await assertFails(
+      ctx.collection("youtube_watch_sessions").doc("yws_forged").set({
+        userId: ALICE_UID,
+        status: "ACTIVE",
+        accumulatedPlayedMs: 60000,
+      })
+    );
+    await assertFails(
+      ctx.collection("youtube_watch_sessions").doc("yws_alice_1").update({
+        accumulatedPlayedMs: 60000,
+      })
+    );
+    await assertFails(ctx.collection("youtube_watch_sessions").doc("yws_alice_1").delete());
+  }
+
+  // champions is readable by authenticated users, mutated strictly via trusted Admin Worker endpoints
+  await assertSucceeds(alice.collection("champions").doc("champ_del_1").get());
+  await assertFails(unauth.collection("champions").doc("champ_del_1").delete());
+  await assertFails(alice.collection("champions").doc("champ_del_1").delete());
+  await assertFails(admin.collection("champions").doc("champ_del_1").delete());
+});
+
+
 
 
 

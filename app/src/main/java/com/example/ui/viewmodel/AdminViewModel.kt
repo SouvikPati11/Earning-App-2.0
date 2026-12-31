@@ -67,6 +67,16 @@ sealed interface AdminWithdrawalsState {
     data class Error(val message: String) : AdminWithdrawalsState
 }
 
+data class AdminUserEarningsUiState(
+    val entries: List<com.example.data.remote.AdminUserEarningDto> = emptyList(),
+    val isLoading: Boolean = false,
+    val error: String? = null,
+    val page: Int = 1,
+    val totalCount: Int = 0,
+    val hasMore: Boolean = false,
+    val searchQuery: String = ""
+)
+
 /**
  * Dedicated ViewModel composed ONLY when the signed-in user is verified Admin.
  * Prevents unprivileged clients from ever attaching admin-only Firestore listeners.
@@ -111,6 +121,53 @@ class AdminViewModel(
     val users: StateFlow<List<UserProfile>> = repo.observeAllUsers()
         .catch { unwrapFirestoreError(it); emit(emptyList()) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    private val _adminUserEarnings = MutableStateFlow(AdminUserEarningsUiState())
+    val adminUserEarnings: StateFlow<AdminUserEarningsUiState> = _adminUserEarnings.asStateFlow()
+
+    fun loadAdminUserEarnings(search: String = _adminUserEarnings.value.searchQuery, refresh: Boolean = true, loadMore: Boolean = false) {
+        val current = _adminUserEarnings.value
+        if (current.isLoading) return
+        val nextPage = when {
+            refresh -> 1
+            loadMore -> if (current.hasMore) current.page + 1 else return
+            else -> current.page.coerceAtLeast(1)
+        }
+        val cleanQuery = search.trim()
+        _adminUserEarnings.update {
+            it.copy(
+                isLoading = true,
+                error = null,
+                searchQuery = cleanQuery,
+                entries = if (refresh) emptyList() else it.entries
+            )
+        }
+        viewModelScope.launch {
+            repo.fetchAdminUserEarnings(search = cleanQuery, page = nextPage, limit = 20)
+                .onSuccess { resp ->
+                    _adminUserEarnings.update { prev ->
+                        val merged = if (refresh || nextPage == 1) resp.entries else (prev.entries + resp.entries).distinctBy { it.userId }
+                        prev.copy(
+                            entries = merged,
+                            isLoading = false,
+                            error = null,
+                            page = resp.page,
+                            totalCount = resp.totalCount,
+                            hasMore = resp.hasMore,
+                            searchQuery = cleanQuery
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _adminUserEarnings.update { prev ->
+                        prev.copy(
+                            isLoading = false,
+                            error = err.localizedMessage ?: "Failed to load eligible BCP earnings."
+                        )
+                    }
+                }
+        }
+    }
 
     val wallets: StateFlow<Map<String, BcpWallet>> = repo.observeAllWallets()
         .catch { unwrapFirestoreError(it); emit(emptyMap()) }

@@ -464,6 +464,9 @@ class MainViewModel(
     private val _championsLoading = MutableStateFlow(false)
     val championsLoading: StateFlow<Boolean> = _championsLoading.asStateFlow()
 
+    private val _championsError = MutableStateFlow<String?>(null)
+    val championsError: StateFlow<String?> = _championsError.asStateFlow()
+
     fun refreshWithdrawalQuota() = viewModelScope.launch {
         _withdrawalEligibilityLoading.value = true
         _withdrawalEligibilityError.value = null
@@ -493,31 +496,37 @@ class MainViewModel(
 
     fun refreshChampions() = viewModelScope.launch {
         _championsLoading.value = true
+        _championsError.value = null
         try {
-            earningRepo.fetchChampionsProgress().onSuccess { resp ->
-                _championsProgress.value = resp.champions.map { dto ->
-                    com.example.data.model.ChampionProgressItem(
-                        id = dto.id,
-                        name = dto.name,
-                        description = dto.description,
-                        imageUrl = dto.imageUrl,
-                        requiredTaskBcp = dto.requiredTaskBcp,
-                        requiredDiamonds = dto.requiredDiamonds,
-                        bonusBcp = dto.bonusBcp,
-                        startAtMillis = dto.startAtMillis,
-                        endAtMillis = dto.endAtMillis,
-                        active = dto.active,
-                        claimFrequency = dto.claimFrequency,
-                        eligibilityRuleNote = dto.eligibilityRuleNote,
-                        periodKey = dto.periodKey,
-                        alreadyClaimed = dto.alreadyClaimed,
-                        eligible = dto.eligible,
-                        reasons = dto.reasons,
-                        eligibleTaskBcpEarned = dto.eligibleTaskBcpEarned,
-                        heldDiamonds = dto.heldDiamonds
-                    )
+            earningRepo.fetchChampionsProgress()
+                .onSuccess { resp ->
+                    _championsError.value = null
+                    _championsProgress.value = resp.champions.map { dto ->
+                        com.example.data.model.ChampionProgressItem(
+                            id = dto.id,
+                            name = dto.name,
+                            description = dto.description,
+                            imageUrl = dto.imageUrl,
+                            requiredTaskBcp = dto.requiredTaskBcp,
+                            requiredDiamonds = dto.requiredDiamonds,
+                            bonusBcp = dto.bonusBcp,
+                            startAtMillis = dto.startAtMillis,
+                            endAtMillis = dto.endAtMillis,
+                            active = dto.active,
+                            claimFrequency = dto.claimFrequency,
+                            eligibilityRuleNote = dto.eligibilityRuleNote,
+                            periodKey = dto.periodKey,
+                            alreadyClaimed = dto.alreadyClaimed,
+                            eligible = dto.eligible,
+                            reasons = dto.reasons,
+                            eligibleTaskBcpEarned = dto.eligibleTaskBcpEarned,
+                            heldDiamonds = dto.heldDiamonds
+                        )
+                    }
                 }
-            }
+                .onFailure { err ->
+                    _championsError.value = err.localizedMessage ?: "Could not load Champions right now."
+                }
         } finally {
             _championsLoading.value = false
         }
@@ -2122,6 +2131,50 @@ class MainViewModel(
             onResult(res)
         } finally {
             releaseActionLock(lockKey)
+        }
+    }
+
+    suspend fun startYouTubeWatchSession(taskId: String): Result<com.example.data.remote.YouTubeWatchStartResponse> {
+        val res = earningRepo.startYouTubeWatchSession(taskId)
+        res.onSuccess { body ->
+            if (body.alreadyClaimed) {
+                refreshWalletsAfterRewardCredit()
+            }
+        }
+        return res
+    }
+
+    suspend fun heartbeatYouTubeWatchSession(
+        sessionId: String,
+        isPlaying: Boolean,
+        playerTimeSeconds: Double? = null
+    ): Result<com.example.data.remote.YouTubeWatchHeartbeatResponse> =
+        earningRepo.heartbeatYouTubeWatchSession(sessionId, isPlaying, playerTimeSeconds)
+
+    suspend fun completeYouTubeWatchSession(
+        taskId: String,
+        sessionId: String
+    ): Result<TaskClaimResponse> {
+        val lockKey = "ytv_claim_$taskId"
+        if (!acquireActionLock(lockKey)) {
+            return Result.failure(IllegalStateException("Reward credit already in progress."))
+        }
+        return try {
+            val res = earningRepo.completeYouTubeWatchSession(sessionId)
+            res.onSuccess { body ->
+                refreshWalletsAfterRewardCredit()
+                emitMessage(body.message.ifBlank { "+${body.rewardBcp} BCP credited automatically!" })
+            }
+            res
+        } finally {
+            releaseActionLock(lockKey)
+        }
+    }
+
+    fun cancelYouTubeWatchSession(sessionId: String) {
+        if (sessionId.isBlank()) return
+        viewModelScope.launch {
+            earningRepo.cancelYouTubeWatchSession(sessionId)
         }
     }
 

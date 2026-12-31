@@ -23,12 +23,16 @@ import {
   WithdrawalEligibilityConfig,
   WithdrawalEligibilityPeriod,
   WithdrawalRuleConfig,
+  YOUTUBE_WATCH_SESSION_TTL_MS,
+  advanceYouTubeWatchSession,
+  aggregateEligibleBcpEarnings,
   allocateAllBcpWithdrawal,
   allocateBcpDebit,
   allocateDiamondBudgetLock,
   allocateDiamondCredit,
   allocateDiamondDebit,
   allocateDiamondRefund,
+  buildAdminUserEarningsList,
   buildChampionClaimId,
   buildDataOnlyFcmMessage,
   buildDiamondWalletWrite,
@@ -57,6 +61,7 @@ import {
   evaluateTaskEligibilityForClaim,
   evaluateVerifiedAdPayoutGate,
   evaluateWithdrawalCriteria,
+  evaluateYouTubeWatchCompletion,
   executeDiamondCreditWithRetry,
   extractSubmissionIdFromCustomData,
   filterActiveChampionsForUser,
@@ -241,6 +246,18 @@ export default {
         case "POST /api/tasks/youtube-view-claim":
           res = await handleYouTubeViewTaskClaim(request, env, accessToken, user);
           break;
+        case "POST /api/tasks/youtube-watch/start":
+          res = await handleYouTubeWatchStart(request, env, accessToken, user);
+          break;
+        case "POST /api/tasks/youtube-watch/heartbeat":
+          res = await handleYouTubeWatchHeartbeat(request, env, accessToken, user);
+          break;
+        case "POST /api/tasks/youtube-watch/complete":
+          res = await handleYouTubeWatchComplete(request, env, accessToken, user);
+          break;
+        case "POST /api/tasks/youtube-watch/cancel":
+          res = await handleYouTubeWatchCancel(request, env, accessToken, user);
+          break;
         case "POST /api/tasks/create-with-diamond":
           res = await handleCreateTaskWithDiamond(request, env, accessToken, user);
           break;
@@ -318,6 +335,9 @@ export default {
           break;
         case "POST /api/admin/champions/delete":
           res = await handleAdminChampionDelete(request, env, accessToken, user);
+          break;
+        case "GET /api/admin/users/earnings":
+          res = await handleAdminUserEarnings(url, env, accessToken, user);
           break;
         case "POST /api/admin/audit-log":
           res = await handleAdminAuditLog(request, env, accessToken, user);
@@ -6284,9 +6304,14 @@ async function computeUserEligibilityMetrics(
     queryUserDocsSince(env, accessToken, "diamond_ledger", userId, { fieldPath: "type", value: "CREDIT" }),
   ]);
 
-  let taskBcpEarned = 0;
-  for (const doc of userTxs) {
-    const eligible = isEligibleWithdrawalEarningTx({
+  const txRecords = userTxs.map((doc) => {
+    const docName = typeof doc.name === "string" ? doc.name : "";
+    const id = docName.split("/").pop() ?? readStringField(doc, "id", "");
+    const createdStr = readTimestampString(doc, "createdAt");
+    return {
+      id,
+      idempotencyKey: readStringField(doc, "idempotencyKey", ""),
+      referenceId: readStringField(doc, "referenceId", ""),
       type: readStringField(doc, "type", ""),
       source: readStringField(doc, "source", ""),
       status: readStringField(doc, "status", "COMPLETED"),
@@ -6294,13 +6319,11 @@ async function computeUserEligibilityMetrics(
       currencyBucket: readStringField(doc, "currencyBucket", "BCP"),
       ssvVerified: readBoolField(doc, "ssvVerified", false),
       verificationMode: readStringField(doc, "verificationMode", ""),
-    });
-    if (!eligible) continue;
-    const createdStr = readTimestampString(doc, "createdAt");
-    const createdMs = createdStr ? Date.parse(createdStr) : 0;
-    if (windowStartMs > 0 && (!createdMs || createdMs < windowStartMs)) continue;
-    taskBcpEarned += Math.max(0, readIntField(doc, "amount", 0));
-  }
+      amount: Math.max(0, readIntField(doc, "amount", 0)),
+      createdAtMs: createdStr ? Date.parse(createdStr) : 0,
+    };
+  });
+  const taskBcpEarned = aggregateEligibleBcpEarnings(txRecords, windowStartMs).totalBcp;
 
   let diamondsEarned = 0;
   for (const doc of diaEntries) {
@@ -7117,10 +7140,20 @@ async function handleAdminChampionDelete(
   const id = sanitizeKey(body.id ?? "", 80);
   if (!id) return jsonResponse({ success: false, message: "id is required." }, 400);
   const prefix = docPrefix(env);
-  await fetch(`https://firestore.googleapis.com/v1/${prefix}/champions/${id}`, {
+  const delRes = await fetch(`https://firestore.googleapis.com/v1/${prefix}/champions/${id}`, {
     method: "DELETE",
     headers: { Authorization: `Bearer ${accessToken}` },
   });
+  if (!delRes.ok) {
+    if (delRes.status === 404) {
+      return jsonResponse({ success: false, message: "Champion not found or already deleted." }, 404);
+    }
+    const errText = await delRes.text().catch(() => "");
+    return jsonResponse(
+      { success: false, message: `Failed to delete Champion (${delRes.status}). ${errText.slice(0, 120)}`.trim() },
+      500
+    );
+  }
   await writeAdminAuditLog(env, accessToken, user, perm.role, "CHAMPION_DELETED", "CHAMPION", id, "Deleted by Admin");
   return jsonResponse({ success: true, id, message: "Champion deleted." });
 }
@@ -8164,6 +8197,603 @@ async function handleLeaderboards(
     limit: paged.limit,
     hasMore: paged.hasMore,
   });
+}
+
+// --- 4. Admin-Only Eligible BCP Earnings Ranking (Users Tab Filter) ---
+
+async function handleAdminUserEarnings(
+  url: URL,
+  env: Env,
+  accessToken: string,
+  user: VerifiedFirebaseUser
+): Promise<Response> {
+  const perm = await requireAdminPermission(env, accessToken, user, "USERS");
+  if (!perm.ok) return perm.response;
+
+  const page = Number(url.searchParams.get("page") ?? 1);
+  const limit = Number(url.searchParams.get("limit") ?? 20);
+  const search = String(url.searchParams.get("search") ?? "").trim().slice(0, 120);
+
+  const [userDocs, walletDocs, txDocs] = await Promise.all([
+    listTopLevelDocs(env, accessToken, "users", 1000),
+    listTopLevelDocs(env, accessToken, "wallets", 1000),
+    listTopLevelDocs(env, accessToken, "transactions", 5000),
+  ]);
+
+  const walletByUser = new Map<string, number>();
+  for (const w of walletDocs) {
+    const name = typeof w.name === "string" ? w.name : "";
+    const uid = name.split("/").pop() ?? readStringField(w, "userId", "");
+    if (!uid) continue;
+    walletByUser.set(uid, Math.max(0, readIntField(w, "totalBalance", 0)));
+  }
+
+  const users = userDocs.map((doc) => {
+    const name = typeof doc.name === "string" ? doc.name : "";
+    const uid = name.split("/").pop() ?? readStringField(doc, "userId", readStringField(doc, "uid", ""));
+    return {
+      userId: uid,
+      displayName: readStringField(doc, "displayName", readStringField(doc, "name", "Unnamed")),
+      email: readStringField(doc, "email", ""),
+      accountStatus: readStringField(doc, "accountStatus", "ACTIVE"),
+      walletBalance: walletByUser.get(uid) ?? 0,
+    };
+  });
+
+  const txs = txDocs.map((doc) => {
+    const name = typeof doc.name === "string" ? doc.name : "";
+    const id = name.split("/").pop() ?? readStringField(doc, "id", "");
+    const createdStr = readTimestampString(doc, "createdAt");
+    return {
+      id,
+      idempotencyKey: readStringField(doc, "idempotencyKey", ""),
+      referenceId: readStringField(doc, "referenceId", ""),
+      userId: readStringField(doc, "userId", ""),
+      type: readStringField(doc, "type", ""),
+      source: readStringField(doc, "source", ""),
+      status: readStringField(doc, "status", "COMPLETED"),
+      withdrawableEligible: readBoolField(doc, "withdrawableEligible", false),
+      currencyBucket: readStringField(doc, "currencyBucket", "BCP"),
+      ssvVerified: readBoolField(doc, "ssvVerified", false),
+      verificationMode: readStringField(doc, "verificationMode", ""),
+      amount: Math.max(0, readIntField(doc, "amount", 0)),
+      createdAtMs: createdStr ? Date.parse(createdStr) : 0,
+    };
+  });
+
+  const result = buildAdminUserEarningsList(users, txs, { search, page, limit });
+  return jsonResponse({
+    success: true,
+    sort: "HIGHEST_ELIGIBLE_BCP",
+    serverTimeMillis: Date.now(),
+    ...result,
+  });
+}
+
+// --- 5. Server-Controlled YouTube Video Watch Sessions (60s Active Playback, NO AD) ---
+
+async function handleYouTubeWatchStart(
+  request: Request,
+  env: Env,
+  accessToken: string,
+  user: VerifiedFirebaseUser
+): Promise<Response> {
+  const body = (await request.json().catch(() => ({}))) as { taskId?: string };
+  const taskId = sanitizeKey(body.taskId ?? "", 100);
+  if (!taskId) {
+    return jsonResponse({ success: false, message: "taskId is required." }, 400);
+  }
+
+  const subId = sanitizeKey(`ytv_${user.uid}_${taskId}`, 120);
+  const claimTxDocId = `tx_${sanitizeKey(`ytv_claim_${user.uid}_${taskId}`, 120)}`;
+  const [taskDoc, existingSub] = await Promise.all([
+    getFirestoreDoc(env, accessToken, `tasks/${taskId}`),
+    getFirestoreDoc(env, accessToken, `task_submissions/${subId}`),
+  ]);
+  if (existingSub && readStringField(existingSub, "status", "") === "CLAIMED") {
+    const existingTx = await getFirestoreDoc(env, accessToken, `transactions/${claimTxDocId}`);
+    return jsonResponse({
+      success: true,
+      alreadyClaimed: true,
+      sessionId: "",
+      taskId,
+      requiredSeconds: Math.max(15, readIntField(taskDoc, "autoViewSeconds", 60)),
+      accumulatedPlayedSeconds: Math.max(15, readIntField(taskDoc, "autoViewSeconds", 60)),
+      remainingSeconds: 0,
+      rewardBcp: readIntField(existingSub, "rewardBcp", 0),
+      newBalance: existingTx ? readIntField(existingTx, "balanceAfter", 0) : 0,
+      message: "YouTube Views task reward already credited.",
+    });
+  }
+  if (!taskDoc) {
+    return jsonResponse({ success: false, message: "Task not found." }, 404);
+  }
+  if (!isYouTubeViewsCategory(readStringField(taskDoc, "category", ""), readStringField(taskDoc, "proofMode", ""))) {
+    return jsonResponse({ success: false, message: "Only YouTube Views tasks use automatic watch sessions." }, 403);
+  }
+  if (!readBoolField(taskDoc, "active", false)) {
+    return jsonResponse({ success: false, message: "This YouTube Views task is no longer active." }, 409);
+  }
+  const modStatus = readStringField(taskDoc, "moderationStatus", "").toUpperCase();
+  if (modStatus && modStatus !== "APPROVED") {
+    return jsonResponse({ success: false, message: `Task is currently ${modStatus} and unavailable.` }, 409);
+  }
+  const rewardBcp = Math.max(0, readIntField(taskDoc, "rewardBcp", 0));
+  if (rewardBcp <= 0) {
+    return jsonResponse({ success: false, message: "This YouTube Views task has 0 BCP reward configured." }, 400);
+  }
+
+  const requiredSeconds = Math.max(15, Math.min(600, readIntField(taskDoc, "autoViewSeconds", 60)));
+  const nowMs = Date.now();
+  const expiresAtMs = nowMs + YOUTUBE_WATCH_SESSION_TTL_MS;
+  const nowIso = new Date(nowMs).toISOString();
+  const randBytes = new Uint8Array(8);
+  crypto.getRandomValues(randBytes);
+  const randHex = Array.from(randBytes).map((b) => b.toString(16).padStart(2, "0")).join("");
+  const sessionId = sanitizeKey(`ytws_${user.uid.slice(0, 10)}_${nowMs}_${randHex}`, 100);
+  const prefix = docPrefix(env);
+
+  const commitRes = await fetch(`https://firestore.googleapis.com/v1/${prefix}:commit`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      writes: [
+        {
+          currentDocument: { exists: false },
+          update: {
+            name: `${prefix}/youtube_watch_sessions/${sessionId}`,
+            fields: {
+              sessionId: { stringValue: sessionId },
+              userId: { stringValue: user.uid },
+              taskId: { stringValue: taskId },
+              status: { stringValue: "ACTIVE" },
+              requiredSeconds: { integerValue: String(requiredSeconds) },
+              rewardBcp: { integerValue: String(rewardBcp) },
+              startedAtMs: { integerValue: String(nowMs) },
+              lastHeartbeatAtMs: { integerValue: String(nowMs) },
+              lastPlaying: { booleanValue: false },
+              accumulatedPlayedMs: { integerValue: "0" },
+              lastPlayerTimeSeconds: { doubleValue: 0 },
+              expiresAtMs: { integerValue: String(expiresAtMs) },
+              createdAt: { timestampValue: nowIso },
+              updatedAt: { timestampValue: nowIso },
+            },
+          },
+        },
+      ],
+    }),
+  });
+  if (!commitRes.ok) {
+    return jsonResponse({ success: false, message: `Could not start watch session (${commitRes.status}).` }, 500);
+  }
+  return jsonResponse({
+    success: true,
+    alreadyClaimed: false,
+    sessionId,
+    taskId,
+    requiredSeconds,
+    accumulatedPlayedSeconds: 0,
+    remainingSeconds: requiredSeconds,
+    rewardBcp,
+    expiresAtMs,
+    serverTimeMillis: nowMs,
+  });
+}
+
+async function handleYouTubeWatchHeartbeat(
+  request: Request,
+  env: Env,
+  accessToken: string,
+  user: VerifiedFirebaseUser
+): Promise<Response> {
+  const body = (await request.json().catch(() => ({}))) as {
+    sessionId?: string;
+    isPlaying?: boolean;
+    playerTimeSeconds?: number;
+  };
+  const sessionId = sanitizeKey(body.sessionId ?? "", 100);
+  if (!sessionId) {
+    return jsonResponse({ success: false, message: "sessionId is required." }, 400);
+  }
+  const sessionDoc = await getFirestoreDoc(env, accessToken, `youtube_watch_sessions/${sessionId}`);
+  if (!sessionDoc) {
+    return jsonResponse({ success: false, message: "Watch session not found." }, 404);
+  }
+  if (readStringField(sessionDoc, "userId", "") !== user.uid) {
+    return jsonResponse({ success: false, message: "Forbidden: watch session belongs to another user." }, 403);
+  }
+
+  const nowMs = Date.now();
+  const isPlaying = body.isPlaying === true;
+  const rawPlayerTime = body.playerTimeSeconds !== undefined ? Number(body.playerTimeSeconds) : undefined;
+  const playerTimeSeconds = rawPlayerTime !== undefined && Number.isFinite(rawPlayerTime) && rawPlayerTime >= 0
+    ? rawPlayerTime
+    : undefined;
+  const lastPlayerRaw = (sessionDoc.fields as Record<string, { doubleValue?: number; integerValue?: string }> | undefined)
+    ?.lastPlayerTimeSeconds;
+  const lastPlayerTimeSeconds = lastPlayerRaw?.doubleValue ?? (lastPlayerRaw?.integerValue ? Number(lastPlayerRaw.integerValue) : undefined);
+
+  const adv = advanceYouTubeWatchSession(
+    {
+      status: readStringField(sessionDoc, "status", "ACTIVE"),
+      startedAtMs: readIntField(sessionDoc, "startedAtMs", 0),
+      lastHeartbeatAtMs: readIntField(sessionDoc, "lastHeartbeatAtMs", nowMs),
+      lastPlaying: readBoolField(sessionDoc, "lastPlaying", false),
+      accumulatedPlayedMs: readIntField(sessionDoc, "accumulatedPlayedMs", 0),
+      requiredSeconds: readIntField(sessionDoc, "requiredSeconds", 60),
+      expiresAtMs: readIntField(sessionDoc, "expiresAtMs", 0),
+      lastPlayerTimeSeconds,
+    },
+    { isPlaying, nowMs, playerTimeSeconds }
+  );
+  if (!adv.ok) {
+    return jsonResponse({ success: false, message: adv.message }, adv.status);
+  }
+
+  const prefix = docPrefix(env);
+  const nowIso = new Date(nowMs).toISOString();
+  const fields: Record<string, unknown> = {
+    lastHeartbeatAtMs: { integerValue: String(adv.nextLastHeartbeatAtMs) },
+    lastPlaying: { booleanValue: adv.nextLastPlaying },
+    accumulatedPlayedMs: { integerValue: String(adv.nextAccumulatedPlayedMs) },
+    updatedAt: { timestampValue: nowIso },
+  };
+  const fieldPaths = ["lastHeartbeatAtMs", "lastPlaying", "accumulatedPlayedMs", "updatedAt"];
+  if (playerTimeSeconds !== undefined) {
+    fields.lastPlayerTimeSeconds = { doubleValue: playerTimeSeconds };
+    fieldPaths.push("lastPlayerTimeSeconds");
+  }
+
+  const commitRes = await fetch(`https://firestore.googleapis.com/v1/${prefix}:commit`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      writes: [
+        {
+          currentDocument: { updateTime: readUpdateTime(sessionDoc) },
+          updateMask: { fieldPaths },
+          update: {
+            name: `${prefix}/youtube_watch_sessions/${sessionId}`,
+            fields,
+          },
+        },
+      ],
+    }),
+  });
+  if (!commitRes.ok) {
+    return jsonResponse({ success: false, message: "Watch session update conflict. Retry heartbeat." }, 409);
+  }
+  const requiredSeconds = Math.max(15, readIntField(sessionDoc, "requiredSeconds", 60));
+  return jsonResponse({
+    success: true,
+    sessionId,
+    status: "ACTIVE",
+    requiredSeconds,
+    accumulatedPlayedSeconds: Math.floor(adv.nextAccumulatedPlayedMs / 1000),
+    remainingSeconds: adv.remainingSeconds,
+    readyToComplete: adv.readyToComplete,
+    serverTimeMillis: nowMs,
+  });
+}
+
+async function handleYouTubeWatchComplete(
+  request: Request,
+  env: Env,
+  accessToken: string,
+  user: VerifiedFirebaseUser
+): Promise<Response> {
+  const body = (await request.json().catch(() => ({}))) as { sessionId?: string };
+  const sessionId = sanitizeKey(body.sessionId ?? "", 100);
+  if (!sessionId) {
+    return jsonResponse({ success: false, message: "sessionId is required." }, 400);
+  }
+  const sessionDoc = await getFirestoreDoc(env, accessToken, `youtube_watch_sessions/${sessionId}`);
+  if (!sessionDoc) {
+    return jsonResponse({ success: false, message: "Watch session not found." }, 404);
+  }
+  if (readStringField(sessionDoc, "userId", "") !== user.uid) {
+    return jsonResponse({ success: false, message: "Forbidden: watch session belongs to another user." }, 403);
+  }
+
+  const taskId = sanitizeKey(readStringField(sessionDoc, "taskId", ""), 100);
+  if (!taskId) {
+    return jsonResponse({ success: false, message: "Session is missing taskId." }, 400);
+  }
+  const subId = sanitizeKey(`ytv_${user.uid}_${taskId}`, 120);
+  const txIdemKey = sanitizeKey(`ytv_claim_${user.uid}_${taskId}`, 120);
+  const claimTxDocId = `tx_${txIdemKey}`;
+
+  const [taskDoc, existingSub] = await Promise.all([
+    getFirestoreDoc(env, accessToken, `tasks/${taskId}`),
+    getFirestoreDoc(env, accessToken, `task_submissions/${subId}`),
+  ]);
+  if (existingSub && readStringField(existingSub, "status", "") === "CLAIMED") {
+    const existingTx = await getFirestoreDoc(env, accessToken, `transactions/${claimTxDocId}`);
+    return jsonResponse({
+      success: true,
+      alreadyClaimed: true,
+      rewardBcp: readIntField(existingSub, "rewardBcp", 0),
+      newBalance: existingTx ? readIntField(existingTx, "balanceAfter", 0) : 0,
+      claimTransactionId: claimTxDocId,
+      submissionId: subId,
+      message: "YouTube Views task reward already credited.",
+    });
+  }
+  if (!taskDoc) {
+    return jsonResponse({ success: false, message: "Task not found." }, 404);
+  }
+  if (!isYouTubeViewsCategory(readStringField(taskDoc, "category", ""), readStringField(taskDoc, "proofMode", ""))) {
+    return jsonResponse({ success: false, message: "Task is not eligible for automatic watch completion." }, 403);
+  }
+  if (!readBoolField(taskDoc, "active", false)) {
+    return jsonResponse({ success: false, message: "This YouTube Views task is no longer active." }, 409);
+  }
+  const modStatus = readStringField(taskDoc, "moderationStatus", "").toUpperCase();
+  if (modStatus && modStatus !== "APPROVED") {
+    return jsonResponse({ success: false, message: `Task is currently ${modStatus} and cannot be rewarded.` }, 409);
+  }
+
+  const nowMs = Date.now();
+  const evalRes = evaluateYouTubeWatchCompletion(
+    {
+      status: readStringField(sessionDoc, "status", "ACTIVE"),
+      startedAtMs: readIntField(sessionDoc, "startedAtMs", 0),
+      lastHeartbeatAtMs: readIntField(sessionDoc, "lastHeartbeatAtMs", nowMs),
+      lastPlaying: readBoolField(sessionDoc, "lastPlaying", false),
+      accumulatedPlayedMs: readIntField(sessionDoc, "accumulatedPlayedMs", 0),
+      requiredSeconds: readIntField(sessionDoc, "requiredSeconds", 60),
+      expiresAtMs: readIntField(sessionDoc, "expiresAtMs", 0),
+    },
+    nowMs
+  );
+  if (!evalRes.ok) {
+    return jsonResponse(
+      { success: false, message: evalRes.message, remainingSeconds: evalRes.remainingSeconds },
+      evalRes.status
+    );
+  }
+
+  const rewardBcp = Math.max(0, readIntField(taskDoc, "rewardBcp", 0));
+  if (rewardBcp <= 0) {
+    return jsonResponse({ success: false, message: "This YouTube Views task has 0 BCP reward configured." }, 400);
+  }
+  const withdrawableEligible = readBoolField(taskDoc, "withdrawableEligible", false);
+  const taskTitle = readStringField(taskDoc, "title", "YouTube Views Task");
+  const requiredSeconds = Math.max(15, readIntField(sessionDoc, "requiredSeconds", 60));
+  const nowIso = new Date(nowMs).toISOString();
+  const prefix = docPrefix(env);
+
+  const [walletDoc, ownerUserDoc] = await Promise.all([
+    getFirestoreDoc(env, accessToken, `wallets/${user.uid}`),
+    getFirestoreDoc(env, accessToken, `users/${user.uid}`),
+  ]);
+  const prevEligible = readIntField(walletDoc, "eligibleBalance", 0);
+  const prevNonCashable = readIntField(walletDoc, "nonCashableBalance", 0);
+  const nextEligible = prevEligible + (withdrawableEligible ? rewardBcp : 0);
+  const nextNonCashable = prevNonCashable + (withdrawableEligible ? 0 : rewardBcp);
+  const nextTotal = nextEligible + nextNonCashable;
+
+  const writes: Array<Record<string, unknown>> = [
+    {
+      currentDocument: { updateTime: readUpdateTime(sessionDoc) },
+      updateMask: { fieldPaths: ["status", "rewardedAtMs", "claimTransactionId", "updatedAt"] },
+      update: {
+        name: `${prefix}/youtube_watch_sessions/${sessionId}`,
+        fields: {
+          status: { stringValue: "REWARDED" },
+          rewardedAtMs: { integerValue: String(nowMs) },
+          claimTransactionId: { stringValue: claimTxDocId },
+          updatedAt: { timestampValue: nowIso },
+        },
+      },
+    },
+    {
+      currentDocument: { exists: false },
+      update: {
+        name: `${prefix}/task_submissions/${subId}`,
+        fields: {
+          userId: { stringValue: user.uid },
+          taskId: { stringValue: taskId },
+          taskTitle: { stringValue: taskTitle },
+          rewardBcp: { integerValue: String(rewardBcp) },
+          withdrawableEligible: { booleanValue: withdrawableEligible },
+          verificationMode: { stringValue: "AUTO_VIEW_60S" },
+          answerText: { stringValue: `Completed ${requiredSeconds}s active video playback (no ad).` },
+          status: { stringValue: "CLAIMED" },
+          reviewNote: { stringValue: `${requiredSeconds}s active playback verified by server (no ad)` },
+          reviewedBy: { stringValue: "AUTO_WATCH_VERIFIED" },
+          claimTransactionId: { stringValue: claimTxDocId },
+          watchSessionId: { stringValue: sessionId },
+          claimedAt: { timestampValue: nowIso },
+          createdAt: { timestampValue: nowIso },
+          updatedAt: { timestampValue: nowIso },
+        },
+      },
+    },
+    {
+      currentDocument: walletDoc ? { updateTime: readUpdateTime(walletDoc) } : { exists: false },
+      update: {
+        name: `${prefix}/wallets/${user.uid}`,
+        fields: {
+          userId: { stringValue: user.uid },
+          totalBalance: { integerValue: String(nextTotal) },
+          eligibleBalance: { integerValue: String(nextEligible) },
+          nonCashableBalance: { integerValue: String(nextNonCashable) },
+          gamePointsBalance: { integerValue: String(readIntField(walletDoc, "gamePointsBalance", 0)) },
+          pendingReserved: { integerValue: String(readIntField(walletDoc, "pendingReserved", 0)) },
+          lifetimeEarned: { integerValue: String(readIntField(walletDoc, "lifetimeEarned", 0) + rewardBcp) },
+          lifetimeWithdrawn: { integerValue: String(readIntField(walletDoc, "lifetimeWithdrawn", 0)) },
+          updatedAt: { timestampValue: nowIso },
+        },
+      },
+    },
+    {
+      currentDocument: { exists: false },
+      update: {
+        name: `${prefix}/transactions/${claimTxDocId}`,
+        fields: {
+          userId: { stringValue: user.uid },
+          type: { stringValue: "CREDIT" },
+          source: { stringValue: "TASK_REWARD" },
+          amount: { integerValue: String(rewardBcp) },
+          withdrawableEligible: { booleanValue: withdrawableEligible },
+          currencyBucket: { stringValue: "BCP" },
+          status: { stringValue: "COMPLETED" },
+          description: { stringValue: `YouTube Views reward: ${taskTitle}`.slice(0, 240) },
+          referenceId: { stringValue: subId },
+          idempotencyKey: { stringValue: txIdemKey },
+          balanceAfter: { integerValue: String(nextTotal) },
+          verificationMode: { stringValue: "AUTO_VIEW_60S" },
+          createdAt: { timestampValue: nowIso },
+          updatedAt: { timestampValue: nowIso },
+        },
+      },
+    },
+  ];
+
+  if (ownerUserDoc) {
+    writes.push({
+      currentDocument: { updateTime: readUpdateTime(ownerUserDoc) },
+      updateMask: { fieldPaths: ["totalBcpEarned", "updatedAt"] },
+      update: {
+        name: `${prefix}/users/${user.uid}`,
+        fields: {
+          totalBcpEarned: { integerValue: String(readIntField(ownerUserDoc, "totalBcpEarned", 0) + rewardBcp) },
+          updatedAt: { timestampValue: nowIso },
+        },
+      },
+    });
+  }
+
+  if (readBoolField(taskDoc, "paidWithDiamonds", false)) {
+    const creatorUid = readStringField(taskDoc, "createdByUserId", "");
+    const reqPart = Math.max(1, readIntField(taskDoc, "requiredParticipants", 1));
+    const curDone = Math.max(0, readIntField(taskDoc, "completedParticipants", 0));
+    const nextDone = curDone + 1;
+    const locked = Math.max(0, readIntField(taskDoc, "diamondBudgetLocked", 0));
+    const settled = Math.max(0, readIntField(taskDoc, "diamondBudgetSettled", 0));
+    const refunded = Math.max(0, readIntField(taskDoc, "diamondBudgetRefunded", 0));
+    const costPer = Math.max(0, readIntField(taskDoc, "diamondCostPerParticipant", 0));
+    const settleAmt = Math.min(costPer, Math.max(0, locked - settled - refunded));
+    writes.push({
+      currentDocument: { updateTime: readUpdateTime(taskDoc) },
+      updateMask: { fieldPaths: ["completedParticipants", "diamondBudgetSettled", "active", "updatedAt"] },
+      update: {
+        name: `${prefix}/tasks/${taskId}`,
+        fields: {
+          completedParticipants: { integerValue: String(nextDone) },
+          diamondBudgetSettled: { integerValue: String(settled + settleAmt) },
+          active: { booleanValue: readBoolField(taskDoc, "active", false) && nextDone < reqPart },
+          updatedAt: { timestampValue: nowIso },
+        },
+      },
+    });
+    if (creatorUid && settleAmt > 0) {
+      const creatorDiaDoc = await getFirestoreDoc(env, accessToken, `diamond_wallets/${creatorUid}`);
+      if (creatorDiaDoc) {
+        const prevLocked = Math.max(0, readIntField(creatorDiaDoc, "lockedBalance", 0));
+        writes.push({
+          currentDocument: { updateTime: readUpdateTime(creatorDiaDoc) },
+          updateMask: { fieldPaths: ["lockedBalance", "updatedAt"] },
+          update: {
+            name: `${prefix}/diamond_wallets/${creatorUid}`,
+            fields: {
+              lockedBalance: { integerValue: String(Math.max(0, prevLocked - settleAmt)) },
+              updatedAt: { timestampValue: nowIso },
+            },
+          },
+        });
+      }
+      const settleId = sanitizeKey(`dia_stl_${subId}`, 120);
+      writes.push({
+        currentDocument: { exists: false },
+        update: {
+          name: `${prefix}/diamond_ledger/${settleId}`,
+          fields: {
+            transactionId: { stringValue: settleId },
+            userId: { stringValue: creatorUid },
+            type: { stringValue: "DEBIT" },
+            amount: { integerValue: String(settleAmt) },
+            source: { stringValue: "TASK_BUDGET_SETTLED" },
+            referenceId: { stringValue: subId },
+            description: { stringValue: `YouTube Views settled: ${taskTitle}`.slice(0, 240) },
+            status: { stringValue: "COMPLETED" },
+            balanceAfter: { integerValue: String(readIntField(creatorDiaDoc, "balance", 0)) },
+            createdAt: { timestampValue: nowIso },
+          },
+        },
+      });
+    }
+  }
+
+  const commitRes = await fetch(`https://firestore.googleapis.com/v1/${prefix}:commit`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ writes }),
+  });
+  if (!commitRes.ok) {
+    const errText = await commitRes.text().catch(() => "");
+    if (commitRes.status === 409 || errText.includes("ALREADY_EXISTS") || errText.includes("FAILED_PRECONDITION")) {
+      return jsonResponse({ success: false, message: "Reward already credited or concurrent update detected." }, 409);
+    }
+    return jsonResponse({ success: false, message: `YouTube watch reward commit failed (${commitRes.status}).` }, 500);
+  }
+  return jsonResponse({
+    success: true,
+    alreadyClaimed: false,
+    rewardBcp,
+    newBalance: nextTotal,
+    claimTransactionId: claimTxDocId,
+    submissionId: subId,
+    message: `Watched ${requiredSeconds}s! +${rewardBcp} BCP credited automatically.`,
+  });
+}
+
+async function handleYouTubeWatchCancel(
+  request: Request,
+  env: Env,
+  accessToken: string,
+  user: VerifiedFirebaseUser
+): Promise<Response> {
+  const body = (await request.json().catch(() => ({}))) as { sessionId?: string };
+  const sessionId = sanitizeKey(body.sessionId ?? "", 100);
+  if (!sessionId) {
+    return jsonResponse({ success: false, message: "sessionId is required." }, 400);
+  }
+  const sessionDoc = await getFirestoreDoc(env, accessToken, `youtube_watch_sessions/${sessionId}`);
+  if (!sessionDoc) {
+    return jsonResponse({ success: true, cancelled: false });
+  }
+  if (readStringField(sessionDoc, "userId", "") !== user.uid) {
+    return jsonResponse({ success: false, message: "Forbidden: watch session belongs to another user." }, 403);
+  }
+  const statusUpper = readStringField(sessionDoc, "status", "").toUpperCase();
+  if (statusUpper !== "ACTIVE") {
+    return jsonResponse({ success: true, cancelled: false, status: statusUpper });
+  }
+  const prefix = docPrefix(env);
+  const nowIso = new Date().toISOString();
+  await fetch(`https://firestore.googleapis.com/v1/${prefix}:commit`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      writes: [
+        {
+          currentDocument: { updateTime: readUpdateTime(sessionDoc) },
+          updateMask: { fieldPaths: ["status", "lastPlaying", "updatedAt"] },
+          update: {
+            name: `${prefix}/youtube_watch_sessions/${sessionId}`,
+            fields: {
+              status: { stringValue: "CANCELLED" },
+              lastPlaying: { booleanValue: false },
+              updatedAt: { timestampValue: nowIso },
+            },
+          },
+        },
+      ],
+    }),
+  });
+  return jsonResponse({ success: true, cancelled: true, status: "CANCELLED" });
 }
 
 

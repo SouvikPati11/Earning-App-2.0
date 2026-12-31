@@ -3,7 +3,10 @@ package com.example.ui.components
 import android.annotation.SuppressLint
 import android.content.Intent
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.view.ViewGroup
+import android.webkit.JavascriptInterface
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -40,10 +43,12 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -57,11 +62,46 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.example.data.model.TaskComplianceHelper
 
 /**
- * Privacy-enhanced embedded YouTube player (`youtube-nocookie.com`) loaded inside an origin-scoped
- * HTML iframe wrapper via `loadDataWithBaseURL` for Android WebView compatibility (avoids Error 153).
+ * Minimal, strictly validated playback-event bridge for the YouTube IFrame Player API.
+ * Accepts ONLY numeric player state codes, numeric error codes, and numeric playback seconds.
+ * Never evaluates strings, URLs, or arbitrary commands.
+ */
+private class YouTubePlaybackBridge(
+    private val mainHandler: Handler,
+    private val onReady: () -> Unit,
+    private val onStateChanged: (isPlaying: Boolean, isBuffering: Boolean, playerTimeSeconds: Double) -> Unit,
+    private val onError: (errorCode: Int) -> Unit
+) {
+    private val allowedStates = setOf(-1, 0, 1, 2, 3, 5)
+
+    @JavascriptInterface
+    fun reportReady() {
+        mainHandler.post { onReady() }
+    }
+
+    @JavascriptInterface
+    fun reportState(stateCode: Int, currentTimeSeconds: Double) {
+        if (stateCode !in allowedStates) return
+        val safeTime = if (currentTimeSeconds.isFinite() && currentTimeSeconds >= 0.0) currentTimeSeconds else 0.0
+        val isPlaying = stateCode == 1
+        val isBuffering = stateCode == 3
+        mainHandler.post { onStateChanged(isPlaying, isBuffering, safeTime) }
+    }
+
+    @JavascriptInterface
+    fun reportError(errorCode: Int) {
+        mainHandler.post { onError(errorCode) }
+    }
+}
+
+/**
+ * Privacy-enhanced embedded YouTube player (`youtube-nocookie.com`) using the official
+ * YouTube IFrame Player API so BCP Arena can track genuine active playback state
+ * (`PLAYING` vs `PAUSED`, `BUFFERING`, `ENDED`, `ERROR`) instead of wall-clock time.
  *
- * Security: strict host allowlist, NO JavaScript bridge, file/content access disabled.
- * Compliance: playback inside this player is NEVER proof of a genuine view or guarantee of reward.
+ * Security: strict host allowlist, numeric-only JS bridge, file/content access disabled,
+ * mixed content blocked.
+ * Compliance: in-app task rewards are separate from YouTube's public view counts.
  */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -69,16 +109,25 @@ fun YouTubeTaskPlayerCard(
     videoId: String,
     title: String,
     autoViewNotice: String? = null,
+    shouldPause: Boolean = false,
     onPlayerReadyChanged: (Boolean) -> Unit = {},
+    onPlaybackStateChanged: (isPlaying: Boolean, isBuffering: Boolean, playerTimeSeconds: Double) -> Unit = { _, _, _ -> },
+    onPlaybackError: (String?) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
     val safeVideoId = remember(videoId) {
         val trimmed = videoId.trim()
         if (Regex("^[a-zA-Z0-9_-]{11}$").matches(trimmed)) trimmed else ""
     }
     val watchUrl = remember(safeVideoId) { TaskComplianceHelper.watchUrl(safeVideoId) }
     val baseOrigin = "https://www.bcparena.app"
+
+    val latestOnReady by rememberUpdatedState(onPlayerReadyChanged)
+    val latestOnPlayback by rememberUpdatedState(onPlaybackStateChanged)
+    val latestOnError by rememberUpdatedState(onPlaybackError)
+
     val iframeHtml = remember(safeVideoId) {
         if (safeVideoId.isBlank()) ""
         else """
@@ -89,17 +138,65 @@ fun YouTubeTaskPlayerCard(
               <meta name="referrer" content="strict-origin-when-cross-origin">
               <style>
                 html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: #000; overflow: hidden; }
-                iframe { width: 100%; height: 100%; border: 0; }
+                #player { width: 100%; height: 100%; border: 0; }
               </style>
             </head>
             <body>
-              <iframe
-                src="https://www.youtube-nocookie.com/embed/$safeVideoId?rel=0&modestbranding=1&playsinline=1&enablejsapi=0"
-                title="YouTube video player"
-                referrerpolicy="strict-origin-when-cross-origin"
-                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
-                allowfullscreen>
-              </iframe>
+              <div id="player"></div>
+              <script src="https://www.youtube.com/iframe_api"></script>
+              <script>
+                var player = null;
+                var lastState = -1;
+                function pollTime() {
+                  if (!player || typeof player.getCurrentTime !== 'function') return;
+                  try {
+                    var st = typeof player.getPlayerState === 'function' ? player.getPlayerState() : lastState;
+                    var ct = Number(player.getCurrentTime() || 0);
+                    if (isFinite(ct) && ct >= 0 && window.BcpYtBridge) {
+                      window.BcpYtBridge.reportState(st, ct);
+                    }
+                  } catch (e) {}
+                }
+                function onYouTubeIframeAPIReady() {
+                  player = new YT.Player('player', {
+                    host: 'https://www.youtube-nocookie.com',
+                    videoId: '$safeVideoId',
+                    playerVars: {
+                      playsinline: 1,
+                      rel: 0,
+                      modestbranding: 1,
+                      enablejsapi: 1,
+                      origin: '$baseOrigin'
+                    },
+                    events: {
+                      onReady: function() {
+                        if (window.BcpYtBridge) window.BcpYtBridge.reportReady();
+                      },
+                      onStateChange: function(ev) {
+                        lastState = Number(ev && ev.data !== undefined ? ev.data : -1);
+                        var ct = 0;
+                        try { ct = Number(player.getCurrentTime() || 0); } catch (e) {}
+                        if (!isFinite(ct) || ct < 0) ct = 0;
+                        if (window.BcpYtBridge) window.BcpYtBridge.reportState(lastState, ct);
+                      },
+                      onError: function(ev) {
+                        var code = Number(ev && ev.data !== undefined ? ev.data : -1);
+                        if (window.BcpYtBridge) window.BcpYtBridge.reportError(code);
+                      }
+                    }
+                  });
+                  setInterval(function() {
+                    if (lastState === 1) pollTime();
+                  }, 1000);
+                }
+                function pauseBcpPlayer() {
+                  try {
+                    if (player && typeof player.pauseVideo === 'function') {
+                      player.pauseVideo();
+                    }
+                  } catch (e) {}
+                }
+              </script>
             </body>
             </html>
         """.trimIndent()
@@ -122,10 +219,20 @@ fun YouTubeTaskPlayerCard(
         )
     }
 
+    LaunchedEffect(shouldPause, webViewRef) {
+        if (shouldPause) {
+            webViewRef?.evaluateJavascript("if (typeof pauseBcpPlayer === 'function') pauseBcpPlayer();", null)
+            latestOnPlayback(false, false, 0.0)
+        }
+    }
+
     DisposableEffect(Unit) {
         onDispose {
+            latestOnPlayback(false, false, 0.0)
             webViewRef?.let { wv ->
+                wv.evaluateJavascript("if (typeof pauseBcpPlayer === 'function') pauseBcpPlayer();", null)
                 wv.stopLoading()
+                wv.removeJavascriptInterface("BcpYtBridge")
                 (wv.parent as? ViewGroup)?.removeView(wv)
                 wv.destroy()
             }
@@ -138,6 +245,14 @@ fun YouTubeTaskPlayerCard(
         runCatching {
             context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(watchUrl)))
         }
+    }
+
+    fun mapYouTubeError(code: Int): String = when (code) {
+        2 -> "Invalid video link or parameter."
+        5 -> "Video playback is not supported in this player."
+        100 -> "This video is unavailable or has been removed."
+        101, 150, 153 -> "Embedding is disabled by the video owner."
+        else -> "Playback error (code $code). Please retry or try another task."
     }
 
     Surface(
@@ -209,7 +324,9 @@ fun YouTubeTaskPlayerCard(
                                     onClick = {
                                         playbackError = null
                                         isLoading = true
-                                        onPlayerReadyChanged(false)
+                                        latestOnError(null)
+                                        latestOnReady(false)
+                                        latestOnPlayback(false, false, 0.0)
                                         reloadKey += 1
                                     },
                                     modifier = Modifier.testTag("youtube_retry_button")
@@ -250,6 +367,30 @@ fun YouTubeTaskPlayerCard(
                                         useWideViewPort = true
                                         loadWithOverviewMode = true
                                     }
+                                    addJavascriptInterface(
+                                        YouTubePlaybackBridge(
+                                            mainHandler = mainHandler,
+                                            onReady = {
+                                                isLoading = false
+                                                latestOnReady(playbackError.isNullOrBlank())
+                                                latestOnError(null)
+                                            },
+                                            onStateChanged = { isPlaying, isBuffering, currentTime ->
+                                                if (playbackError == null) {
+                                                    latestOnPlayback(isPlaying, isBuffering, currentTime)
+                                                }
+                                            },
+                                            onError = { code ->
+                                                val msg = mapYouTubeError(code)
+                                                isLoading = false
+                                                playbackError = msg
+                                                latestOnPlayback(false, false, 0.0)
+                                                latestOnReady(false)
+                                                latestOnError(msg)
+                                            }
+                                        ),
+                                        "BcpYtBridge"
+                                    )
                                     webChromeClient = object : WebChromeClient() {}
                                     webViewClient = object : WebViewClient() {
                                         override fun shouldOverrideUrlLoading(
@@ -272,7 +413,6 @@ fun YouTubeTaskPlayerCard(
 
                                         override fun onPageFinished(view: WebView?, url: String?) {
                                             isLoading = false
-                                            onPlayerReadyChanged(playbackError.isNullOrBlank())
                                         }
 
                                         override fun onReceivedError(
@@ -281,9 +421,12 @@ fun YouTubeTaskPlayerCard(
                                             error: WebResourceError?
                                         ) {
                                             if (request?.isForMainFrame == true) {
+                                                val msg = "Could not load video player. Check your connection and retry."
                                                 isLoading = false
-                                                onPlayerReadyChanged(false)
-                                                playbackError = "Could not load video player. Check your connection or open it in YouTube."
+                                                playbackError = msg
+                                                latestOnPlayback(false, false, 0.0)
+                                                latestOnReady(false)
+                                                latestOnError(msg)
                                             }
                                         }
 
@@ -294,13 +437,16 @@ fun YouTubeTaskPlayerCard(
                                         ) {
                                             val status = errorResponse?.statusCode ?: 0
                                             if (request?.isForMainFrame == true && status >= 400) {
-                                                isLoading = false
-                                                onPlayerReadyChanged(false)
-                                                playbackError = if (status == 403 || status == 404) {
+                                                val msg = if (status == 403 || status == 404) {
                                                     "This video is unavailable or embedding is restricted by its owner."
                                                 } else {
-                                                    "Video player error (HTTP $status). Try opening it in YouTube."
+                                                    "Video player error (HTTP $status). Please retry."
                                                 }
+                                                isLoading = false
+                                                playbackError = msg
+                                                latestOnPlayback(false, false, 0.0)
+                                                latestOnReady(false)
+                                                latestOnError(msg)
                                             }
                                         }
 
@@ -308,9 +454,12 @@ fun YouTubeTaskPlayerCard(
                                             view: WebView?,
                                             detail: RenderProcessGoneDetail?
                                         ): Boolean {
+                                            val msg = "Player process reset. Tap Retry to reload."
                                             isLoading = false
-                                            onPlayerReadyChanged(false)
-                                            playbackError = "Player process reset. Tap Retry or open in YouTube."
+                                            playbackError = msg
+                                            latestOnPlayback(false, false, 0.0)
+                                            latestOnReady(false)
+                                            latestOnError(msg)
                                             return true
                                         }
                                     }
@@ -368,7 +517,7 @@ fun YouTubeTaskPlayerCard(
                     )
                     Text(
                         text = autoViewNotice?.takeIf { it.isNotBlank() }
-                            ?: "Embedded playback is for convenience only — no timer is used as proof of a genuine view, and reward eligibility depends strictly on official/Admin verification. Do not solicit fake views, likes, or subscriptions.",
+                            ?: "In-app playback tracks active viewing time only. Task rewards are separate from YouTube's public view counts.",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

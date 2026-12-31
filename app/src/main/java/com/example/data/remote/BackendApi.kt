@@ -216,6 +216,76 @@ data class LeaderboardResponse(
 )
 
 @JsonClass(generateAdapter = true)
+data class AdminUserEarningDto(
+    val userId: String = "",
+    val displayName: String = "Unnamed",
+    val email: String = "",
+    val accountStatus: String = "ACTIVE",
+    val eligibleBcpEarned: Long = 0L,
+    val txCount: Int = 0,
+    val walletBalance: Long = 0L
+)
+
+@JsonClass(generateAdapter = true)
+data class AdminUserEarningsResponse(
+    val success: Boolean = false,
+    val sort: String = "HIGHEST_ELIGIBLE_BCP",
+    val serverTimeMillis: Long = 0L,
+    val entries: List<AdminUserEarningDto> = emptyList(),
+    val totalCount: Int = 0,
+    val page: Int = 1,
+    val limit: Int = 20,
+    val hasMore: Boolean = false,
+    val message: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class YouTubeWatchStartRequest(
+    val taskId: String
+)
+
+@JsonClass(generateAdapter = true)
+data class YouTubeWatchStartResponse(
+    val success: Boolean = false,
+    val alreadyClaimed: Boolean = false,
+    val sessionId: String = "",
+    val taskId: String = "",
+    val requiredSeconds: Int = 60,
+    val accumulatedPlayedSeconds: Int = 0,
+    val remainingSeconds: Int = 60,
+    val rewardBcp: Long = 0L,
+    val newBalance: Long = 0L,
+    val expiresAtMs: Long = 0L,
+    val serverTimeMillis: Long = 0L,
+    val message: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class YouTubeWatchHeartbeatRequest(
+    val sessionId: String,
+    val isPlaying: Boolean,
+    val playerTimeSeconds: Double? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class YouTubeWatchHeartbeatResponse(
+    val success: Boolean = false,
+    val sessionId: String = "",
+    val status: String = "",
+    val requiredSeconds: Int = 60,
+    val accumulatedPlayedSeconds: Int = 0,
+    val remainingSeconds: Int = 60,
+    val readyToComplete: Boolean = false,
+    val serverTimeMillis: Long = 0L,
+    val message: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class YouTubeWatchSessionRequest(
+    val sessionId: String
+)
+
+@JsonClass(generateAdapter = true)
 data class ChampionProgressDto(
     val id: String = "",
     val name: String = "",
@@ -498,6 +568,18 @@ interface CloudflareBackendApi {
     @POST("api/tasks/youtube-view-claim")
     suspend fun claimYouTubeViewsTaskReward(@Body body: YouTubeViewTaskClaimRequest): Response<TaskClaimResponse>
 
+    @POST("api/tasks/youtube-watch/start")
+    suspend fun startYouTubeWatchSession(@Body body: YouTubeWatchStartRequest): Response<YouTubeWatchStartResponse>
+
+    @POST("api/tasks/youtube-watch/heartbeat")
+    suspend fun heartbeatYouTubeWatchSession(@Body body: YouTubeWatchHeartbeatRequest): Response<YouTubeWatchHeartbeatResponse>
+
+    @POST("api/tasks/youtube-watch/complete")
+    suspend fun completeYouTubeWatchSession(@Body body: YouTubeWatchSessionRequest): Response<TaskClaimResponse>
+
+    @POST("api/tasks/youtube-watch/cancel")
+    suspend fun cancelYouTubeWatchSession(@Body body: YouTubeWatchSessionRequest): Response<AdminTaskActionResponse>
+
     @POST("api/tasks/create-with-diamond")
     suspend fun createTaskWithDiamond(@Body body: CreateTaskWithDiamondRequest): Response<CreateTaskWithDiamondResponse>
 
@@ -537,6 +619,14 @@ interface CloudflareBackendApi {
 
     @GET("api/withdrawals/eligibility")
     suspend fun getWithdrawalEligibility(): Response<WithdrawalEligibilityResponse>
+
+    @GET("api/admin/users/earnings")
+    suspend fun getAdminUserEarnings(
+        @Query("sort") sort: String = "HIGHEST_ELIGIBLE_BCP",
+        @Query("page") page: Int = 1,
+        @Query("limit") limit: Int = 20,
+        @Query("search") search: String = ""
+    ): Response<AdminUserEarningsResponse>
 
     @POST("api/admin/audit-log")
     suspend fun writeAdminAuditLog(@Body body: AdminAuditLogRequest): Response<AdminTaskActionResponse>

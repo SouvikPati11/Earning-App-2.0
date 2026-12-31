@@ -201,8 +201,8 @@ fun AuthenticatedAppScaffold(
     val pendingTaskClaims by mainViewModel.pendingTaskClaims.collectAsState()
     val championsProgress by mainViewModel.championsProgress.collectAsState()
     val championsLoading by mainViewModel.championsLoading.collectAsState()
+    val championsError by mainViewModel.championsError.collectAsState()
     val taskCategoriesConfig by mainViewModel.taskCategoriesConfig.collectAsState()
-    val leaderboardStates by mainViewModel.leaderboardStates.collectAsState()
     val adMobSettings by mainViewModel.adMobSettings.collectAsState()
     val ludoSettings by mainViewModel.ludoSettings.collectAsState()
     val gameContests by mainViewModel.gameContests.collectAsState()
@@ -864,7 +864,13 @@ fun AuthenticatedAppScaffold(
                                             mainViewModel.claimDailyCheckin()
                                         }
                                     },
-                                    campaignsError = campaignsLoadError
+                                    campaignsError = campaignsLoadError,
+                                    champions = championsProgress,
+                                    championsLoading = championsLoading,
+                                    championsError = championsError,
+                                    inFlightActions = inFlightActions,
+                                    onRefreshChampions = { mainViewModel.refreshChampions() },
+                                    onClaimChampion = { championId -> mainViewModel.claimChampionBonus(championId) }
                                 )
                             }
 
@@ -948,6 +954,7 @@ fun AuthenticatedAppScaffold(
                                     availableBcp = wallet.totalBalance,
                                     champions = championsProgress,
                                     championsLoading = championsLoading,
+                                    championsError = championsError,
                                     cmsPage = cmsConfig.pages["tasks"] ?: CmsPageConfig(),
                                     tasksEnabled = appConfig.tasksEnabled,
                                     inFlightActions = inFlightActions,
@@ -978,85 +985,17 @@ fun AuthenticatedAppScaffold(
                                             onResult = onResult
                                         )
                                     },
-                                    onClaimYouTubeViewsTask = { task, watchedSeconds, onResult ->
-                                        val act = context.findActivity()
-                                        if (!com.example.data.remote.BackendClientProvider.isConfigured()) {
-                                            val msg = com.example.domain.AdRewardFlowPolicy.BACKEND_NOT_CONFIGURED_MESSAGE
-                                            mainViewModel.emitMessage(msg)
-                                            onResult(Result.failure(IllegalStateException(msg)))
-                                        } else if (act == null) {
-                                            val msg = "Unable to open rewarded ad right now. Please retry."
-                                            mainViewModel.emitMessage(msg)
-                                            onResult(Result.failure(IllegalStateException(msg)))
-                                        } else {
-                                            fun attemptYouTubeClaimWithRetry(
-                                                network: com.example.data.model.AdNetworkType,
-                                                claimId: String,
-                                                attempt: Int
-                                            ) {
-                                                mainViewModel.claimYouTubeViewsTaskReward(
-                                                    taskId = task.id,
-                                                    watchedSeconds = watchedSeconds,
-                                                    adNetwork = network,
-                                                    verifiedAdClaimId = claimId,
-                                                    onResult = { res ->
-                                                        res.onSuccess { body ->
-                                                            claimingSubmissionId = null
-                                                            if (body.alreadyClaimed || body.rewardBcp > 0L) {
-                                                                onResult(Result.success(body.rewardBcp.coerceAtLeast(0L)))
-                                                            } else {
-                                                                onResult(Result.failure(IllegalStateException("Reward returned 0 BCP. Please retry.")))
-                                                            }
-                                                        }.onFailure { err ->
-                                                            val nextDelay = if (err is com.example.data.repository.EarningRepository.AdRewardVerificationPendingException) {
-                                                                com.example.domain.AdRewardFlowPolicy.pendingSsvRetryDelayMs(attempt)
-                                                            } else null
-                                                            if (nextDelay != null) {
-                                                                scaffoldScope.launch {
-                                                                    delay(nextDelay)
-                                                                    attemptYouTubeClaimWithRetry(network, claimId, attempt + 1)
-                                                                }
-                                                            } else {
-                                                                claimingSubmissionId = null
-                                                                onResult(Result.failure(err))
-                                                            }
-                                                        }
-                                                    }
-                                                )
-                                            }
-                                            claimingSubmissionId = task.id
-                                            activeAdsManager.showRewardedAd(
-                                                activity = act,
-                                                userId = currentUserId,
-                                                settings = adMobSettings,
-                                                placementTag = "task_claim",
-                                                isCashRewardPlacement = true,
-                                                submissionId = "ytv_${task.id}",
-                                                verifiedOnly = true,
-                                                onEarnedReward = { network, _, claimId ->
-                                                    if (claimId.isNullOrBlank()) {
-                                                        claimingSubmissionId = null
-                                                        val msg = "Server verification claim ID missing. Please retry."
-                                                        mainViewModel.emitMessage(msg)
-                                                        onResult(Result.failure(IllegalStateException(msg)))
-                                                    } else {
-                                                        attemptYouTubeClaimWithRetry(network, claimId, 0)
-                                                    }
-                                                },
-                                                onDismissedWithoutReward = {
-                                                    claimingSubmissionId = null
-                                                    val msg = "Watch the full rewarded ad to earn your YouTube Views BCP reward."
-                                                    mainViewModel.emitMessage(msg)
-                                                    onResult(Result.failure(IllegalStateException(msg)))
-                                                },
-                                                onFailedToShow = { msg ->
-                                                    claimingSubmissionId = null
-                                                    val fullMsg = "$msg You can retry once an ad is available."
-                                                    mainViewModel.emitMessage(fullMsg)
-                                                    onResult(Result.failure(IllegalStateException(fullMsg)))
-                                                }
-                                            )
-                                        }
+                                    onStartYouTubeWatchSession = { taskId ->
+                                        mainViewModel.startYouTubeWatchSession(taskId)
+                                    },
+                                    onHeartbeatYouTubeWatchSession = { sessionId, isPlaying, playerTimeSec ->
+                                        mainViewModel.heartbeatYouTubeWatchSession(sessionId, isPlaying, playerTimeSec)
+                                    },
+                                    onCompleteYouTubeWatchSession = { taskId, sessionId ->
+                                        mainViewModel.completeYouTubeWatchSession(taskId, sessionId)
+                                    },
+                                    onCancelYouTubeWatchSession = { sessionId ->
+                                        mainViewModel.cancelYouTubeWatchSession(sessionId)
                                     }
                                 )
                             }
@@ -1239,11 +1178,6 @@ fun AuthenticatedAppScaffold(
                                     isAdmin = isAdmin,
                                     preferences = prefs,
                                     cmsConfig = cmsConfig,
-                                    currentUserId = currentUserId,
-                                    leaderboardStates = leaderboardStates,
-                                    onLoadLeaderboard = { type, refresh, loadMore ->
-                                        mainViewModel.loadLeaderboard(type, refresh, loadMore)
-                                    },
                                     onUpdateName = { name -> mainViewModel.updateDisplayName(name) },
                                     onSetTheme = { t -> mainViewModel.setThemePreference(t) },
                                     onSetHaptics = { h -> mainViewModel.setHapticsEnabled(h) },

@@ -92,6 +92,11 @@ import {
   buildHighBcpLeaderboard,
   buildMostReferLeaderboard,
   buildTodayEarningLeaderboard,
+  aggregateEligibleBcpEarnings,
+  buildAdminUserEarningsList,
+  YOUTUBE_WATCH_HEARTBEAT_MAX_MS,
+  advanceYouTubeWatchSession,
+  evaluateYouTubeWatchCompletion,
 } from "../src/security.ts";
 
 async function generateEcdsaKeyPairAndDerSig(message) {
@@ -2652,4 +2657,196 @@ test("Five Updates: withdrawal eligibility counts all valid BCP earning sources 
   );
   assert.equal(today.length, 1);
   assert.equal(today[0].score, 40);
+});
+
+test("Five Issues: aggregateEligibleBcpEarnings deduplicates idempotency keys, excludes reversals, Referral/Fixed/incomplete/unverified, and counts AUTO_VIEW_60S", () => {
+  const nowMs = Date.parse("2026-12-30T12:00:00Z");
+  const windowStart = nowMs - 86_400_000;
+  const agg = aggregateEligibleBcpEarnings(
+    [
+      // Eligible valid credits
+      { id: "tx_1", idempotencyKey: "k_scratch", type: "CREDIT", source: "SCRATCH_CARD", status: "COMPLETED", currencyBucket: "BCP", amount: 12, createdAtMs: nowMs - 1000 },
+      // Duplicate idempotencyKey must be ignored
+      { id: "tx_1_dup", idempotencyKey: "k_scratch", type: "CREDIT", source: "SCRATCH_CARD", status: "COMPLETED", currencyBucket: "BCP", amount: 12, createdAtMs: nowMs - 900 },
+      // Eligible Spin Wheel, Quiz, AdMob SSV, AUTO_VIEW_60S Task Reward
+      { id: "tx_2", idempotencyKey: "k_spin", type: "CREDIT", source: "SPIN_WHEEL", status: "COMPLETED", currencyBucket: "BCP", amount: 8, createdAtMs: nowMs - 1000 },
+      { id: "tx_3", idempotencyKey: "k_quiz", type: "CREDIT", source: "QUIZ_REWARD", status: "COMPLETED", currencyBucket: "BCP", amount: 15, createdAtMs: nowMs - 1000 },
+      { id: "tx_4", idempotencyKey: "k_ytv", type: "CREDIT", source: "TASK_REWARD", status: "COMPLETED", currencyBucket: "BCP", verificationMode: "AUTO_VIEW_60S", amount: 20, createdAtMs: nowMs - 1000 },
+      { id: "tx_5", idempotencyKey: "k_admob", type: "CREDIT", source: "ADMOB_REWARD", status: "COMPLETED", currencyBucket: "BCP", verificationMode: "SSV", ssvVerified: true, amount: 5, createdAtMs: nowMs - 1000 },
+      // Reversed transaction via status=REVERSED
+      { id: "tx_rev_self", idempotencyKey: "k_rev_self", type: "CREDIT", source: "SCRATCH_CARD", status: "REVERSED", currencyBucket: "BCP", amount: 100, createdAtMs: nowMs - 1000 },
+      // Reversed transaction via companion REVERSAL entry referencing idempotencyKey
+      { id: "tx_orig", idempotencyKey: "k_orig", type: "CREDIT", source: "TASK_REWARD", status: "COMPLETED", currencyBucket: "BCP", amount: 50, createdAtMs: nowMs - 1000 },
+      { id: "tx_rev_entry", type: "REVERSAL", referenceId: "k_orig", status: "COMPLETED", currencyBucket: "BCP", amount: 50, createdAtMs: nowMs - 500 },
+      // Excluded sources & invalid statuses/buckets/callbacks
+      { id: "tx_ref", type: "CREDIT", source: "REFERRAL_BONUS", status: "COMPLETED", currencyBucket: "BCP", amount: 500, createdAtMs: nowMs - 1000 },
+      { id: "tx_fixed", type: "CREDIT", source: "FIXED_BCP", status: "COMPLETED", currencyBucket: "BCP", amount: 300, createdAtMs: nowMs - 1000 },
+      { id: "tx_pending", type: "CREDIT", source: "TASK_REWARD", status: "PENDING", currencyBucket: "BCP", amount: 90, createdAtMs: nowMs - 1000 },
+      { id: "tx_failed", type: "CREDIT", source: "TASK_REWARD", status: "FAILED", currencyBucket: "BCP", amount: 90, createdAtMs: nowMs - 1000 },
+      { id: "tx_gp", type: "CREDIT", source: "LUDO_MATCH", status: "COMPLETED", currencyBucket: "GAME_POINTS", amount: 90, createdAtMs: nowMs - 1000 },
+      { id: "tx_cb", type: "CREDIT", source: "ADMOB_REWARD", status: "COMPLETED", currencyBucket: "BCP", verificationMode: "CLIENT_CALLBACK", ssvVerified: false, amount: 40, createdAtMs: nowMs - 1000 },
+      // Outside window
+      { id: "tx_old", idempotencyKey: "k_old", type: "CREDIT", source: "TASK_REWARD", status: "COMPLETED", currencyBucket: "BCP", amount: 200, createdAtMs: windowStart - 5000 },
+    ],
+    windowStart
+  );
+  // 12 + 8 + 15 + 20 + 5 = 60 BCP across 5 transactions
+  assert.deepEqual(agg, { totalBcp: 60, txCount: 5 });
+});
+
+test("Five Issues: buildAdminUserEarningsList ranks strictly by eligible BCP transactions (not wallet balance) with search and pagination", () => {
+  const users = [
+    { userId: "u_rich_wallet", displayName: "Rich Wallet", email: "rich@example.com", accountStatus: "ACTIVE", walletBalance: 9999 },
+    { userId: "u_top_earner", displayName: "Top Earner", email: "top@example.com", accountStatus: "ACTIVE", walletBalance: 10 },
+    { userId: "u_mid_earner", displayName: "Mid Earner", email: "mid@example.com", accountStatus: "SUSPENDED", walletBalance: 50 },
+  ];
+  const txs = [
+    { id: "a", userId: "u_rich_wallet", type: "CREDIT", source: "REFERRAL_BONUS", status: "COMPLETED", currencyBucket: "BCP", amount: 9000 },
+    { id: "b", userId: "u_rich_wallet", type: "CREDIT", source: "FIXED_BCP", status: "COMPLETED", currencyBucket: "BCP", amount: 999 },
+    { id: "c", userId: "u_top_earner", idempotencyKey: "c1", type: "CREDIT", source: "TASK_REWARD", status: "COMPLETED", currencyBucket: "BCP", amount: 80 },
+    { id: "c_dup", userId: "u_top_earner", idempotencyKey: "c1", type: "CREDIT", source: "TASK_REWARD", status: "COMPLETED", currencyBucket: "BCP", amount: 80 },
+    { id: "d", userId: "u_top_earner", type: "CREDIT", source: "QUIZ_REWARD", status: "COMPLETED", currencyBucket: "BCP", amount: 15 },
+    { id: "e", userId: "u_mid_earner", type: "CREDIT", source: "SCRATCH_CARD", status: "COMPLETED", currencyBucket: "BCP", amount: 40 },
+  ];
+
+  const page1 = buildAdminUserEarningsList(users, txs, { page: 1, limit: 2 });
+  assert.equal(page1.totalCount, 3);
+  assert.equal(page1.hasMore, true);
+  assert.deepEqual(page1.entries.map((r) => [r.userId, r.eligibleBcpEarned, r.txCount, r.walletBalance]), [
+    ["u_top_earner", 95, 2, 10],
+    ["u_mid_earner", 40, 1, 50],
+  ]);
+
+  const page2 = buildAdminUserEarningsList(users, txs, { page: 2, limit: 2 });
+  assert.equal(page2.hasMore, false);
+  assert.deepEqual(page2.entries.map((r) => [r.userId, r.eligibleBcpEarned, r.walletBalance]), [
+    ["u_rich_wallet", 0, 9999],
+  ]);
+
+  const searched = buildAdminUserEarningsList(users, txs, { search: "mid@example" });
+  assert.equal(searched.totalCount, 1);
+  assert.equal(searched.entries[0].userId, "u_mid_earner");
+});
+
+test("Five Issues: resolveQuizRewardRule accepts snake_case reward_bcp and still rejects zero or invalid configs", () => {
+  const snakeWithKey = resolveQuizRewardRule(
+    JSON.stringify({ games: [{ gameKey: "quiz", enabled: true, reward_bcp: 15 }] })
+  );
+  assert.equal(snakeWithKey.ok, true);
+  assert.equal(snakeWithKey.rewardBcp, 15);
+
+  const snakeZero = resolveQuizRewardRule(
+    JSON.stringify({ games: [{ gameKey: "quiz", enabled: true, reward_bcp: 0 }] })
+  );
+  assert.equal(snakeZero.ok, false);
+  assert.equal(snakeZero.status, 400);
+});
+
+test("Five Issues: YouTube watch session enforces active playback, clamps skip deltas, rejects premature completion, and honors terminal states", () => {
+  const startMs = Date.parse("2026-12-30T12:00:00Z");
+  let session = {
+    status: "ACTIVE",
+    startedAtMs: startMs,
+    lastHeartbeatAtMs: startMs,
+    lastPlaying: false,
+    accumulatedPlayedMs: 0,
+    requiredSeconds: 60,
+    expiresAtMs: startMs + 30 * 60 * 1000,
+    lastPlayerTimeSeconds: 0,
+  };
+
+  // While paused/buffering (lastPlaying=false), even after 10s wall time, zero active ms accrue.
+  const pausedBeat = advanceYouTubeWatchSession(session, { isPlaying: false, nowMs: startMs + 10_000, playerTimeSeconds: 0 });
+  assert.equal(pausedBeat.ok, true);
+  assert.equal(pausedBeat.deltaCreditedMs, 0);
+  assert.equal(pausedBeat.nextAccumulatedPlayedMs, 0);
+
+  // First transition to playing credits 0 for the prior paused window, starts tracking.
+  const startPlay = advanceYouTubeWatchSession(
+    { ...session, lastHeartbeatAtMs: startMs + 10_000, lastPlaying: false },
+    { isPlaying: true, nowMs: startMs + 10_000, playerTimeSeconds: 0 }
+  );
+  assert.equal(startPlay.deltaCreditedMs, 0);
+  assert.equal(startPlay.nextLastPlaying, true);
+  session = {
+    ...session,
+    lastHeartbeatAtMs: startPlay.nextLastHeartbeatAtMs,
+    lastPlaying: startPlay.nextLastPlaying,
+    accumulatedPlayedMs: startPlay.nextAccumulatedPlayedMs,
+    lastPlayerTimeSeconds: 0,
+  };
+
+  // Trying to cheat with a huge 120s gap between heartbeats clamps delta to YOUTUBE_WATCH_HEARTBEAT_MAX_MS (15s).
+  const hugeGap = advanceYouTubeWatchSession(session, { isPlaying: true, nowMs: startMs + 130_000, playerTimeSeconds: 120 });
+  assert.equal(hugeGap.ok, true);
+  assert.equal(hugeGap.deltaCreditedMs, YOUTUBE_WATCH_HEARTBEAT_MAX_MS);
+  assert.equal(hugeGap.readyToComplete, false);
+  assert.equal(hugeGap.remainingSeconds, 45);
+
+  // Rewind attempt (< -0.5s delta) caps credited ms to <= 1000ms.
+  const rewindBeat = advanceYouTubeWatchSession(
+    { ...session, lastHeartbeatAtMs: startMs + 15_000, lastPlaying: true, lastPlayerTimeSeconds: 10 },
+    { isPlaying: true, nowMs: startMs + 25_000, playerTimeSeconds: 2 }
+  );
+  assert.equal(rewindBeat.deltaCreditedMs, 1000);
+
+  // Premature complete rejected
+  const premature = evaluateYouTubeWatchCompletion(session, startMs + 20_000);
+  assert.equal(premature.ok, false);
+  assert.equal(premature.status, 400);
+
+  // Four valid 15s active beats reach 60s -> completion succeeds
+  let t = startMs;
+  session = {
+    status: "ACTIVE",
+    startedAtMs: startMs,
+    lastHeartbeatAtMs: startMs,
+    lastPlaying: true,
+    accumulatedPlayedMs: 0,
+    requiredSeconds: 60,
+    expiresAtMs: startMs + 30 * 60 * 1000,
+    lastPlayerTimeSeconds: 0,
+  };
+  for (let i = 1; i <= 4; i++) {
+    t += 15_000;
+    const step = advanceYouTubeWatchSession(session, { isPlaying: true, nowMs: t, playerTimeSeconds: i * 15 });
+    assert.equal(step.ok, true);
+    session = {
+      ...session,
+      lastHeartbeatAtMs: step.nextLastHeartbeatAtMs,
+      lastPlaying: step.nextLastPlaying,
+      accumulatedPlayedMs: step.nextAccumulatedPlayedMs,
+      lastPlayerTimeSeconds: i * 15,
+    };
+  }
+  assert.equal(session.accumulatedPlayedMs, 60_000);
+  assert.equal(evaluateYouTubeWatchCompletion(session, t).ok, true);
+
+  // Terminal states (REWARDED, CANCELLED, expired) reject further heartbeats and completions
+  const rewardedRes = advanceYouTubeWatchSession({ ...session, status: "REWARDED" }, { isPlaying: true, nowMs: t + 1000 });
+  assert.equal(rewardedRes.ok, false);
+  assert.equal(rewardedRes.status, 409);
+  const rewardedComplete = evaluateYouTubeWatchCompletion({ ...session, status: "REWARDED" }, t + 1000);
+  assert.equal(rewardedComplete.ok, false);
+  assert.equal(rewardedComplete.status, 409);
+
+  const cancelledBeat = advanceYouTubeWatchSession({ ...session, status: "CANCELLED" }, { isPlaying: true, nowMs: t + 1000 });
+  assert.equal(cancelledBeat.ok, false);
+  assert.equal(cancelledBeat.status, 400);
+
+  const expiredBeat = advanceYouTubeWatchSession(session, { isPlaying: true, nowMs: session.expiresAtMs + 1000 });
+  assert.equal(expiredBeat.ok, false);
+  assert.equal(expiredBeat.status, 410);
+});
+
+test("Five Issues: handleAdminChampionDelete checks Firestore delete status and does not fake success", async () => {
+  const fs = await import("node:fs");
+  const path = await import("node:path");
+  const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../../..");
+  const workerSrc = fs.readFileSync(path.join(repoRoot, "backend/cloudflare-worker/src/index.ts"), "utf8");
+  const start = workerSrc.indexOf("async function handleAdminChampionDelete(");
+  assert.ok(start > 0, "Expected handleAdminChampionDelete");
+  const body = workerSrc.slice(start, start + 1800);
+  assert.ok(body.includes("if (!delRes.ok)"), "handleAdminChampionDelete must check delRes.ok");
+  assert.ok(body.includes("delRes.status === 404"), "handleAdminChampionDelete must return 404 when missing");
 });

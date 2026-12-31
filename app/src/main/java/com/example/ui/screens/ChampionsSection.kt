@@ -46,6 +46,7 @@ fun ChampionsSection(
     inFlightActions: Set<String>,
     onRefresh: () -> Unit,
     onClaim: (championId: String) -> Unit,
+    errorMessage: String? = null,
     modifier: Modifier = Modifier
 ) {
     LaunchedEffect(Unit) { onRefresh() }
@@ -87,6 +88,31 @@ fun ChampionsSection(
                 modifier = Modifier.fillMaxWidth().padding(24.dp),
                 horizontalArrangement = Arrangement.Center
             ) { CircularProgressIndicator(modifier = Modifier.size(28.dp)) }
+        } else if (!errorMessage.isNullOrBlank() && visibleChampions.isEmpty()) {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f),
+                modifier = Modifier.fillMaxWidth().testTag("champions_error_card")
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(14.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = errorMessage,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.weight(1f)
+                    )
+                    androidx.compose.material3.TextButton(
+                        onClick = onRefresh,
+                        modifier = Modifier.testTag("retry_champions_button")
+                    ) {
+                        Text("Retry")
+                    }
+                }
+            }
         } else if (visibleChampions.isEmpty()) {
             Surface(
                 shape = RoundedCornerShape(16.dp),

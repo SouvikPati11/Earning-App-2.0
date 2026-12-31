@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -45,6 +46,7 @@ import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material.icons.filled.SupportAgent
 import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material.icons.filled.TrendingUp
 import androidx.compose.material.icons.filled.Web
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DatePicker
@@ -58,6 +60,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -104,6 +107,7 @@ import com.example.ui.components.Arena3dCompactButton
 import com.example.ui.components.Arena3dIconBadge
 import com.example.ui.components.Arena3dPageHeroHeader
 import com.example.ui.components.Arena3dPillTab
+import com.example.ui.components.Arena3dSecondaryButton
 import com.example.ui.components.Arena3dTextField
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.SectionHeader
@@ -184,6 +188,7 @@ fun AdminPanelScreen(
     var historyLimit by remember { mutableIntStateOf(20) }
 
     val users by adminViewModel.users.collectAsState()
+    val adminUserEarnings by adminViewModel.adminUserEarnings.collectAsState()
     val wallets by adminViewModel.wallets.collectAsState()
     val diamondWallets by adminViewModel.diamondWallets.collectAsState()
     val diamondLedger by adminViewModel.diamondLedger.collectAsState()
@@ -588,6 +593,35 @@ fun AdminPanelScreen(
                 if (!showGlobalLedger) {
                     item {
                         var query by remember { mutableStateOf("") }
+                        var sortByEligibleBcp by remember { mutableStateOf(false) }
+
+                        LaunchedEffect(sortByEligibleBcp, query) {
+                            if (sortByEligibleBcp) {
+                                adminViewModel.loadAdminUserEarnings(search = query, refresh = true)
+                            }
+                        }
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Arena3dPillTab(
+                                selected = !sortByEligibleBcp,
+                                label = "All Users",
+                                icon = Icons.Filled.People,
+                                onClick = { sortByEligibleBcp = false },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("admin_users_sort_default")
+                            )
+                            Arena3dPillTab(
+                                selected = sortByEligibleBcp,
+                                label = "Highest Eligible BCP",
+                                icon = Icons.Filled.TrendingUp,
+                                onClick = { sortByEligibleBcp = true },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("admin_users_sort_eligible_bcp")
+                            )
+                        }
+                        Spacer(Modifier.height(10.dp))
                         Arena3dTextField(
                             value = query,
                             onValueChange = { query = it },
@@ -595,6 +629,125 @@ fun AdminPanelScreen(
                             leadingIcon = Icons.Filled.Search
                         )
                         Spacer(Modifier.height(10.dp))
+
+                        if (sortByEligibleBcp) {
+                            when {
+                                adminUserEarnings.isLoading && adminUserEarnings.entries.isEmpty() -> {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(24.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        androidx.compose.material3.CircularProgressIndicator()
+                                    }
+                                }
+                                !adminUserEarnings.error.isNullOrBlank() && adminUserEarnings.entries.isEmpty() -> {
+                                    Arena3dCard(
+                                        accentColor = CoralDanger,
+                                        contentPadding = PaddingValues(14.dp)
+                                    ) {
+                                        Text(
+                                            text = adminUserEarnings.error.orEmpty(),
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = CoralDanger
+                                        )
+                                        Spacer(Modifier.height(8.dp))
+                                        Arena3dCompactButton(
+                                            text = "Retry",
+                                            icon = Icons.Filled.Refresh,
+                                            onClick = { adminViewModel.loadAdminUserEarnings(search = query, refresh = true) },
+                                            modifier = Modifier.testTag("admin_users_earnings_retry_button")
+                                        )
+                                    }
+                                }
+                                adminUserEarnings.entries.isEmpty() -> {
+                                    EmptyStateCard(
+                                        "No Matching Users",
+                                        "No verified eligible BCP earning records match your filter."
+                                    )
+                                }
+                                else -> {
+                                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        Text(
+                                            text = "Sorted by verified eligible BCP transactions (excludes referrals, fixed bonuses, pending/reversed/duplicate entries). Showing ${adminUserEarnings.entries.size} of ${adminUserEarnings.totalCount}.",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        adminUserEarnings.entries.forEachIndexed { idx, entry ->
+                                            val matchedUser = usersById[entry.userId]
+                                            Arena3dCard(
+                                                accentColor = EmeraldPrimary,
+                                                contentPadding = PaddingValues(14.dp),
+                                                modifier = Modifier.testTag("admin_earning_user_row_${entry.userId}")
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Column(modifier = Modifier.weight(1f)) {
+                                                        Text(
+                                                            text = "#${idx + 1} • ${entry.displayName}",
+                                                            style = MaterialTheme.typography.titleMedium,
+                                                            fontWeight = FontWeight.SemiBold
+                                                        )
+                                                        if (entry.email.isNotBlank()) {
+                                                            Text(
+                                                                text = entry.email,
+                                                                style = MaterialTheme.typography.bodySmall,
+                                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                            )
+                                                        }
+                                                        Text(
+                                                            text = "UID: ${entry.userId}",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                        )
+                                                    }
+                                                    StatusPill(
+                                                        text = "+${formatBcp(entry.eligibleBcpEarned)} BCP",
+                                                        containerColor = EmeraldPrimary.copy(alpha = 0.14f),
+                                                        contentColor = EmeraldPrimary
+                                                    )
+                                                }
+                                                Spacer(Modifier.height(6.dp))
+                                                Text(
+                                                    text = "Eligible Earned: ${formatBcp(entry.eligibleBcpEarned)} BCP (${entry.txCount} verified txs)",
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    fontWeight = FontWeight.Medium,
+                                                    color = EmeraldPrimary
+                                                )
+                                                Text(
+                                                    text = "Wallet Balance (separate): ${formatBcp(entry.walletBalance)} BCP • Status: ${entry.accountStatus}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                                if (matchedUser != null) {
+                                                    Spacer(Modifier.height(8.dp))
+                                                    Arena3dCompactButton(
+                                                        text = "Activity",
+                                                        icon = Icons.Filled.History,
+                                                        filled = false,
+                                                        onClick = { inspectTargetUser = matchedUser }
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        if (adminUserEarnings.hasMore) {
+                                            Arena3dSecondaryButton(
+                                                text = if (adminUserEarnings.isLoading) "Loading..." else "Load More Users",
+                                                enabled = !adminUserEarnings.isLoading,
+                                                onClick = { adminViewModel.loadAdminUserEarnings(search = query, refresh = false, loadMore = true) },
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .testTag("admin_users_earnings_load_more")
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
                         val filtered = users.filter {
                             query.isBlank() ||
                                 it.displayName.contains(query, ignoreCase = true) ||
@@ -673,6 +826,7 @@ fun AdminPanelScreen(
                                     }
                                 }
                             }
+                        }
                         }
                     }
                 } else {

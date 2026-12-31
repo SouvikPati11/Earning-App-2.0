@@ -2741,6 +2741,7 @@ export function resolveQuizRewardRule(rawMiniPayloadJson: string): ResolvedQuizR
         gameKey?: string;
         enabled?: boolean;
         rewardBcp?: unknown;
+        reward_bcp?: unknown;
         rewardedAdEnabled?: boolean;
         dailyRewardLimit?: unknown;
         dailyLimit?: unknown;
@@ -2767,8 +2768,12 @@ export function resolveQuizRewardRule(rawMiniPayloadJson: string): ResolvedQuizR
       enabled = quizRule.enabled !== false;
       rewardedAdEnabled = quizRule.rewardedAdEnabled !== false;
 
-      if (quizRule.rewardBcp !== undefined && quizRule.rewardBcp !== null) {
-        if (typeof quizRule.rewardBcp === "string" && quizRule.rewardBcp.trim() === "") {
+      const rawReward =
+        quizRule.rewardBcp !== undefined && quizRule.rewardBcp !== null
+          ? quizRule.rewardBcp
+          : quizRule.reward_bcp;
+      if (rawReward !== undefined && rawReward !== null) {
+        if (typeof rawReward === "string" && rawReward.trim() === "") {
           return {
             ok: false,
             status: 500,
@@ -2779,7 +2784,7 @@ export function resolveQuizRewardRule(rawMiniPayloadJson: string): ResolvedQuizR
             dailyLimit: 0,
           };
         }
-        const numeric = Number(quizRule.rewardBcp);
+        const numeric = Number(rawReward);
         if (!Number.isFinite(numeric)) {
           return {
             ok: false,
@@ -3066,6 +3071,308 @@ export function buildTodayEarningLeaderboard(
       metricLabel: `${x.score} BCP`,
     };
   });
+}
+
+export interface EligibleEarningTxRecord {
+  id?: string;
+  idempotencyKey?: string;
+  referenceId?: string;
+  userId?: string;
+  type?: string;
+  source?: string;
+  status?: string;
+  withdrawableEligible?: boolean;
+  currencyBucket?: string;
+  ssvVerified?: boolean;
+  verificationMode?: string;
+  amount: number;
+  createdAtMs: number;
+}
+
+/**
+ * Aggregates genuinely credited, deduplicated, non-reversed eligible BCP earnings
+ * for a single user or window. Reversals referencing an earlier transaction
+ * (`type === "REVERSAL"` or `status === "REVERSED"`) exclude that transaction so
+ * reversed or duplicate records can never inflate withdrawal eligibility or Admin rankings.
+ */
+export function aggregateEligibleBcpEarnings(
+  txs: EligibleEarningTxRecord[],
+  windowStartMs = 0
+): { totalBcp: number; txCount: number } {
+  const reversedRefs = new Set<string>();
+  for (const tx of txs) {
+    const type = String(tx.type ?? "").trim().toUpperCase();
+    const status = String(tx.status ?? "").trim().toUpperCase();
+    if (type === "REVERSAL" || status === "REVERSED") {
+      const refId = String(tx.referenceId ?? "").trim();
+      const idem = String(tx.idempotencyKey ?? "").trim();
+      const id = String(tx.id ?? "").trim();
+      if (refId) reversedRefs.add(refId);
+      if (idem) reversedRefs.add(idem);
+      if (id && status === "REVERSED") reversedRefs.add(id);
+    }
+  }
+
+  const seenKeys = new Set<string>();
+  let totalBcp = 0;
+  let txCount = 0;
+
+  for (const tx of txs) {
+    if (!isEligibleWithdrawalEarningTx(tx)) continue;
+    const id = String(tx.id ?? "").trim();
+    const idem = String(tx.idempotencyKey ?? "").trim();
+    const refId = String(tx.referenceId ?? "").trim();
+    if (
+      (id && reversedRefs.has(id)) ||
+      (idem && reversedRefs.has(idem)) ||
+      (refId && reversedRefs.has(refId))
+    ) {
+      continue;
+    }
+    const dedupKey = idem ? `idem:${idem}` : id ? `id:${id}` : "";
+    if (dedupKey) {
+      if (seenKeys.has(dedupKey)) continue;
+      seenKeys.add(dedupKey);
+    }
+    if (windowStartMs > 0 && (!tx.createdAtMs || tx.createdAtMs < windowStartMs)) continue;
+    const amt = Math.max(0, Math.floor(Number(tx.amount ?? 0)));
+    if (amt <= 0) continue;
+    totalBcp += amt;
+    txCount += 1;
+  }
+
+  return { totalBcp, txCount };
+}
+
+export interface AdminUserProfileRecord {
+  userId: string;
+  displayName?: string;
+  email?: string;
+  accountStatus?: string;
+  walletBalance?: number;
+}
+
+export interface AdminUserEarningEntry {
+  userId: string;
+  displayName: string;
+  email: string;
+  accountStatus: string;
+  eligibleBcpEarned: number;
+  txCount: number;
+  walletBalance: number;
+}
+
+/**
+ * Computes Admin-only user ranking sorted strictly by total eligible BCP earnings
+ * (descending) aggregated from genuine COMPLETED CREDIT BCP transactions — never by
+ * wallet balance alone. Deduplicates duplicate transaction records and removes reversed ones.
+ */
+export function buildAdminUserEarningsList(
+  users: AdminUserProfileRecord[],
+  txs: EligibleEarningTxRecord[],
+  opts: { search?: string; page?: number; limit?: number } = {}
+): {
+  entries: AdminUserEarningEntry[];
+  totalCount: number;
+  page: number;
+  limit: number;
+  hasMore: boolean;
+} {
+  const byUser = new Map<string, EligibleEarningTxRecord[]>();
+  for (const tx of txs) {
+    const uid = String(tx.userId ?? "").trim();
+    if (!uid) continue;
+    let bucket = byUser.get(uid);
+    if (!bucket) {
+      bucket = [];
+      byUser.set(uid, bucket);
+    }
+    bucket.push(tx);
+  }
+
+  const query = String(opts.search ?? "").trim().toLowerCase();
+  const rows: AdminUserEarningEntry[] = [];
+  for (const u of users) {
+    const uid = String(u.userId ?? "").trim();
+    if (!uid) continue;
+    const displayName = String(u.displayName ?? "").trim() || "Unnamed";
+    const email = String(u.email ?? "").trim();
+    if (query) {
+      const matched =
+        displayName.toLowerCase().includes(query) ||
+        email.toLowerCase().includes(query) ||
+        uid.toLowerCase().includes(query);
+      if (!matched) continue;
+    }
+    const agg = aggregateEligibleBcpEarnings(byUser.get(uid) ?? []);
+    rows.push({
+      userId: uid,
+      displayName,
+      email,
+      accountStatus: String(u.accountStatus ?? "ACTIVE").trim().toUpperCase() || "ACTIVE",
+      eligibleBcpEarned: agg.totalBcp,
+      txCount: agg.txCount,
+      walletBalance: Math.max(0, Math.floor(Number(u.walletBalance ?? 0))),
+    });
+  }
+
+  rows.sort((a, b) => {
+    if (b.eligibleBcpEarned !== a.eligibleBcpEarned) return b.eligibleBcpEarned - a.eligibleBcpEarned;
+    if (b.txCount !== a.txCount) return b.txCount - a.txCount;
+    return a.userId.localeCompare(b.userId);
+  });
+
+  const safeLimit = Math.max(1, Math.min(100, Math.floor(Number(opts.limit ?? 20)) || 20));
+  const safePage = Math.max(1, Math.floor(Number(opts.page ?? 1)) || 1);
+  const start = (safePage - 1) * safeLimit;
+  const entries = rows.slice(start, start + safeLimit);
+  return {
+    entries,
+    totalCount: rows.length,
+    page: safePage,
+    limit: safeLimit,
+    hasMore: start + safeLimit < rows.length,
+  };
+}
+
+// --- Server-Authoritative YouTube Watch Session (NO AD) ---
+
+export const YOUTUBE_WATCH_HEARTBEAT_MAX_MS = 15_000;
+export const YOUTUBE_WATCH_SESSION_TTL_MS = 30 * 60 * 1000;
+
+export interface YouTubeWatchSessionState {
+  status: string;
+  startedAtMs: number;
+  lastHeartbeatAtMs: number;
+  lastPlaying: boolean;
+  accumulatedPlayedMs: number;
+  requiredSeconds: number;
+  expiresAtMs: number;
+  lastPlayerTimeSeconds?: number;
+}
+
+export interface YouTubeWatchAdvanceResult {
+  ok: boolean;
+  status: number;
+  message: string;
+  nextAccumulatedPlayedMs: number;
+  nextLastPlaying: boolean;
+  nextLastHeartbeatAtMs: number;
+  deltaCreditedMs: number;
+  remainingSeconds: number;
+  readyToComplete: boolean;
+}
+
+/**
+ * Advances active playback time strictly using server wall-clock elapsed time since the
+ * previous heartbeat — ONLY when the previous heartbeat confirmed active playback
+ * (`lastPlaying === true`) and the session is still ACTIVE & unexpired.
+ * Each heartbeat delta is clamped to YOUTUBE_WATCH_HEARTBEAT_MAX_MS so clients cannot
+ * skip ahead, fake timers, or credit backgrounded/paused/buffering intervals.
+ */
+export function advanceYouTubeWatchSession(
+  session: YouTubeWatchSessionState,
+  input: { isPlaying: boolean; nowMs: number; playerTimeSeconds?: number }
+): YouTubeWatchAdvanceResult {
+  const statusUpper = String(session.status ?? "").trim().toUpperCase();
+  const requiredMs = Math.max(15, Math.floor(Number(session.requiredSeconds ?? 60))) * 1000;
+  if (statusUpper !== "ACTIVE") {
+    return {
+      ok: false,
+      status: statusUpper === "REWARDED" ? 409 : 400,
+      message:
+        statusUpper === "REWARDED"
+          ? "This watch session has already been rewarded."
+          : "This watch session is no longer active.",
+      nextAccumulatedPlayedMs: Math.max(0, Math.floor(session.accumulatedPlayedMs)),
+      nextLastPlaying: false,
+      nextLastHeartbeatAtMs: input.nowMs,
+      deltaCreditedMs: 0,
+      remainingSeconds: Math.max(0, Math.ceil((requiredMs - session.accumulatedPlayedMs) / 1000)),
+      readyToComplete: statusUpper === "REWARDED",
+    };
+  }
+  if (!session.expiresAtMs || input.nowMs > session.expiresAtMs) {
+    return {
+      ok: false,
+      status: 410,
+      message: "Watch session expired. Please reopen the task to start again.",
+      nextAccumulatedPlayedMs: Math.max(0, Math.floor(session.accumulatedPlayedMs)),
+      nextLastPlaying: false,
+      nextLastHeartbeatAtMs: input.nowMs,
+      deltaCreditedMs: 0,
+      remainingSeconds: Math.max(0, Math.ceil((requiredMs - session.accumulatedPlayedMs) / 1000)),
+      readyToComplete: false,
+    };
+  }
+
+  const prevAccum = Math.max(0, Math.floor(Number(session.accumulatedPlayedMs ?? 0)));
+  const elapsedServerMs = Math.max(0, Math.floor(input.nowMs - Number(session.lastHeartbeatAtMs ?? input.nowMs)));
+  let deltaCreditedMs = 0;
+
+  if (session.lastPlaying && elapsedServerMs > 0) {
+    deltaCreditedMs = Math.min(elapsedServerMs, YOUTUBE_WATCH_HEARTBEAT_MAX_MS);
+    if (
+      typeof input.playerTimeSeconds === "number" &&
+      Number.isFinite(input.playerTimeSeconds) &&
+      typeof session.lastPlayerTimeSeconds === "number" &&
+      Number.isFinite(session.lastPlayerTimeSeconds)
+    ) {
+      const playerDeltaSec = input.playerTimeSeconds - session.lastPlayerTimeSeconds;
+      if (playerDeltaSec < -0.5) {
+        deltaCreditedMs = Math.min(deltaCreditedMs, 1000);
+      }
+    }
+  }
+
+  const nextAccum = Math.min(requiredMs, prevAccum + deltaCreditedMs);
+  const remainingMs = Math.max(0, requiredMs - nextAccum);
+  return {
+    ok: true,
+    status: 200,
+    message: "",
+    nextAccumulatedPlayedMs: nextAccum,
+    nextLastPlaying: Boolean(input.isPlaying),
+    nextLastHeartbeatAtMs: input.nowMs,
+    deltaCreditedMs,
+    remainingSeconds: Math.ceil(remainingMs / 1000),
+    readyToComplete: nextAccum >= requiredMs,
+  };
+}
+
+export function evaluateYouTubeWatchCompletion(
+  session: YouTubeWatchSessionState,
+  nowMs: number
+): { ok: boolean; status: number; message: string; remainingSeconds: number } {
+  const statusUpper = String(session.status ?? "").trim().toUpperCase();
+  const requiredMs = Math.max(15, Math.floor(Number(session.requiredSeconds ?? 60))) * 1000;
+  if (statusUpper === "REWARDED") {
+    return { ok: false, status: 409, message: "Reward already credited for this watch session.", remainingSeconds: 0 };
+  }
+  if (statusUpper !== "ACTIVE") {
+    return { ok: false, status: 400, message: "Watch session is no longer active.", remainingSeconds: Math.ceil(requiredMs / 1000) };
+  }
+  if (!session.expiresAtMs || nowMs > session.expiresAtMs) {
+    return { ok: false, status: 410, message: "Watch session expired. Please reopen the task to restart.", remainingSeconds: Math.ceil(requiredMs / 1000) };
+  }
+
+  const accum = Math.max(0, Math.floor(Number(session.accumulatedPlayedMs ?? 0)));
+  const trailingMs = session.lastPlaying
+    ? Math.min(Math.max(0, Math.floor(nowMs - Number(session.lastHeartbeatAtMs ?? nowMs))), YOUTUBE_WATCH_HEARTBEAT_MAX_MS)
+    : 0;
+  const effectivePlayedMs = accum + trailingMs;
+  const wallElapsedMs = Math.max(0, Math.floor(nowMs - Number(session.startedAtMs ?? nowMs)));
+
+  if (wallElapsedMs < requiredMs - 1000 || effectivePlayedMs < requiredMs - 1000) {
+    const remainingMs = Math.max(requiredMs - effectivePlayedMs, requiredMs - wallElapsedMs, 1000);
+    return {
+      ok: false,
+      status: 400,
+      message: `Please actively watch the video for ${Math.ceil(remainingMs / 1000)} more second(s).`,
+      remainingSeconds: Math.ceil(remainingMs / 1000),
+    };
+  }
+  return { ok: true, status: 200, message: "", remainingSeconds: 0 };
 }
 
 

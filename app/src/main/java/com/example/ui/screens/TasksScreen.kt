@@ -167,12 +167,22 @@ fun TasksScreen(
     availableBcp: Long = 0L,
     champions: List<ChampionProgressItem> = emptyList(),
     championsLoading: Boolean = false,
+    championsError: String? = null,
     cmsPage: CmsPageConfig = CmsPageConfig(),
     tasksEnabled: Boolean = true,
     inFlightActions: Set<String> = emptySet(),
     claimingSubmissionId: String? = null,
     onSubmitTask: (EarningTask, String, String, String, () -> Unit) -> Unit,
-    onClaimYouTubeViewsTask: (task: EarningTask, watchedSeconds: Int, onResult: (Result<Long>) -> Unit) -> Unit = { _, _, _ -> },
+    onStartYouTubeWatchSession: suspend (taskId: String) -> Result<com.example.data.remote.YouTubeWatchStartResponse> = {
+        Result.failure(IllegalStateException("Watch session service not configured."))
+    },
+    onHeartbeatYouTubeWatchSession: suspend (sessionId: String, isPlaying: Boolean, playerTimeSeconds: Double?) -> Result<com.example.data.remote.YouTubeWatchHeartbeatResponse> = { _, _, _ ->
+        Result.failure(IllegalStateException("Watch session service not configured."))
+    },
+    onCompleteYouTubeWatchSession: suspend (taskId: String, sessionId: String) -> Result<com.example.data.remote.TaskClaimResponse> = { _, _ ->
+        Result.failure(IllegalStateException("Watch session service not configured."))
+    },
+    onCancelYouTubeWatchSession: (sessionId: String) -> Unit = {},
     onConvertBcpToDiamond: (Long, (Result<String>) -> Unit) -> Unit = { _, _ -> },
     onRefreshChampions: () -> Unit = {},
     onClaimChampion: (String) -> Unit = {},
@@ -299,7 +309,8 @@ fun TasksScreen(
                         isLoading = championsLoading,
                         inFlightActions = inFlightActions,
                         onRefresh = onRefreshChampions,
-                        onClaim = onClaimChampion
+                        onClaim = onClaimChampion,
+                        errorMessage = championsError
                     )
                 }
             }
@@ -491,24 +502,66 @@ fun TasksScreen(
         var imageError by remember(task.id) { mutableStateOf<String?>(null) }
         var watchedSeconds by remember(task.id) { mutableIntStateOf(0) }
         var playerReady by remember(task.id) { mutableStateOf(false) }
+        var isPlaying by remember(task.id) { mutableStateOf(false) }
+        var isBuffering by remember(task.id) { mutableStateOf(false) }
+        var playerTimeSec by remember(task.id) { mutableStateOf(0.0) }
+        var playerError by remember(task.id) { mutableStateOf<String?>(null) }
         var isForeground by remember(task.id) { mutableStateOf(true) }
-        var autoAdTriggered by remember(task.id) { mutableStateOf(false) }
-        var ytAdStatusText by remember(task.id) { mutableStateOf<String?>(null) }
-        var ytAdError by remember(task.id) { mutableStateOf<String?>(null) }
+        var watchSessionId by remember(task.id) { mutableStateOf<String?>(null) }
+        var sessionRequiredSeconds by remember(task.id) { mutableIntStateOf(requiredViewSeconds) }
+        var sessionCompleteTriggered by remember(task.id) { mutableStateOf(false) }
+        var ytStatusText by remember(task.id) { mutableStateOf<String?>(null) }
+        var ytError by remember(task.id) { mutableStateOf<String?>(null) }
         var ytCreditedBcp by remember(task.id) { mutableStateOf<Long?>(null) }
         var ytIsProcessing by remember(task.id) { mutableStateOf(false) }
         val lifecycleOwner = LocalLifecycleOwner.current
+
         DisposableEffect(lifecycleOwner, task.id, isYtViews) {
             if (!isYtViews) return@DisposableEffect onDispose { }
             val observer = LifecycleEventObserver { _, event ->
                 when (event) {
                     Lifecycle.Event.ON_RESUME -> isForeground = true
-                    Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> isForeground = false
+                    Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
+                        isForeground = false
+                        isPlaying = false
+                    }
                     else -> Unit
                 }
             }
             lifecycleOwner.lifecycle.addObserver(observer)
-            onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+            onDispose {
+                lifecycleOwner.lifecycle.removeObserver(observer)
+                val sid = watchSessionId
+                if (!sid.isNullOrBlank() && ytCreditedBcp == null) {
+                    onCancelYouTubeWatchSession(sid)
+                }
+            }
+        }
+
+        // Start a server-controlled active-playback watch session (NO AD).
+        LaunchedEffect(task.id, isYtViews, resolvedYtId) {
+            if (!isYtViews || resolvedYtId.isBlank()) return@LaunchedEffect
+            ytError = null
+            ytStatusText = "Starting secure watch session..."
+            onStartYouTubeWatchSession(task.id)
+                .onSuccess { resp ->
+                    if (resp.alreadyClaimed) {
+                        ytCreditedBcp = resp.rewardBcp.coerceAtLeast(0L)
+                        watchedSeconds = resp.requiredSeconds.coerceAtLeast(requiredViewSeconds)
+                        ytStatusText = "Already credited (+${resp.rewardBcp} BCP)."
+                        activeTask = null
+                        selectedFilter = TaskFilter.COMPLETED
+                    } else {
+                        watchSessionId = resp.sessionId
+                        sessionRequiredSeconds = resp.requiredSeconds.coerceAtLeast(15)
+                        watchedSeconds = resp.accumulatedPlayedSeconds.coerceAtLeast(0)
+                        ytStatusText = "Tap Play on the video to start your ${sessionRequiredSeconds}s countdown."
+                    }
+                }
+                .onFailure { err ->
+                    ytStatusText = null
+                    ytError = err.localizedMessage ?: "Could not start watch session."
+                }
         }
 
         val isSubmitting = "task_${task.id}" in inFlightActions ||
@@ -516,49 +569,95 @@ fun TasksScreen(
             claimingSubmissionId == task.id ||
             ytIsProcessing
 
-        val triggerYouTubeRewardAd: () -> Unit = {
-            if (!ytIsProcessing && ytCreditedBcp == null && watchedSeconds >= requiredViewSeconds) {
+        val activelyCounting = isYtViews &&
+            !watchSessionId.isNullOrBlank() &&
+            isPlaying &&
+            !isBuffering &&
+            isForeground &&
+            playerError.isNullOrBlank() &&
+            ytCreditedBcp == null &&
+            watchedSeconds < sessionRequiredSeconds
+
+        // Immediately sync state transitions (play / pause / buffer / background) with server.
+        LaunchedEffect(watchSessionId, activelyCounting) {
+            val sid = watchSessionId ?: return@LaunchedEffect
+            if (ytCreditedBcp != null || sessionCompleteTriggered) return@LaunchedEffect
+            onHeartbeatYouTubeWatchSession(sid, activelyCounting, playerTimeSec)
+                .onSuccess { resp ->
+                    watchedSeconds = maxOf(watchedSeconds, resp.accumulatedPlayedSeconds)
+                    if (resp.readyToComplete) {
+                        watchedSeconds = sessionRequiredSeconds
+                    }
+                }
+                .onFailure { err ->
+                    if (activelyCounting) {
+                        ytError = err.localizedMessage ?: "Watch sync interrupted."
+                    }
+                }
+        }
+
+        // Strict active-playback countdown + periodic 5s server heartbeats.
+        LaunchedEffect(watchSessionId, activelyCounting, sessionRequiredSeconds) {
+            val sid = watchSessionId ?: return@LaunchedEffect
+            if (!activelyCounting) return@LaunchedEffect
+            var tickSinceBeat = 0
+            while (activelyCounting && watchedSeconds < sessionRequiredSeconds && ytCreditedBcp == null) {
+                delay(1000L)
+                if (!activelyCounting) break
+                watchedSeconds = (watchedSeconds + 1).coerceAtMost(sessionRequiredSeconds)
+                tickSinceBeat += 1
+                if (tickSinceBeat >= 5 || watchedSeconds >= sessionRequiredSeconds) {
+                    tickSinceBeat = 0
+                    onHeartbeatYouTubeWatchSession(sid, true, playerTimeSec)
+                        .onSuccess { resp ->
+                            watchedSeconds = maxOf(resp.accumulatedPlayedSeconds, watchedSeconds.coerceAtMost(sessionRequiredSeconds))
+                            if (resp.readyToComplete) {
+                                watchedSeconds = sessionRequiredSeconds
+                            }
+                        }
+                        .onFailure { err ->
+                            ytError = err.localizedMessage ?: "Could not verify watch progress."
+                        }
+                }
+            }
+        }
+
+        // Auto-credit exact BCP reward immediately upon completing verified active playback (NO AD, NO Claim button).
+        val completeYouTubeWatch: () -> Unit = {
+            val sid = watchSessionId
+            if (!sid.isNullOrBlank() && !ytIsProcessing && ytCreditedBcp == null) {
                 ytIsProcessing = true
-                ytAdError = null
-                ytAdStatusText = "Starting rewarded ad & verifying with server..."
-                onClaimYouTubeViewsTask(task, watchedSeconds) { res ->
+                ytError = null
+                ytStatusText = "Verifying active playback & crediting +${task.rewardBcp} BCP..."
+                scope.launch {
+                    onHeartbeatYouTubeWatchSession(sid, false, playerTimeSec)
+                    val res = onCompleteYouTubeWatchSession(task.id, sid)
                     ytIsProcessing = false
-                    res.onSuccess { credited ->
-                        if (credited > 0L) {
+                    res.onSuccess { resp ->
+                        val credited = resp.rewardBcp.coerceAtLeast(0L)
+                        if (credited > 0L || resp.alreadyClaimed) {
                             ytCreditedBcp = credited
-                            ytAdStatusText = "+$credited BCP credited to your wallet!"
-                            ytAdError = null
+                            ytStatusText = resp.message.ifBlank { "+$credited BCP credited automatically!" }
+                            ytError = null
                             activeTask = null
                             selectedFilter = TaskFilter.COMPLETED
                         } else {
-                            ytAdStatusText = null
-                            ytAdError = "Server returned 0 BCP. No reward was credited."
+                            ytStatusText = null
+                            ytError = "Server returned 0 BCP. No reward was credited."
                         }
                     }.onFailure { err ->
-                        ytAdStatusText = null
-                        ytAdError = err.localizedMessage ?: "Reward verification failed. Tap Retry Ad to try again."
+                        ytStatusText = null
+                        ytError = err.localizedMessage ?: "Could not complete reward automatically. Please keep watching and retry."
+                        sessionCompleteTriggered = false
                     }
                 }
             }
         }
 
-        // Strict foreground viewing timer — never counts in background or skips ahead.
-        LaunchedEffect(task.id, isYtViews, playerReady, isForeground, resolvedYtId) {
-            if (isYtViews && playerReady && isForeground && resolvedYtId.isNotBlank()) {
-                while (watchedSeconds < requiredViewSeconds && isForeground && playerReady) {
-                    delay(1000L)
-                    if (isForeground && playerReady) {
-                        watchedSeconds += 1
-                    }
-                }
-            }
-        }
-
-        // Automatically launch the configured rewarded ad as soon as 60s viewing completes.
-        LaunchedEffect(task.id, isYtViews, watchedSeconds, requiredViewSeconds) {
-            if (isYtViews && watchedSeconds >= requiredViewSeconds && !autoAdTriggered && ytCreditedBcp == null) {
-                autoAdTriggered = true
-                triggerYouTubeRewardAd()
+        LaunchedEffect(task.id, isYtViews, watchSessionId, watchedSeconds, sessionRequiredSeconds) {
+            if (isYtViews && !watchSessionId.isNullOrBlank() && watchedSeconds >= sessionRequiredSeconds && !sessionCompleteTriggered && ytCreditedBcp == null) {
+                sessionCompleteTriggered = true
+                completeYouTubeWatch()
             }
         }
 
@@ -594,7 +693,7 @@ fun TasksScreen(
             title = task.title,
             subtitle = "+${task.rewardBcp} BCP • ${
                 when {
-                    isYtViews -> "Auto ${requiredViewSeconds}s View → Auto Rewarded Ad"
+                    isYtViews -> "Watch ${sessionRequiredSeconds}s • Auto-Credit (No Ad)"
                     isAuto -> "Automatic Verification"
                     else -> "Manual Admin Approval (Auto-Credit)"
                 }
@@ -604,30 +703,13 @@ fun TasksScreen(
             onDismissRequest = { if (!isSubmitting && !isEncodingImage) activeTask = null },
             dismissContent = {
                 Arena3dSecondaryButton(
-                    text = if (isYtViews && watchedSeconds < requiredViewSeconds) "Close" else "Cancel",
+                    text = "Close",
                     onClick = { activeTask = null },
                     enabled = !isSubmitting && !isEncodingImage
                 )
             },
             confirmContent = if (isYtViews) {
-                if (!ytAdError.isNullOrBlank() && watchedSeconds >= requiredViewSeconds && !isSubmitting) {
-                    {
-                        Tactile3dButton(
-                            text = "Retry Ad (+${task.rewardBcp} BCP)",
-                            onClick = triggerYouTubeRewardAd,
-                            enabled = true,
-                            isLoading = false,
-                            containerColor = EmeraldPrimary,
-                            skirtColor = EmeraldSkirt,
-                            height = 44.dp,
-                            modifier = Modifier
-                                .widthIn(min = 160.dp)
-                                .testTag("youtube_view_retry_ad_button")
-                        )
-                    }
-                } else {
-                    null
-                }
+                null
             } else {
                 {
                     Tactile3dButton(
@@ -682,7 +764,7 @@ fun TasksScreen(
                     Text(
                         text = when {
                             isYtViews ->
-                                "Watch inside BCP Arena for ${requiredViewSeconds} seconds (no screenshot or Admin approval required). When ${requiredViewSeconds}s completes, a server-verified Rewarded Ad launches automatically to credit +${task.rewardBcp} BCP. The timer is an app reward condition and does not guarantee external YouTube view counts."
+                                "Watch the video inside BCP Arena for ${sessionRequiredSeconds} seconds of active playback. No ad, no screenshot, no Submit or Claim button, and no Admin approval required — +${task.rewardBcp} BCP credits automatically when ${sessionRequiredSeconds}s completes. Countdown pauses if paused, buffering, or backgrounded. In-app task rewards do not guarantee YouTube public view counts."
                             isAuto ->
                                 "Credits +${task.rewardBcp} BCP automatically once completed."
                             else ->
@@ -697,17 +779,29 @@ fun TasksScreen(
                 YouTubeTaskPlayerCard(
                     videoId = resolvedYtId,
                     title = task.title,
+                    shouldPause = !isForeground,
                     autoViewNotice = if (isYtViews) {
-                        "This ${requiredViewSeconds}-second timer is strictly an in-app condition to automatically launch the server-verified Rewarded Ad. It does not guarantee external YouTube public view counts."
+                        "Countdown tracks active playback only (pauses when paused, buffering, or backgrounded). In-app task rewards do not guarantee external YouTube public view counts."
                     } else null,
-                    onPlayerReadyChanged = { ready -> playerReady = ready }
+                    onPlayerReadyChanged = { ready -> playerReady = ready },
+                    onPlaybackStateChanged = { playing, buffering, currentTime ->
+                        isPlaying = playing
+                        isBuffering = buffering
+                        playerTimeSec = currentTime
+                    },
+                    onPlaybackError = { err ->
+                        playerError = err
+                        if (err != null) {
+                            isPlaying = false
+                            ytError = err
+                        }
+                    }
                 )
             } else if (task.externalUrl.isNotBlank()) {
                 Arena3dSecondaryButton(
                     text = "Open Task Link",
                     icon = Icons.AutoMirrored.Filled.OpenInNew,
                     onClick = {
-                        if (isYtViews) playerReady = true
                         try { uriHandler.openUri(task.externalUrl) } catch (_: Exception) { }
                     },
                     modifier = Modifier
@@ -717,7 +811,8 @@ fun TasksScreen(
             }
 
             if (isYtViews) {
-                val progress = (watchedSeconds.toFloat() / requiredViewSeconds.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
+                val targetSecs = sessionRequiredSeconds.coerceAtLeast(1)
+                val progress = (watchedSeconds.toFloat() / targetSecs.toFloat()).coerceIn(0f, 1f)
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
                     shape = RoundedCornerShape(12.dp),
@@ -738,43 +833,46 @@ fun TasksScreen(
                             ) {
                                 Icon(
                                     imageVector = Icons.Filled.Timer,
-                                    contentDescription = "Viewing timer",
-                                    tint = if (watchedSeconds >= requiredViewSeconds) EmeraldPrimary else MaterialTheme.colorScheme.primary
+                                    contentDescription = "Active playback timer",
+                                    tint = if (watchedSeconds >= targetSecs) EmeraldPrimary else MaterialTheme.colorScheme.primary
                                 )
                                 Text(
                                     text = when {
-                                        isSubmitting -> "Verifying rewarded ad..."
-                                        !ytAdError.isNullOrBlank() -> "Ad verification incomplete"
-                                        watchedSeconds >= requiredViewSeconds -> "60s complete — launching ad"
-                                        playerReady && isForeground -> "Viewing in progress..."
-                                        else -> "Waiting for video player..."
+                                        isSubmitting -> "Crediting +${task.rewardBcp} BCP..."
+                                        !playerError.isNullOrBlank() -> "Playback error"
+                                        watchedSeconds >= targetSecs -> "Completed — crediting reward"
+                                        !isForeground -> "Paused (app in background)"
+                                        isBuffering -> "Paused (buffering...)"
+                                        activelyCounting -> "Playing — counting active time"
+                                        !playerReady -> "Loading video player..."
+                                        else -> "Paused — press Play to continue"
                                     },
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.SemiBold
                                 )
                             }
                             Text(
-                                text = "${watchedSeconds.coerceAtMost(requiredViewSeconds)}s / ${requiredViewSeconds}s",
+                                text = "${watchedSeconds.coerceAtMost(targetSecs)}s / ${targetSecs}s",
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.Bold,
-                                color = if (watchedSeconds >= requiredViewSeconds) EmeraldPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+                                color = if (watchedSeconds >= targetSecs) EmeraldPrimary else MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                         LinearProgressIndicator(
                             progress = { progress },
-                            color = if (watchedSeconds >= requiredViewSeconds) EmeraldPrimary else MaterialTheme.colorScheme.primary,
+                            color = if (watchedSeconds >= targetSecs) EmeraldPrimary else MaterialTheme.colorScheme.primary,
                             modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(999.dp))
                         )
-                        if (!ytAdStatusText.isNullOrBlank()) {
+                        if (!ytStatusText.isNullOrBlank()) {
                             Text(
-                                text = ytAdStatusText.orEmpty(),
+                                text = ytStatusText.orEmpty(),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = EmeraldPrimary
                             )
                         }
-                        if (!ytAdError.isNullOrBlank()) {
+                        if (!ytError.isNullOrBlank()) {
                             Text(
-                                text = ytAdError.orEmpty(),
+                                text = ytError.orEmpty(),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = CoralDanger
                             )
